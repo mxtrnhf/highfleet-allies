@@ -1,5 +1,11 @@
 # hf_ally changelog (development history, newest first is NOT guaranteed; see git tags)
 
+## v1.4.1
+
+- Log the assembled ship's full part health, design and native ID on spawn so
+  campaign shelling damage can be compared across the replay and normal combat.
+  Mark logs that can only report the direct template children.
+
 ## v1.4.0 — standalone Shipworks and shelling
 
 - Split Shipworks rosters, A.C.E. encounters and the crash button into ACES.

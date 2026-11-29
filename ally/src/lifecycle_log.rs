@@ -5,21 +5,28 @@
 //! asks this module for the current log line through [`log_spawn`]. No generic event layer is
 //! involved: battle state resets and logging stay explicit.
 
-use std::sync::{
-    atomic::{AtomicU32, Ordering},
-    Mutex,
+use std::{
+    mem::offset_of,
+    sync::{
+        atomic::{AtomicU32, Ordering},
+        Mutex,
+    },
 };
 
+use hf_mod_support::ship_health;
 use patchy_host::ProcessModule;
 
 use crate::patchy::{PatchSession, ReturnType, Trampoline};
 
 use crate::diag;
+use crate::memory;
 use crate::native::{
     count, read, CLOCK, CONTROLLED_LINK, CREATURES_BEGIN, CREATURES_END, IMAGE_BASE, LINK_STRIDE,
     OFF_AGGRESSION, OFF_AI_FLAG, OFF_MODE, OFF_SIDE, OFF_STATE, OFF_TARGET, SCENE_FLAGS,
     SCENE_SELECTOR,
 };
+use crate::native_layout::Node;
+use crate::template_health::{template_health_summary, template_ship};
 
 /// `FUN_14006bf60(creature, removing)`: the Creature add-to-level / remove routine (vtable entry).
 const ADD_RVA: usize = 0x6bf60;
@@ -242,15 +249,26 @@ pub(crate) unsafe fn log_spawn(template: usize, caller: usize) {
         }
         return;
     }
-    let health = crate::template_health::template_health_summary(template).map_or_else(
-        || "?".to_owned(),
-        |(parts, damaged, hp, max)| {
-            let percent = (100.0 * hp / max).clamp(0.0, 100.0);
-            format!("{percent:.0}% hull={hp:.0}/{max:.0} parts={parts} damaged={damaged}")
-        },
-    );
+    let ship = template_ship(template);
+    let ship_id = ship.map(|ship| read::<i64>(ship + offset_of!(Node, id)));
+    let design = memory::native_string(template.saturating_add(offset_of!(Node, name)));
+    let assembled_health = ship.and_then(|ship| ship_health::health_summary(ship));
+    let health_scope = if assembled_health.is_some() {
+        "assembled"
+    } else {
+        "template_roots"
+    };
+    let health = assembled_health
+        .or_else(|| template_health_summary(template))
+        .map_or_else(
+            || "?".to_owned(),
+            |(parts, damaged, hp, max)| {
+                let percent = (100.0 * hp / max).clamp(0.0, 100.0);
+                format!("{percent:.0}% hull={hp:.0}/{max:.0} parts={parts} damaged={damaged}")
+            },
+        );
     log::info!(
-        "ALLY SPAWN level={level} {} t={:.2} template={template:#x} class={:#x} hp={health} caller_rva={:#x}",
+        "ALLY SPAWN level={level} {} t={:.2} template={template:#x} class={:#x} hp={health} caller_rva={:#x} health_scope={health_scope} ship_id={} design={:?}",
         scene(),
         read::<f64>(CLOCK),
         if template != 0 {
@@ -259,6 +277,8 @@ pub(crate) unsafe fn log_spawn(template: usize, caller: usize) {
             0
         },
         caller.wrapping_sub(IMAGE_BASE),
+        ship_id.map_or_else(|| "?".to_owned(), |id| id.to_string()),
+        design.as_ref().map_or(std::borrow::Cow::Borrowed("?"), |name| name.to_string_lossy()),
     );
 }
 

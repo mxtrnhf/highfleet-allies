@@ -1,26 +1,49 @@
 //! Spawn template health logging.
 
 use crate::{
-    memory::readable_span,
+    memory::{rd, readable_span},
     native::{plausible, read, SHIP_LIST_LIMIT},
-    native_layout::{Body, Node},
+    native_layout::{Body, Creature, Node, NODE_CODE, NODE_OWNER},
 };
 use std::mem::{offset_of, size_of};
 
-/// Part count, damaged count, and current/max HP of a spawn template's remaining parts.
-/// Absolute counts and HP reveal damage that the percentage alone can hide.
+/// Resolve the assembled ship from the first non-null child of the spawn template.
 ///
 /// # Safety
-/// Call on the game thread with a spawn template that is still valid.
+/// Call on the game thread while the template passed to `Creature_SpawnFromTemplate`
+/// and the nodes that it owns are still alive.
+pub(crate) unsafe fn template_ship(template: usize) -> Option<usize> {
+    let head = template_children(template)?;
+    let mut node = rd::<usize>(head)?;
+    for _ in 0..SHIP_LIST_LIMIT * 64 {
+        if node == head {
+            break;
+        }
+        let child = rd::<usize>(node.checked_add(0x10)?)?;
+        if child != 0 {
+            // The native spawner (0x1402672c0) takes the owner of the first
+            // non-null child; the template's direct children are only the roots.
+            let owner = rd::<usize>(child.checked_add(NODE_OWNER)?)?;
+            return (readable_span(owner, size_of::<Creature>())
+                && read::<u8>(owner + NODE_CODE) & 0x2f == 0x2f)
+                .then_some(owner);
+        }
+        node = rd::<usize>(node)?;
+    }
+    None
+}
+
+unsafe fn template_children(template: usize) -> Option<usize> {
+    rd::<usize>(template.checked_add(offset_of!(Node, children))?).filter(|&head| plausible(head))
+}
+
+/// Fall back to the direct template children when the ship has no readable assembled part list.
+///
+/// # Safety
+/// Same game-thread and template lifetime requirements as [`template_ship`].
 pub(crate) unsafe fn template_health_summary(template: usize) -> Option<(usize, usize, f32, f32)> {
-    if !plausible(template) || !readable_span(template, offset_of!(Node, children)) {
-        return None;
-    }
-    let head: usize = read(template + offset_of!(Node, children));
-    if !plausible(head) {
-        return None;
-    }
-    let mut node: usize = read(head);
+    let head = template_children(template)?;
+    let mut node = rd::<usize>(head)?;
     let mut current = 0.0f32;
     let mut maximum = 0.0f32;
     let mut parts = 0;
