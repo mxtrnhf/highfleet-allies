@@ -1,3 +1,8 @@
+# 0.1.14
+
+- Aim replay misses directly beside each defender. Reuse nearby ground when
+  needed so barrages keep falling around the ships.
+
 # 0.1.13
 
 - Favor near misses in the spectator replay. Ground bursts land beside ships,

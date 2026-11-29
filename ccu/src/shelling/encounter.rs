@@ -827,9 +827,9 @@ unsafe fn simulate_damage() {
         log_defender_roster("before replay");
         let ships = defenders();
         raid.opening_hulls = ships.iter().filter_map(|&ship| hull(ship)).collect();
-        raid.frame = Frame::capture(raid.opening_hulls.iter().copied());
-        if let Some(frame) = raid.frame {
-            raid.ground_spots = frame.ground_misses(&raid.opening_hulls);
+        if let Some((frame, ground_spots)) = Frame::capture(&raid.opening_hulls) {
+            raid.frame = Some(frame);
+            raid.ground_spots = ground_spots;
         }
         raid.damage = ships
             .into_iter()

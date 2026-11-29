@@ -48,11 +48,11 @@ overlay. After the simulation completes, the overlay fades out during a
 2.6-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
 the frame to the sky and places sampled ground near 93% of the viewport height.
 The native impact effect supplies flash, smoke and flying debris. Representative
-dirt strikes use distinct points across clear terrain. Four out of five favor
-ground beside a ship, between its bounding radius and that radius plus one-third
-of its width, measured horizontally from its center. All tracers use the
-original approach angle. The raid log counts ground bursts near the ships.
-The replay samples up to 60 ground strikes. Misses
+dirt strikes aim four out of five rounds directly beside a ship, between its
+bounding radius and that radius plus one-third of its width, measured horizontally
+from its center. The replay can reuse nearby ground after using each nearby spot.
+All tracers use the original approach angle. The raid log counts ground bursts
+near the ships. The replay samples up to 60 ground strikes. Misses
 are cosmetic and do not consume an effective strategic hit. Quick salvos
 and occasional single rounds alternate with longer, uneven lulls. The replay
 uses a sample of the simulation's recorded impact coordinates and applies no

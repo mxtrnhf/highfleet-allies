@@ -25,9 +25,9 @@ const FRAME_SIDE_PADDING: f32 = 140.0;
 const SKY_HEADROOM: f32 = 200.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const MISS_CLEARANCE: f32 = 95.0;
-const MISS_TERRAIN_SAMPLES: usize = 256;
+const WIDE_MISS_SAMPLES: usize = 256;
+const NEAR_MISS_SAMPLES_PER_FLANK: usize = 32;
 const MAX_MISS_DROP: f32 = 650.0;
-const GROUND_SEARCH_SAMPLES: usize = 33;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
 const TRACER_LENGTH_WORLD: f32 = 38.0;
 
@@ -64,33 +64,39 @@ pub(super) struct Frame {
 #[derive(Default)]
 pub(super) struct GroundMisses {
     near: Vec<Point>,
+    near_remaining: usize,
     wide: Vec<Point>,
 }
 
 impl GroundMisses {
-    /// Take a distinct landing spot and indicate whether it is near a hull.
+    /// Cycle through the near spots before reusing any. Wide misses use each spot once.
     pub(super) fn take(&mut self, prefer_near: bool, roll: u32) -> Option<(Point, bool)> {
-        let near = if prefer_near {
-            !self.near.is_empty()
-        } else {
-            self.wide.is_empty()
-        };
-        let spots = if near { &mut self.near } else { &mut self.wide };
-        let index = (roll as usize).checked_rem(spots.len())?;
-        Some((spots.swap_remove(index), near))
+        if (prefer_near || self.wide.is_empty()) && !self.near.is_empty() {
+            if self.near_remaining == 0 {
+                self.near_remaining = self.near.len();
+            }
+            let index = (roll as usize) % self.near_remaining;
+            self.near_remaining -= 1;
+            self.near.swap(index, self.near_remaining);
+            return Some((self.near[self.near_remaining], true));
+        }
+        let index = (roll as usize).checked_rem(self.wide.len())?;
+        Some((self.wide.swap_remove(index), false))
     }
 }
 
 impl Frame {
-    /// Snapshot the opening defender group, including a patch of ground at each flank.
+    /// Snapshot the opening defender group and frame the terrain the replay can hit.
     ///
     /// # Safety
     /// Called from the game thread after the native tactical landscape is loaded.
-    pub(super) unsafe fn capture(mut hulls: impl Iterator<Item = Hull>) -> Option<Self> {
-        let first = hulls.next()?;
+    pub(super) unsafe fn capture(hulls: &[Hull]) -> Option<(Self, GroundMisses)> {
+        if hulls.is_empty() {
+            return None;
+        }
         let mut ground_x = [f32::INFINITY, f32::NEG_INFINITY];
         let mut ground_y = [f32::INFINITY, f32::NEG_INFINITY];
-        for hull in std::iter::once(first).chain(hulls) {
+        for &hull in hulls {
             let [x, y] = hull.center;
             let reach = hull.near_miss_reach().max(hull.radius + MISS_CLEARANCE);
             ground_x[0] = ground_x[0].min(x - reach);
@@ -98,59 +104,52 @@ impl Frame {
             ground_y[0] = ground_y[0].min(y - hull.radius);
             ground_y[1] = ground_y[1].max(y + hull.radius);
         }
-        let max_drop = ground_y[1] + MAX_MISS_DROP;
-        for i in 0..GROUND_SEARCH_SAMPLES {
-            let fraction = i as f32 / (GROUND_SEARCH_SAMPLES - 1) as f32;
-            let x = ground_x[0] - MISS_CLEARANCE
-                + (ground_x[1] - ground_x[0] + 2.0 * MISS_CLEARANCE) * fraction;
-            if let Some([_, y]) =
-                ground_point(x).filter(|&[_, y]| (ground_y[0]..=max_drop).contains(&y))
-            {
-                ground_y[1] = ground_y[1].max(y);
+        let vertical_limits = [ground_y[0], ground_y[1] + MAX_MISS_DROP];
+        let mut misses = GroundMisses::default();
+
+        // Aim each sample at a ship's flank; the distance between ships should not
+        // determine how many close impacts the replay can show.
+        for &hull in hulls {
+            if hull.width <= 0.0 {
+                continue;
+            }
+            for side in [-1.0, 1.0] {
+                for index in 0..NEAR_MISS_SAMPLES_PER_FLANK {
+                    let fraction = (index as f32 + 0.5) / NEAR_MISS_SAMPLES_PER_FLANK as f32;
+                    let offset = hull.radius + hull.width / 3.0 * fraction;
+                    let x = hull.center[0] + side * offset;
+                    if let Some(point) = clear_ground_point(x, vertical_limits, hulls) {
+                        if !misses.near.contains(&point) {
+                            misses.near.push(point);
+                        }
+                    }
+                }
             }
         }
-        Some(Self { ground_x, ground_y })
-    }
 
-    /// Collect distinct terrain points, preferring a band of open ground around the ships.
-    ///
-    /// # Safety
-    /// Same live game-thread landscape as [`Self::capture`].
-    pub(super) unsafe fn ground_misses(self, hulls: &[Hull]) -> GroundMisses {
-        let mut misses = GroundMisses::default();
-        let [left, right] = self.ground_x;
-        'terrain: for index in 0..MISS_TERRAIN_SAMPLES {
-            let fraction = (index as f32 + 0.5) / MISS_TERRAIN_SAMPLES as f32;
+        let [left, right] = ground_x;
+        for index in 0..WIDE_MISS_SAMPLES {
+            let fraction = (index as f32 + 0.5) / WIDE_MISS_SAMPLES as f32;
             let x = left - MISS_CLEARANCE + (right - left + 2.0 * MISS_CLEARANCE) * fraction;
-            let Some(point) = ground_point(x) else {
-                continue;
-            };
-            if !(self.ground_y[0]..=self.ground_y[1]).contains(&point[1]) {
+            if hulls.iter().any(|&hull| {
+                let sideways = (x - hull.center[0]).abs();
+                sideways > hull.radius && sideways <= hull.near_miss_reach()
+            }) {
                 continue;
             }
-            let mut near = false;
-            for &hull in hulls {
-                let sideways = (point[0] - hull.center[0]).abs();
-                let drop = point[1] - hull.center[1];
-                if sideways.hypot(drop) <= hull.radius {
-                    continue 'terrain;
-                }
-                // Measure along the ground's horizontal axis so ship altitude doesn't
-                // push its near-miss band away from the flanks.
-                near |= sideways > hull.radius && sideways <= hull.near_miss_reach();
-            }
-            if near {
-                misses.near.push(point);
-            } else {
+            if let Some(point) = clear_ground_point(x, vertical_limits, hulls) {
                 misses.wide.push(point);
             }
+        }
+        for &[_, y] in misses.near.iter().chain(&misses.wide) {
+            ground_y[1] = ground_y[1].max(y);
         }
         log::info!(
             "CCU: shelling replay terrain: {} near-ship landing spots, {} wider miss spots",
             misses.near.len(),
             misses.wide.len()
         );
-        misses
+        Some((Self { ground_x, ground_y }, misses))
     }
 
     /// Apply the same camera to the entire battle draw, then put stock state back.
@@ -188,6 +187,16 @@ impl Frame {
         zoom_field.write_unaligned(previous_zoom);
         camera.write_unaligned(previous_camera);
     }
+}
+
+/// Sample the live tactical landscape on the game thread and reject points inside any hull.
+unsafe fn clear_ground_point(x: f32, vertical_limits: Point, hulls: &[Hull]) -> Option<Point> {
+    let point = ground_point(x)?;
+    ((vertical_limits[0]..=vertical_limits[1]).contains(&point[1])
+        && hulls
+            .iter()
+            .all(|hull| (point[0] - hull.center[0]).hypot(point[1] - hull.center[1]) > hull.radius))
+    .then_some(point)
 }
 
 unsafe fn ground_point(x: f32) -> Option<Point> {
