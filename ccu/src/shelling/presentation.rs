@@ -25,11 +25,9 @@ const FRAME_SIDE_PADDING: f32 = 140.0;
 const SKY_HEADROOM: f32 = 200.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const MISS_CLEARANCE: f32 = 95.0;
-const TRACER_HULL_CLEARANCE: f32 = 14.0;
-const NEAR_MISS_EDGE_DISTANCE: f32 = 72.0;
-const MISS_TERRAIN_SAMPLES: usize = 192;
+const MISS_TERRAIN_SAMPLES: usize = 256;
 const MAX_MISS_DROP: f32 = 650.0;
-const GROUND_SEARCH_SAMPLES: usize = 9;
+const GROUND_SEARCH_SAMPLES: usize = 33;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
 const TRACER_LENGTH_WORLD: f32 = 38.0;
 
@@ -48,6 +46,13 @@ pub(super) fn approach_offset(direction: f32) -> Point {
 pub(super) struct Hull {
     pub center: Point,
     pub radius: f32,
+    pub width: f32,
+}
+
+impl Hull {
+    fn near_miss_reach(self) -> f32 {
+        self.radius + self.width / 3.0
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -63,7 +68,7 @@ pub(super) struct GroundMisses {
 }
 
 impl GroundMisses {
-    /// Take a distinct landing spot. Return whether its tracer passes close to a hull.
+    /// Take a distinct landing spot and indicate whether it is near a hull.
     pub(super) fn take(&mut self, prefer_near: bool, roll: u32) -> Option<(Point, bool)> {
         let near = if prefer_near {
             !self.near.is_empty()
@@ -81,25 +86,25 @@ impl Frame {
     ///
     /// # Safety
     /// Called from the game thread after the native tactical landscape is loaded.
-    pub(super) unsafe fn capture(hulls: impl Iterator<Item = Hull>) -> Option<Self> {
-        let mut hulls = hulls;
+    pub(super) unsafe fn capture(mut hulls: impl Iterator<Item = Hull>) -> Option<Self> {
         let first = hulls.next()?;
-        let [x, y] = first.center;
-        let mut min = [x - first.radius, y - first.radius];
-        let mut max = [x + first.radius, y + first.radius];
-        for Hull { center, radius } in hulls {
-            for axis in 0..2 {
-                min[axis] = min[axis].min(center[axis] - radius);
-                max[axis] = max[axis].max(center[axis] + radius);
-            }
+        let mut ground_x = [f32::INFINITY, f32::NEG_INFINITY];
+        let mut ground_y = [f32::INFINITY, f32::NEG_INFINITY];
+        for hull in std::iter::once(first).chain(hulls) {
+            let [x, y] = hull.center;
+            let reach = hull.near_miss_reach().max(hull.radius + MISS_CLEARANCE);
+            ground_x[0] = ground_x[0].min(x - reach);
+            ground_x[1] = ground_x[1].max(x + reach);
+            ground_y[0] = ground_y[0].min(y - hull.radius);
+            ground_y[1] = ground_y[1].max(y + hull.radius);
         }
-        let ground_x = [min[0] - MISS_CLEARANCE, max[0] + MISS_CLEARANCE];
-        let max_drop = max[1] + MAX_MISS_DROP;
-        let mut ground_y = [min[1], max[1]];
+        let max_drop = ground_y[1] + MAX_MISS_DROP;
         for i in 0..GROUND_SEARCH_SAMPLES {
             let fraction = i as f32 / (GROUND_SEARCH_SAMPLES - 1) as f32;
-            let x = ground_x[0] + (ground_x[1] - ground_x[0]) * fraction;
-            if let Some([_, y]) = ground_point(x).filter(|&[_, y]| (min[1]..=max_drop).contains(&y))
+            let x = ground_x[0] - MISS_CLEARANCE
+                + (ground_x[1] - ground_x[0] + 2.0 * MISS_CLEARANCE) * fraction;
+            if let Some([_, y]) =
+                ground_point(x).filter(|&[_, y]| (ground_y[0]..=max_drop).contains(&y))
             {
                 ground_y[1] = ground_y[1].max(y);
             }
@@ -107,40 +112,32 @@ impl Frame {
         Some(Self { ground_x, ground_y })
     }
 
-    /// Collect ground spots whose incoming tracer clears every hull. Classify near misses
-    /// by the tracer's closest pass above the impact, rather than by where it lands.
+    /// Collect distinct terrain points, preferring a band of open ground around the ships.
     ///
     /// # Safety
     /// Same live game-thread landscape as [`Self::capture`].
-    pub(super) unsafe fn ground_misses(self, direction: f32, hulls: &[Hull]) -> GroundMisses {
+    pub(super) unsafe fn ground_misses(self, hulls: &[Hull]) -> GroundMisses {
         let mut misses = GroundMisses::default();
-        let [dx, dy] = approach_offset(direction);
-        let length = dx.hypot(dy);
-        let [ray_x, ray_y] = [dx / length, dy / length];
         let [left, right] = self.ground_x;
         'terrain: for index in 0..MISS_TERRAIN_SAMPLES {
             let fraction = (index as f32 + 0.5) / MISS_TERRAIN_SAMPLES as f32;
-            let Some(point) = ground_point(left + (right - left) * fraction) else {
+            let x = left - MISS_CLEARANCE + (right - left + 2.0 * MISS_CLEARANCE) * fraction;
+            let Some(point) = ground_point(x) else {
                 continue;
             };
             if !(self.ground_y[0]..=self.ground_y[1]).contains(&point[1]) {
                 continue;
             }
             let mut near = false;
-            for hull in hulls {
-                let x = hull.center[0] - point[0];
-                let y = hull.center[1] - point[1];
-                if x.hypot(y) <= hull.radius + MISS_CLEARANCE * 0.5 {
+            for &hull in hulls {
+                let sideways = (point[0] - hull.center[0]).abs();
+                let drop = point[1] - hull.center[1];
+                if sideways.hypot(drop) <= hull.radius {
                     continue 'terrain;
                 }
-                let along_ray = x * ray_x + y * ray_y;
-                if along_ray > 0.0 {
-                    let edge = (x * ray_y - y * ray_x).abs() - hull.radius;
-                    if edge < TRACER_HULL_CLEARANCE {
-                        continue 'terrain;
-                    }
-                    near |= edge <= NEAR_MISS_EDGE_DISTANCE;
-                }
+                // Measure along the ground's horizontal axis so ship altitude doesn't
+                // push its near-miss band away from the flanks.
+                near |= sideways > hull.radius && sideways <= hull.near_miss_reach();
             }
             if near {
                 misses.near.push(point);
@@ -148,6 +145,11 @@ impl Frame {
                 misses.wide.push(point);
             }
         }
+        log::info!(
+            "CCU: shelling replay terrain: {} near-ship landing spots, {} wider miss spots",
+            misses.near.len(),
+            misses.wide.len()
+        );
         misses
     }
 
@@ -274,7 +276,7 @@ impl SkyEntry {
         above_top.is_finite().then_some(Self { above_top })
     }
 
-    /// Draw a descending shell along the exact straight-line angle of the damage sightline.
+    /// Draw a descending shell along the barrage's original straight-line approach.
     ///
     /// # Safety
     /// The battle renderer still owns the projection captured by [`Self::capture`].

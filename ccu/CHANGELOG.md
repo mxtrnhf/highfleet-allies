@@ -1,3 +1,19 @@
+# 0.1.13
+
+- Favor near misses in the spectator replay. Ground bursts land beside ships,
+  within one-third of their width beyond their bounding radius.
+
+# 0.1.12
+
+- Restore the original replay approach angle for all shells. Favor cosmetic
+  impacts scattered over open ground near the ships.
+
+# 0.1.11
+
+- Limit the spectator replay to two sampled hull impacts per defender. Favor
+  harmless close passes, using several incoming angles and more terrain.
+  The barrage still applies all resolved damage after the replay.
+
 # 0.1.10
 
 - Show near misses as tracers passing beside a ship before hitting the ground.

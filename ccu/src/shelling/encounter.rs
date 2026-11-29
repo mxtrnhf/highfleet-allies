@@ -85,10 +85,13 @@ const OPAQUE_ALPHA: f32 = 0.999;
 // Logic id 10000: state 0 fades in, state 1 holds opaque, state 2 fades out, state 3 is clear.
 const FADE_OUT_STATE: i32 = 2;
 const OPAQUE_STATE: i32 = 3;
+const CREATURE_BOUNDS_WIDTH: usize = 0x1848;
+const _: () = assert!(CREATURE_BOUNDS_WIDTH + size_of::<f32>() <= size_of::<Creature>());
 const MAX_DEFENDERS: usize = 4; // Native setup limit.
-const MAX_VISIBLE_HITS_PER_DEFENDER: u32 = 6;
+const MAX_VISIBLE_HITS_PER_DEFENDER: usize = 2;
 const SIMULATED_HITS_PER_TICK: usize = 8;
 const MAX_GROUND_ROUNDS: u32 = 60;
+const WIDE_MISS_INTERVAL: u32 = 5;
 const MAX_IN_FLIGHT: usize = 10;
 const WIND_ONLY_SECONDS: f64 = 2.6;
 const AFTERMATH_SECONDS: f64 = 1.2;
@@ -114,11 +117,8 @@ impl Bombardment {
         // Compress thousands of real misses into a short scene without making a single gun
         // and a full battery look alike.
         let volume_bands = (1 + misses / 100).ilog2();
-        let hull_share = self
-            .hits
-            .min(MAX_VISIBLE_HITS_PER_DEFENDER * MAX_DEFENDERS as u32);
-        // Budget three ground bursts per sampled hull hit when enough misses are available.
-        let representative = (5 + 6 * volume_bands).max(3 * hull_share);
+        // The cosmetic budget follows the barrage, independently of the hull effects we show.
+        let representative = (5 + 6 * volume_bands).max(self.hits.saturating_mul(3));
         representative.min(MAX_GROUND_ROUNDS).min(misses)
     }
 }
@@ -521,7 +521,22 @@ unsafe fn center(ship: usize) -> Option<Point> {
 unsafe fn hull(ship: usize) -> Option<Hull> {
     let radius: f32 = read(ship + offset_of!(Creature, bounding_radius));
     let center = center(ship)?;
-    (radius.is_finite() && radius > 0.0).then_some(Hull { center, radius })
+    if !radius.is_finite() || radius <= 0.0 {
+        return None;
+    }
+    // CalculateStats (1.163, 0x14007ff93) stores the full bounding-box width here.
+    // SAFETY: defenders() supplies a live tactical Creature on this game thread.
+    let width: f32 = read(ship + CREATURE_BOUNDS_WIDTH);
+    let width = if width.is_finite() && width > 0.0 {
+        width
+    } else {
+        0.0
+    };
+    Some(Hull {
+        center,
+        radius,
+        width,
+    })
 }
 
 /// Keep the stock full-screen BLACK overlay opaque while the level finishes loading.
@@ -814,7 +829,7 @@ unsafe fn simulate_damage() {
         raid.opening_hulls = ships.iter().filter_map(|&ship| hull(ship)).collect();
         raid.frame = Frame::capture(raid.opening_hulls.iter().copied());
         if let Some(frame) = raid.frame {
-            raid.ground_spots = frame.ground_misses(raid.incoming_direction, &raid.opening_hulls);
+            raid.ground_spots = frame.ground_misses(&raid.opening_hulls);
         }
         raid.damage = ships
             .into_iter()
@@ -929,7 +944,7 @@ unsafe fn replay_tick(now: f64) -> u8 {
     let visible_total = raid
         .contacts
         .len()
-        .min(raid.opening_hulls.len().max(1) * MAX_VISIBLE_HITS_PER_DEFENDER as usize);
+        .min(raid.opening_hulls.len().max(1) * MAX_VISIBLE_HITS_PER_DEFENDER);
     let mut landed = [None; MAX_IN_FLIGHT];
     let mut slots = landed.iter_mut();
     let mut whooshes = [None; MAX_IN_FLIGHT];
@@ -991,7 +1006,7 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
             f64::from(raid.ground_left) / (f64::from(raid.ground_left) + hits_left as f64);
         let ground = raid.sample() < ground_ratio;
         let (point, near_miss) = if ground {
-            let prefer_near = raid.ground_left.is_multiple_of(3);
+            let prefer_near = !raid.ground_left.is_multiple_of(WIDE_MISS_INTERVAL);
             raid.ground_left -= 1;
             let roll = raid.roll();
             let Some(spot) = raid.ground_spots.take(prefer_near, roll) else {
@@ -1038,7 +1053,7 @@ extern "C" fn after_teardown() {
     if let Some(State::Active(raid)) = raid {
         let applied = raid.contacts.len() as u32;
         log::info!(
-            "CCU: shelling raid native return completed: {applied}/{} effective hits resolved ({} shown, {} unshown), {} unresolved, {} ground misses shown ({} close passes), {} parts removed, {suppressed} kill cues suppressed",
+            "CCU: shelling raid native return completed: {applied}/{} effective hits resolved ({} shown, {} unshown), {} unresolved, {} ground misses shown ({} near ships), {} parts removed, {suppressed} kill cues suppressed",
             raid.effective_hits,
             raid.shown_hits,
             applied.saturating_sub(raid.shown_hits),
