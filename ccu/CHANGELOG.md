@@ -1,3 +1,63 @@
+# 0.1.10
+
+- Show near misses as tracers passing beside a ship before hitting the ground.
+  Spread cosmetic impacts across distinct landing spots.
+
+# 0.1.9
+
+- Show more incoming shells in the spectator replay, with tighter salvos
+  and more harmless ground bursts near the ships.
+
+# 0.1.8
+
+- Exclude temporary antenna-chain bodies from shelling. Replay hits and blast
+  damage now target parts that the game can carry into the next battle.
+
+# 0.1.7
+
+- Build a dedicated HGBB purchase panel with native shop artwork, controls,
+  and slider dragging. Show only the HGBB offer, crates remaining, and total
+  gold cost, without using a tactical ammo item to construct the window.
+
+# 0.1.6
+
+- Use the native stock-ammo purchase window and slider for HGBB. The window
+  shows the selected crate count and gold cost and uses the game's normal
+  purchase-window lifetime. HGBB transactions still use strategic inventory.
+
+# 0.1.5
+
+- Open a quantity slider on the HGBB offer. Buy confirms the selected number
+  of 250-round crates for 1 gold each; Cancel buys nothing.
+- Give every supplies shop 100 crates. The save tracks each city's remaining
+  supply, which does not reset when revisiting the shop.
+
+# 0.1.4
+
+- Fix click routing for the HGBB crate and all four round controls by keeping
+  their native GUI identifiers within the inline string limit.
+
+# 0.1.3
+
+- Create the HGBB offer directly when the game builds the supplies room so it
+  no longer depends on finding the room in the input callback's GUI scan.
+
+# 0.1.2
+
+- Sell `HGBB x250` for 1 gold in every supplies shop using the placeholder
+  crate. Store rounds in the campaign save, with no tactical ammo entry or
+  Ammo Extended dependency.
+- Require HGBB for shelling and spend rounds as they launch. Aborting leaves
+  unlaunched rounds in stock.
+
+# 0.1.1
+
+- Add a non-purchasable `HGBB x250` crate preview alongside tactical ammo in the
+  supplies room.
+- Replace duration presets with −100, −10, +10, and +100 round controls. The
+  prototype starts at 100 rounds, caps the order at 250, and uses the working
+  battery to estimate the firing time. Purchases and stock tracking are pending.
+
 # 0.1.0
 
 - Extract the campaign shelling planner and tactical bombardment from Allies

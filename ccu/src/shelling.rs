@@ -1,6 +1,6 @@
 //! Strategic shelling: a preview, a mobile barrage and garrison damage.
 //! Native evidence and the damage contract: `docs/strategic-shelling.md`.
-//! A barrage consumes no inventory and does not damage city infrastructure.
+//! Barrages consume strategic HGBB stock and do not damage city infrastructure.
 
 mod encounter;
 mod estimate;
@@ -23,7 +23,7 @@ use crate::patchy::{PatchSession, ReturnType, Trampoline};
 use highfleet::general::SentinelListNode;
 
 use crate::{
-    gui,
+    gui, hgbb_stock,
     memory::{rd, readable_span},
     native::{
         plausible, read, GetProfileFn, ACTIVE_DIALOG, GET_PROFILE, IN_COMBAT, OFF_ACTIVE,
@@ -34,7 +34,7 @@ use crate::{
     time::pick,
 };
 
-use estimate::{estimate, mount_rounds, Duration, Estimate};
+use estimate::{estimate, mount_rate, Estimate};
 
 const CAMPAIGN_MAP: usize = 0x1_47fc_6fd0;
 const MAP_DIALOGUE: usize = 0x1_47fc_6fd2;
@@ -87,6 +87,21 @@ const _: () = {
 const BUTTON: &CStr = c"ALLY_SHELLING";
 const FIRE: &CStr = c"ALLY_SHELL_FIRE";
 const CANCEL: &CStr = c"ALLY_SHELL_EXIT";
+const ROUND_CONTROLS: [(&CStr, &str, i32); 4] = [
+    (c"ALLY_SH_M100", "-100", -100),
+    (c"ALLY_SH_M10", "-10", -10),
+    (c"ALLY_SH_P10", "+10", 10),
+    (c"ALLY_SH_P100", "+100", 100),
+];
+// Registry and click lookups in shared/gui.rs read the inline identifier.
+const _: () = {
+    let mut index = 0;
+    while index < ROUND_CONTROLS.len() {
+        assert!(ROUND_CONTROLS[index].0.to_bytes().len() <= 15);
+        index += 1;
+    }
+};
+const DEFAULT_ROUNDS: u32 = 100;
 const MAP_MARKER: &str = "MAP_LOCATION";
 const PREVIEW_REFRESH_MS: u64 = 200;
 const CLICK_DEBOUNCE_MS: u64 = 120;
@@ -105,6 +120,8 @@ const PREVIEW_WIDTH: f32 = 560.0;
 const FIRE_WIDTH: f32 = 96.0;
 const CANCEL_WIDTH: f32 = 108.0;
 const BUTTON_GAP: f32 = 10.0;
+const ROUND_BUTTON_WIDTH: f32 = 64.0;
+const ROUND_BUTTON_Y: f32 = BUTTON_Y - BUTTON_HEIGHT - BUTTON_GAP;
 // VideoTask_RenderMapScene walks stages 60..70. Stage 67 is over the cockpit
 // panels (65/66); the default 60 shares an early layer with the city markers.
 const COCKPIT_CONTROL_STAGE: i32 = 67;
@@ -113,6 +130,8 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static BUTTON_GUI: AtomicUsize = AtomicUsize::new(0);
 static FIRE_GUI: AtomicUsize = AtomicUsize::new(0);
 static CANCEL_GUI: AtomicUsize = AtomicUsize::new(0);
+static ROUND_GUI: [AtomicUsize; ROUND_CONTROLS.len()] =
+    [const { AtomicUsize::new(0) }; ROUND_CONTROLS.len()];
 static MENU: Mutex<Menu> = Mutex::new(Menu {
     phase: Phase::Closed,
     barrage: None,
@@ -131,19 +150,45 @@ struct Fleet {
 
 #[derive(Default)]
 struct Battery {
-    rounds: u32,
+    reload_rate: f64,
+    loaded_only_rate: f64,
+    loaded_only_rounds: u32,
     mounts: u32,
     barrels: u32,
     sound_weight: u32,
 }
 
+impl Battery {
+    fn round_limit(&self, stock: u32) -> u32 {
+        if self.reload_rate > 0.0 {
+            stock
+        } else {
+            self.loaded_only_rounds.min(stock)
+        }
+    }
+
+    fn firing_seconds(&self, rounds: u32) -> f64 {
+        let mut seconds = f64::from(rounds) / (self.reload_rate + self.loaded_only_rate);
+        if self.reload_rate > 0.0 {
+            // Once the non-reloading mounts empty, the rest must come from
+            // reloading mounts. Treat both groups as firing in parallel.
+            let remaining = rounds.saturating_sub(self.loaded_only_rounds);
+            seconds = seconds.max(f64::from(remaining) / self.reload_rate);
+        }
+        seconds
+    }
+}
+
 struct Barrage {
     fleet: (usize, i64),
+    profile: usize,
     origin: [f32; 2],
     start_clock: Option<f64>,
     firing_seconds: f64,
     flight_seconds: f64,
     battery: Battery,
+    rounds: u32,
+    spent_rounds: u32,
     hit_chance: f64,
     effective_hits: u32,
     next_report: Instant,
@@ -166,7 +211,7 @@ enum Phase {
     Preview {
         fleet: (usize, i64),
         city: [f32; 2],
-        duration: Duration,
+        rounds: u32,
     },
 }
 
@@ -180,10 +225,10 @@ struct Menu {
 }
 
 impl Menu {
-    fn duration(&self) -> Duration {
+    fn rounds(&self) -> u32 {
         match self.phase {
-            Phase::Preview { duration, .. } => duration,
-            _ => Duration::default(),
+            Phase::Preview { rounds, .. } => rounds,
+            _ => DEFAULT_ROUNDS,
         }
     }
 
@@ -328,6 +373,30 @@ fn remaining(barrage: &Barrage, clock: f64) -> Option<f64> {
     )
 }
 
+/// # Safety
+/// Called on the game thread for the current barrage. No stock pointer survives
+/// the callback; the profile identity is checked before each debit.
+unsafe fn charge_launched(barrage: &mut Barrage, clock: f64) -> bool {
+    let Some(start) = barrage.start_clock else {
+        return true;
+    };
+    if !clock.is_finite() || clock < start {
+        return false;
+    }
+    let elapsed = (clock - start) * SECONDS_PER_HOUR;
+    let period = barrage.firing_seconds / f64::from(barrage.rounds);
+    let launched = estimate::launched_rounds(elapsed, period, barrage.rounds);
+    let debit = launched.saturating_sub(barrage.spent_rounds);
+    if debit == 0 {
+        return true;
+    }
+    if hgbb_stock::spend(barrage.profile, debit).is_none() {
+        return false;
+    }
+    barrage.spent_rounds = launched;
+    true
+}
+
 fn countdown_text(seconds: f64) -> String {
     if seconds < 60.0 {
         format!("{seconds:.0} S")
@@ -392,7 +461,7 @@ unsafe fn fleet_ships(fleet: usize) -> Option<Vec<usize>> {
 /// # Safety
 /// Call only on the input thread during the live strategic map. The selected fleet
 /// and its property links remain owned by the game and valid for this synchronous read.
-unsafe fn selected_fleet(duration: Duration) -> Option<Fleet> {
+unsafe fn selected_fleet() -> Option<Fleet> {
     let fleet: usize = read(PLAYER_ESCADRA);
     if !plausible(fleet) || !readable_span(fleet, ESCADRA_READ_SPAN) {
         return None;
@@ -407,13 +476,17 @@ unsafe fn selected_fleet(duration: Duration) -> Option<Fleet> {
         if !is_ship(ship) {
             continue;
         }
-        let ships_guns = battery_stats(ship, duration)?;
-        battery.rounds = battery.rounds.saturating_add(ships_guns.rounds);
+        let ships_guns = battery_stats(ship)?;
+        battery.reload_rate += ships_guns.reload_rate;
+        battery.loaded_only_rate += ships_guns.loaded_only_rate;
+        battery.loaded_only_rounds = battery
+            .loaded_only_rounds
+            .saturating_add(ships_guns.loaded_only_rounds);
         battery.mounts = battery.mounts.saturating_add(ships_guns.mounts);
         battery.barrels = battery.barrels.saturating_add(ships_guns.barrels);
         battery.sound_weight = battery.sound_weight.saturating_add(ships_guns.sound_weight);
     }
-    (battery.rounds != 0).then(|| Fleet {
+    (battery.mounts != 0).then(|| Fleet {
         identity: (fleet, read(fleet + offset_of!(Node, id))),
         position,
         altitude,
@@ -424,7 +497,7 @@ unsafe fn selected_fleet(duration: Duration) -> Option<Fleet> {
 /// # Safety
 /// `ship` is the current game-thread creature behind a fleet property. Parts and stat
 /// records remain game-owned; this function only copies scalar fields and raw pointers.
-unsafe fn battery_stats(ship: usize, duration: Duration) -> Option<Battery> {
+unsafe fn battery_stats(ship: usize) -> Option<Battery> {
     if !plausible(ship)
         || !readable_span(ship, size_of::<Creature>())
         || read::<u8>(ship + NODE_CODE) & CREATURE_CLASS != CREATURE_CLASS
@@ -471,12 +544,8 @@ unsafe fn battery_stats(ship: usize, duration: Duration) -> Option<Battery> {
                 continue;
             }
             let capacity = read::<i32>(stats + offset_of!(PartStats, magazine_capacity));
-            if let Some(mount) = mount_rounds(
-                duration,
-                capacity,
-                read(stats + offset_of!(PartStats, reload_time)),
-                read(stats + STAT_WEAPON_RATE),
-            ) {
+            let reload_time = read(stats + offset_of!(PartStats, reload_time));
+            if let Some(rate) = mount_rate(capacity, reload_time, read(stats + STAT_WEAPON_RATE)) {
                 // Steam Libraries/OL.seria: these are the stock Sarmat and Squall OIDs.
                 // Magazine capacity remains independent of barrel count for modified guns.
                 let barrels = match crate::memory::native_string(gun + offset_of!(Body, oid))
@@ -487,7 +556,13 @@ unsafe fn battery_stats(ship: usize, duration: Duration) -> Option<Battery> {
                     Some(b"MDL_CANNON_305_2") => 6,
                     _ => 1,
                 };
-                battery.rounds = battery.rounds.saturating_add(mount);
+                if reload_time == 0.0 {
+                    battery.loaded_only_rate += rate;
+                    battery.loaded_only_rounds =
+                        battery.loaded_only_rounds.saturating_add(capacity as u32);
+                } else {
+                    battery.reload_rate += rate;
+                }
                 battery.mounts += 1;
                 battery.barrels += barrels;
                 battery.sound_weight = battery.sound_weight.saturating_add(capacity.max(0) as u32);
@@ -536,14 +611,14 @@ pub(crate) unsafe fn tick() {
         {
             let battery = &barrage.battery;
             let effective =
-                estimate::effective_rounds(barrage.seed, battery.rounds, barrage.hit_chance);
+                estimate::effective_rounds(barrage.seed, barrage.rounds, barrage.hit_chance);
             barrage.effective_hits = effective.len() as u32;
             barrage.start_clock = Some(clock);
             log::info!(
                 "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits at {:?}",
                 barrage.firing_seconds / 60.0,
-                battery.rounds, battery.mounts, battery.barrels,
-                f64::from(battery.rounds) * barrage.hit_chance, barrage.city,
+                barrage.rounds, battery.mounts, battery.barrels,
+                f64::from(barrage.rounds) * barrage.hit_chance, barrage.city,
             );
             visual::begin(
                 barrage.origin,
@@ -552,12 +627,19 @@ pub(crate) unsafe fn tick() {
                 barrage.firing_seconds,
                 visual::Composition::new(
                     battery.mounts,
-                    battery.rounds,
+                    barrage.rounds,
                     battery.sound_weight,
                     barrage.firing_seconds,
                 ),
                 effective,
             );
+        }
+        if !charge_launched(barrage, clock) {
+            menu.barrage = None;
+            menu.phase = Phase::Closed;
+            menu.notice(wall_now, "HGBB STOCK UNAVAILABLE");
+            visual::clear();
+            return;
         }
         match remaining(barrage, clock) {
             Some(left) if active && left <= 0.0 => {
@@ -565,7 +647,7 @@ pub(crate) unsafe fn tick() {
                 let hits = barrage.effective_hits;
                 let volume = encounter::Bombardment {
                     hits,
-                    rounds: barrage.battery.rounds,
+                    rounds: barrage.rounds,
                     seed: barrage.seed,
                     incoming_direction: if barrage.origin[0] <= city[0] {
                         -1.0
@@ -657,11 +739,7 @@ pub(crate) unsafe fn tick() {
     } else {
         menu.last_refresh = None;
     }
-    let fleet = if active {
-        selected_fleet(menu.duration())
-    } else {
-        None
-    };
+    let fleet = if active { selected_fleet() } else { None };
     menu.check_fleet(fleet.as_ref());
     let selected_barrage = menu.barrage.as_ref().filter(|barrage| {
         fleet
@@ -678,11 +756,16 @@ pub(crate) unsafe fn tick() {
     let phase = match menu.phase {
         Phase::Closed => Display::Closed,
         Phase::PickCity { .. } => Display::PickCity,
-        Phase::Preview { city, duration, .. } => Display::Preview { city, duration },
+        Phase::Preview { city, rounds, .. } => Display::Preview { city, rounds },
     };
     drop(menu);
 
     let previewing = fleet.is_some() && matches!(phase, Display::Preview { .. }) && !has_barrage;
+    let stock = if previewing {
+        hgbb_stock::available()
+    } else {
+        0
+    };
     let has_notice = notice.is_some();
     let text = fleet.as_ref().map(|fleet| {
         if preparing {
@@ -701,13 +784,22 @@ pub(crate) unsafe fn tick() {
             match phase {
                 Display::Closed => "SHELLING".into(),
                 Display::PickCity => "SELECT A CITY ON THE MAP".into(),
-                Display::Preview { city, duration } => {
+                Display::Preview { city, rounds } => {
+                    if stock == 0 {
+                        return "NO HGBB | BUY CRATES IN SUPPLIES".into();
+                    }
+                    let rounds = rounds.min(fleet.battery.round_limit(stock));
+                    if rounds == 0 {
+                        return "0 ROUNDS | SELECT AN AMOUNT".into();
+                    }
                     let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-                    match estimate(distance, fleet.altitude, fleet.battery.rounds) {
+                    match estimate(distance, fleet.altitude, rounds) {
                         Some(Estimate::OutOfRange {
                             distance_km,
                             range_km,
-                        }) => format!("OUT OF RANGE: {distance_km:.0} / {range_km:.0} KM"),
+                        }) => format!(
+                            "{rounds} ROUNDS | OUT OF RANGE: {distance_km:.0} / {range_km:.0} KM"
+                        ),
                         Some(Estimate::InRange {
                             rounds,
                             first_impact_minutes,
@@ -715,19 +807,15 @@ pub(crate) unsafe fn tick() {
                             any_hit_percent,
                         }) => {
                             // The expected count is the scaling quantity; a near-certain
-                            // "any hit" percentage would round to 100 for every duration.
+                            // "any hit" percentage can round to 100 at high volumes.
                             let chance = if any_hit_percent < 99.5 {
                                 format!(" | {any_hit_percent:.0}%")
                             } else {
                                 String::new()
                             };
                             format!(
-                                "{} MIN: {} HE | ETA {:.1}M | {:.1} HITS{}",
-                                duration.minutes(),
-                                rounds,
-                                first_impact_minutes,
-                                expected_hits,
-                                chance
+                                "{} HGBB | ETA {:.1}M | {:.1} HITS{}",
+                                rounds, first_impact_minutes, expected_hits, chance
                             )
                         }
                         None => "INVALID FIRING SOLUTION".into(),
@@ -741,6 +829,7 @@ pub(crate) unsafe fn tick() {
         && BUTTON_GUI.load(Relaxed) == 0
         && FIRE_GUI.load(Relaxed) == 0
         && CANCEL_GUI.load(Relaxed) == 0
+        && ROUND_GUI.iter().all(|control| control.load(Relaxed) == 0)
     {
         return;
     }
@@ -759,7 +848,14 @@ pub(crate) unsafe fn tick() {
                 Display::Preview { .. } => PREVIEW_WIDTH,
             }
         };
-        paint_button(BUTTON, &BUTTON_GUI, &scan, &text, BUTTON_RIGHT, width);
+        paint_button(
+            BUTTON,
+            &BUTTON_GUI,
+            &scan,
+            &text,
+            [BUTTON_RIGHT, BUTTON_Y],
+            width,
+        );
     } else {
         hide_button(BUTTON, &BUTTON_GUI, &scan);
     }
@@ -770,7 +866,7 @@ pub(crate) unsafe fn tick() {
             &FIRE_GUI,
             &scan,
             "FIRE",
-            BUTTON_RIGHT - PREVIEW_WIDTH - BUTTON_GAP,
+            [BUTTON_RIGHT - PREVIEW_WIDTH - BUTTON_GAP, BUTTON_Y],
             FIRE_WIDTH,
         );
     } else {
@@ -785,11 +881,31 @@ pub(crate) unsafe fn tick() {
                 &CANCEL_GUI,
                 &scan,
                 if has_barrage { "ABORT" } else { "CANCEL" },
-                BUTTON_RIGHT - PREVIEW_WIDTH - 2.0 * BUTTON_GAP - FIRE_WIDTH,
+                [
+                    BUTTON_RIGHT - PREVIEW_WIDTH - 2.0 * BUTTON_GAP - FIRE_WIDTH,
+                    BUTTON_Y,
+                ],
                 CANCEL_WIDTH,
             );
         } else {
             hide_button(CANCEL, &CANCEL_GUI, &scan);
+        }
+    }
+    for (index, ((name, label, _), kept)) in ROUND_CONTROLS.iter().zip(&ROUND_GUI).enumerate() {
+        if previewing {
+            let scan = gui::scan_gui_list();
+            let right = BUTTON_RIGHT
+                - (ROUND_CONTROLS.len() - 1 - index) as f32 * (ROUND_BUTTON_WIDTH + BUTTON_GAP);
+            paint_button(
+                name,
+                kept,
+                &scan,
+                label,
+                [right, ROUND_BUTTON_Y],
+                ROUND_BUTTON_WIDTH,
+            );
+        } else if kept.load(Relaxed) != 0 {
+            hide_button(name, kept, &scan);
         }
     }
 }
@@ -798,7 +914,7 @@ pub(crate) unsafe fn tick() {
 enum Display {
     Closed,
     PickCity,
-    Preview { city: [f32; 2], duration: Duration },
+    Preview { city: [f32; 2], rounds: u32 },
 }
 
 /// # Safety
@@ -808,11 +924,11 @@ unsafe fn paint_button(
     kept: &AtomicUsize,
     scan: &gui::GuiScan,
     text: &str,
-    right: f32,
+    [right, y]: [f32; 2],
     width: f32,
 ) {
     let x = right - width / 2.0;
-    let position = [x, BUTTON_Y];
+    let position = [x, y];
     let dimensions = [width, BUTTON_HEIGHT];
     let Some((gui, created)) = gui::get_or_make_with(
         name.to_bytes_with_nul(),
@@ -832,7 +948,7 @@ unsafe fn paint_button(
                 pointer,
                 name.as_ptr().cast(),
                 x,
-                BUTTON_Y,
+                y,
                 width,
                 BUTTON_HEIGHT,
                 c"".as_ptr().cast(),
@@ -858,7 +974,7 @@ unsafe fn paint_button(
         return;
     };
     if created {
-        log::debug!("shelling GUI ready: {name:?} ({x}, {BUTTON_Y}) stage {COCKPIT_CONTROL_STAGE}");
+        log::debug!("shelling GUI ready: {name:?} ({x}, {y}) stage {COCKPIT_CONTROL_STAGE}");
     } else {
         gui::move_gui_rect(gui, position, dimensions);
     }
@@ -889,7 +1005,10 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
     let main = name.as_bytes() == BUTTON.to_bytes();
     let fire = name.as_bytes() == FIRE.to_bytes();
     let cancel = name.as_bytes() == CANCEL.to_bytes();
-    let owned = main || fire || cancel;
+    let adjustment = ROUND_CONTROLS
+        .iter()
+        .find(|(control, _, _)| name.as_bytes() == control.to_bytes());
+    let owned = main || fire || cancel || adjustment.is_some();
     let Ok(mut menu) = MENU.try_lock() else {
         return owned;
     };
@@ -918,7 +1037,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         menu.last_control_click = Some(now);
     }
     menu.last_refresh = None;
-    let fleet = selected_fleet(menu.duration());
+    let fleet = selected_fleet();
     menu.check_fleet(fleet.as_ref());
     let Some(fleet) = fleet else {
         return owned;
@@ -929,6 +1048,14 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         .is_some_and(|barrage| barrage.fleet == fleet.identity);
     if cancel {
         if firing_here {
+            if let Some(barrage) = menu.barrage.as_mut() {
+                let clock = read(CAMPAIGN_HOUR_CLOCK);
+                let _ = charge_launched(barrage, clock);
+                log::info!(
+                    "CCU: barrage aborted after spending {} HGBB",
+                    barrage.spent_rounds
+                );
+            }
             menu.barrage = None;
             visual::clear();
             menu.notice(now, "BARRAGE ABORTED");
@@ -945,7 +1072,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         let Phase::Preview {
             fleet: planned,
             city,
-            duration,
+            rounds,
         } = menu.phase
         else {
             return true;
@@ -961,10 +1088,24 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.phase = Phase::Closed;
             return true;
         }
+        let stock = hgbb_stock::available();
+        let rounds = rounds.min(fleet.battery.round_limit(stock));
+        if rounds == 0 {
+            menu.notice(
+                now,
+                if stock == 0 {
+                    "NO HGBB IN STOCK"
+                } else {
+                    "SELECT A ROUND COUNT"
+                },
+            );
+            return true;
+        }
         let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-        let Some(Estimate::InRange { .. }) =
-            estimate(distance, fleet.altitude, fleet.battery.rounds)
-        else {
+        if !matches!(
+            estimate(distance, fleet.altitude, rounds),
+            Some(Estimate::InRange { .. })
+        ) {
             menu.notice(now, "OUT OF RANGE");
             return true;
         };
@@ -973,11 +1114,11 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.notice(now, "NO CAMPAIGN CLOCK");
             return true;
         }
-        if fleet.battery.rounds > estimate::MAX_SIMULATED_ROUNDS {
-            menu.notice(now, "FIRING PLAN UNAVAILABLE");
+        let Some(profile) = hgbb_stock::profile() else {
+            menu.notice(now, "HGBB STOCK UNAVAILABLE");
             return true;
-        }
-        let firing_seconds = f64::from(duration.minutes()) * 60.0;
+        };
+        let firing_seconds = fleet.battery.firing_seconds(rounds);
         let hit_chance = estimate::round_hit_chance(distance, fleet.altitude);
         let seed = clock.to_bits()
             ^ (fleet.identity.1 as u64).rotate_left(17)
@@ -986,11 +1127,14 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         let opening_reports_left = fleet.battery.barrels;
         menu.barrage = Some(Barrage {
             fleet: fleet.identity,
+            profile,
             origin: fleet.position,
             start_clock: None,
             firing_seconds,
             flight_seconds: estimate::flight_seconds(distance),
             battery: fleet.battery,
+            rounds,
+            spent_rounds: 0,
             hit_chance,
             effective_hits: 0,
             next_report: Instant::now() + WallDuration::from_millis(sound::shelling_prelude_ms()),
@@ -1008,13 +1152,22 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
     if firing_here {
         return true;
     }
+    if let Some((_, _, delta)) = adjustment {
+        if let Phase::Preview { rounds, .. } = &mut menu.phase {
+            let limit = fleet.battery.round_limit(hgbb_stock::available());
+            *rounds = (*rounds)
+                .min(limit)
+                .saturating_add_signed(*delta)
+                .min(limit);
+            menu.notice = None;
+        }
+        return true;
+    }
     if main {
         if matches!(menu.phase, Phase::Closed) {
             menu.phase = Phase::PickCity {
                 fleet: fleet.identity,
             };
-        } else if let Phase::Preview { duration, .. } = &mut menu.phase {
-            *duration = duration.next();
         }
         return true;
     }
@@ -1030,11 +1183,13 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
     {
         let city: [f32; 2] = read(location + MAP_POSITION);
         if city.iter().all(|coordinate| coordinate.is_finite()) {
-            let duration = menu.duration();
+            let rounds = menu
+                .rounds()
+                .min(fleet.battery.round_limit(hgbb_stock::available()));
             menu.phase = Phase::Preview {
                 fleet: fleet.identity,
                 city,
-                duration,
+                rounds,
             };
         }
     }

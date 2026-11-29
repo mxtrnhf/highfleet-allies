@@ -201,7 +201,7 @@ impl Plan {
     }
 
     fn last_launched(&self, elapsed: f64) -> u32 {
-        ((elapsed / self.period_seconds).floor() as u32).min(self.rounds - 1)
+        super::estimate::launched_rounds(elapsed, self.period_seconds, self.rounds) - 1
     }
 
     /// Seal the origins of newly launched tracers. Interpolate during a map-time jump, but

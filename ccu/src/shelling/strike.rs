@@ -34,6 +34,9 @@ const MAX_HP_PER_IMPACT: f32 = 290.0;
 const SHADOW_BINS: usize = 360;
 const MODULE_CLASS: u8 = 0x0f;
 const CONTAINER_CLASS_BITS: u8 = 0x30;
+// Hull_CreateAntennaChain (0x1401c3bd0) creates ANTENNA_PART bodies with this
+// logic ID. Ship_ExtractFromBattle (0x14020ef30) destroys them on map return.
+const ANTENNA_PART_LOGIC: i32 = 0x38e;
 const ARMOUR_CATEGORY: u32 = 0x02;
 // Body_Explode uses this native footprint radius to measure distance to a part's edge.
 const PART_RADIUS: usize = 0x20c;
@@ -427,12 +430,13 @@ unsafe fn impact_parts(ship: usize) -> Vec<ImpactPart> {
         .collect()
 }
 
-/// Real modules are eligible regardless of role, linkage or depth. Frame and Creature objects
-/// are containers, not separate modules with their own blast HP.
+/// Target persistent modules regardless of role, linkage or depth. Containers and
+/// temporary antenna links must neither receive blast damage nor shield real modules.
 unsafe fn part_is_eligible(ship: usize, part: usize) -> bool {
     if !readable_span(part, size_of::<Body>())
         || read::<usize>(part + NODE_OWNER) != ship
         || read::<i32>(part + OFF_ACTIVE) == 0
+        || read::<i32>(part + offset_of!(Body, logic)) == ANTENNA_PART_LOGIC
     {
         return false;
     }

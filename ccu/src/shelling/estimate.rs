@@ -1,4 +1,4 @@
-//! Campaign balance model for standard HE; all distances and times are on the strategic map.
+//! Campaign balance model for HGBB; all distances and times are on the strategic map.
 
 const LANDED_RANGE_KM: f32 = 270.0;
 const CRUISE_RANGE_KM: f32 = 450.0;
@@ -11,50 +11,18 @@ const SECONDS_PER_MINUTE: f64 = 60.0;
 // Strategic map pacing, not tactical projectile speed. Equal distances mean equal ETAs.
 const MAP_SHELL_SPEED_KM_PER_SECOND: f64 = 1.0;
 const MIN_FLIGHT_SECONDS: f64 = 5.0;
-/// Bound the firing plan even with badly modified weapon stats.
-pub(super) const MAX_SIMULATED_ROUNDS: u32 = 250_000;
-
 pub(super) fn flight_seconds(distance_km: f32) -> f64 {
     (f64::from(distance_km) / MAP_SHELL_SPEED_KM_PER_SECOND).max(MIN_FLIGHT_SECONDS)
 }
 
-#[derive(Clone, Copy, Default)]
-pub(super) enum Duration {
-    #[default]
-    Short,
-    Medium,
-    Long,
-}
-
-impl Duration {
-    pub(super) fn next(self) -> Self {
-        match self {
-            Self::Short => Self::Medium,
-            Self::Medium => Self::Long,
-            Self::Long => Self::Short,
-        }
-    }
-
-    pub(super) fn minutes(self) -> u32 {
-        match self {
-            Self::Short => 10,
-            Self::Medium => 30,
-            Self::Long => 60,
-        }
-    }
-}
-
-/// One mount, starting loaded, using its base rate and loading one round at a time.
-/// The firing window includes its start but not its end. The magazine can absorb a
-/// burst, but subsequent shots are limited by both the fire timer and the reload supply.
-pub(super) fn mount_rounds(
-    duration: Duration,
+/// Approximate map pacing. Reloading mounts use their sustained output; a
+/// non-reloading mount can contribute its starting magazine at the native rate.
+pub(super) fn mount_rate(
     capacity: i32,
     reload_seconds: f32,
     rounds_per_minute: f32,
-) -> Option<u32> {
-    let capacity = u32::try_from(capacity).ok()?;
-    if capacity == 0
+) -> Option<f64> {
+    if capacity <= 0
         || !reload_seconds.is_finite()
         || reload_seconds < 0.0
         || !rounds_per_minute.is_finite()
@@ -62,16 +30,12 @@ pub(super) fn mount_rounds(
     {
         return None;
     }
-    let minutes = f64::from(duration.minutes());
-    let fire_limit = (minutes * f64::from(rounds_per_minute)).ceil() as u32;
-    // A zero load time disables the native reload path, not the initial magazine.
-    let reloaded = if reload_seconds == 0.0 {
-        0
+    let fire_rate = f64::from(rounds_per_minute) / SECONDS_PER_MINUTE;
+    Some(if reload_seconds == 0.0 {
+        fire_rate
     } else {
-        let ticks = minutes * SECONDS_PER_MINUTE * f64::from(capacity) / f64::from(reload_seconds);
-        (ticks.ceil() - 1.0) as u32
-    };
-    Some(fire_limit.min(capacity.saturating_add(reloaded)))
+        fire_rate.min(f64::from(capacity) / f64::from(reload_seconds))
+    })
 }
 
 pub(super) enum Estimate {
@@ -87,8 +51,7 @@ pub(super) enum Estimate {
     },
 }
 
-/// Produces a firing preview, not a damage roll. HE is unlimited, so the round count is
-/// informational only. Altitude extends reach; it does not change the campaign travel speed.
+/// Produces a firing preview. Altitude extends reach without changing travel speed.
 pub(super) fn estimate(distance_km: f32, altitude_m: f32, rounds: u32) -> Option<Estimate> {
     if !distance_km.is_finite() || distance_km < 0.0 || !altitude_m.is_finite() || rounds == 0 {
         return None;
@@ -127,6 +90,13 @@ pub(super) fn effective_rounds(seed: u64, rounds: u32, chance: f64) -> Vec<u32> 
     (0..rounds)
         .filter(|&index| (round_roll(seed, index) >> 40) as f64 / f64::from(1u32 << 24) < chance)
         .collect()
+}
+
+/// At time zero the first round launches; the rest follow at `period` intervals.
+pub(super) fn launched_rounds(elapsed: f64, period: f64, rounds: u32) -> u32 {
+    ((elapsed / period).floor() as u32)
+        .saturating_add(1)
+        .min(rounds)
 }
 
 /// Deterministic per-round sample, independent of presentation and its random draws.

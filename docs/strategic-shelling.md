@@ -1,18 +1,22 @@
 # Strategic shelling
 
 Install CCU and leave `"enable": true` in `Modloader/config/ccu.json` before
-starting the game. CCU can run by itself. On the campaign map,
-select a player fleet with at least one working 180 mm gun. Click **SHELLING**
-above the map coordinates, then left-click a visible city marker. Click the
-estimate to cycle 10, 30, and 60 strategic minutes, then **FIRE** to start the
-barrage. **CANCEL** leaves the preview; while a barrage runs its fleet shows
-**ABORT** instead.
+starting the game. CCU can run by itself. In any city supplies room, click the
+**HGBB x250** placeholder crate, choose the number of crates with the slider,
+then click **BUY**. Each crate supplies 250 strategic rounds for 1 gold.
+Every shop starts with 100 crates and retains its remaining supply across
+visits and saves. HGBB belongs to the campaign stockpile and does not appear
+in tactical ammunition selectors.
 
-The first build uses a 180 mm mount as the eligibility rule, without a separate
-cruiser class requirement. Standard HE is unlimited: the displayed number is
-the estimated rounds fired, not an inventory cost. The volume is the sum of
-each mount's output using its live rate, magazine and reload. The estimate
-assumes a full starting magazine, reloads one round at a time, and skips
+On the campaign map, select a player fleet with at least one working 180 mm
+gun, click **SHELLING**, then left-click a visible city marker. Set the round
+count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 100
+rounds or the available stock, whichever is lower. **FIRE** starts the barrage;
+**CANCEL** leaves the preview. During a barrage **ABORT** leaves unlaunched
+rounds in stock.
+
+The working mounts determine the firing time using their rates, magazine
+sizes, and reload times. This is a strategic pacing estimate and skips
 tactical crew/perk modifiers. The range (270 km landed, 450 km at cruise
 altitude), travel time and hit model are provisional **game balance** values,
 not real-world ballistics. ETA is the first round's flight time at a fixed
@@ -34,8 +38,8 @@ from the range-dependent probability shown by the preview. The map display
 samples that plan. Its tracers travel from the fleet's position at launch and
 do not follow it after launch. All effective rounds count when the last shell
 arrives, even if time compression jumped past their visible impacts.
-The firing window lasts the selected 10, 30 or 60 minutes; the last shells
-are still in flight when it ends. The map shows **LANDING** until they arrive.
+Rounds are deducted when they launch. The last shells are still in flight
+when the firing window ends. The map shows **LANDING** until they arrive.
 
 At the end of an uninterrupted barrage with effective hits and a hostile
 garrison, the tactical scene copies the defenders' starting module positions
@@ -44,14 +48,15 @@ overlay. After the simulation completes, the overlay fades out during a
 2.6-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
 the frame to the sky and places sampled ground near 93% of the viewport height.
 The native impact effect supplies flash, smoke and flying debris. Representative
-dirt strikes are spread over clear terrain in the shot and are at least twice
-as frequent as hull hits, up to 30 displayed ground strikes. Misses
+dirt strikes use distinct points across clear terrain. Some tracers pass
+just outside a ship's silhouette before landing, and the raid log counts
+those close passes. The replay samples up to 60 ground strikes. Misses
 are cosmetic and do not consume an effective strategic hit. Quick salvos
 and occasional single rounds alternate with longer, uneven lulls. The replay
 uses a sample of the simulation's recorded impact coordinates and applies no
 damage. Native defender setup deploys up to four ships, and the replay's
-total number of visible impacts is capped at three times the number of
-defenders. The raid log distinguishes visible, unshown and unresolved hits.
+visible hull impacts are capped at six times the number of defenders.
+The raid log distinguishes visible, unshown and unresolved hits.
 The incoming sightline resolves the first exposed module, then HE damage
 falls off from that point and armour reduces exposure behind it. Any real
 module can be hit, including bridges, engines and other critical parts.
@@ -227,14 +232,19 @@ cities alone.
 - With the option off, or on a fleet with only 130 mm or 203 mm guns, no
   preview control should appear. Select a different fleet with 180 mm guns
   and check that it appears.
-- Left-click a city in preview mode and cycle the duration. Rounds and expected
-  hits should increase while ETA stays the same and matches the first map burst.
+- Buy several crates with the slider. Check that each crate costs 1 gold,
+  adds 250 HGBB, and removes one from the shop's initial 100. Cancel should
+  make no changes. After a save and reload, check both stocks and confirm
+  HGBB stays out of tactical selectors.
+- Left-click a city in preview mode and adjust the round count. Expected hits
+  should increase with rounds while ETA stays the same and matches the first map burst.
   Change the distance and check a target just inside and outside range,
   landed and airborne.
 - Press **FIRE** while the fleet is moving. Change its orders or altitude
   and confirm they still work. The countdown must advance with time
   compression and the gunfire must stop when another fleet is selected.
-  **ABORT** must cancel the barrage without changing the fleet's orders.
+  **ABORT** must cancel the barrage without changing the fleet's orders and
+  leave unlaunched rounds available for the next order.
 - Press **FIRE** and keep both the fleet and target in view. Bright native-line
   shell tracers must visibly travel the whole route, not sit at the muzzle or
   city. Pale bursts are misses; orange bursts are effective hits. Turn the
@@ -253,9 +263,7 @@ cities alone.
   Save/reload, then enter ordinary combat and confirm the same damage and no
   extra hit at spawn. Also check a city with no garrison and a normal missile
   attack, neither of which should open a shelling raid.
-- Compare equally sized groups of 1-180s, Sarmats and Squalls. The installed
-  stock data gives 12, 16 and 65 rounds per mount respectively in a one-minute
-  preview (a round due exactly at the end is excluded); the shortest barrage is
-  ten minutes.
+- Compare equally sized groups of 1-180s, Sarmats and Squalls. With the same
+  round count, the higher-throughput battery should finish firing sooner.
 - Cancel, switch fleets, open a modal, and leave and re-enter the map. Check
   that targeting does not leak into vanilla map orders or other screens.

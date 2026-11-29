@@ -1,0 +1,460 @@
+//! Strategic-only HGBB crate offer in the native supplies room.
+
+use std::{ffi::CStr, mem::offset_of};
+
+use crate::{
+    gui, hgbb_stock,
+    native::{plausible, read, GUI_ROOT, OFF_ACTIVE},
+    native_layout::{Body, Gui},
+    patchy::{PatchSession, ReturnType, Trampoline},
+};
+
+// Steam 1.163: City_EnterSuppliesScreen and supplyRoom, documented in
+// hf_notes/hf_graphics/ui-events-and-screens.md.
+const SUPPLIES_SCREEN: usize = 0x1_47fc_6fc9;
+// The last direct call in supplyRoom, after the shop panels are built and
+// before the native finish calls. RDI holds SUPPLIES_ROOM_BACK at this site.
+const SHOP_BUILD_SEAM: usize = 0x1_401f_bc2f;
+const SHOW_CURSOR_TOOLTIP: usize = 0x1_401c_5b40;
+// Match native SUPPLIES_ cleanup and keep the identifier inline for GUI lookups.
+const CRATE: &CStr = c"SUPPLIES_HGBB";
+// Native shop exit cleans up BUY_ roots, including this one.
+const PURCHASE: &CStr = c"BUY_HGBB_PANEL";
+const TITLE: &CStr = c"HGBB_TITLE";
+const SUMMARY: &CStr = c"HGBB_SUMMARY";
+const TOTAL: &CStr = c"HGBB_TOTAL";
+const QUANTITY: &CStr = c"HGBB_QUANTITY";
+const BUY: &CStr = c"HGBB_BUY";
+const CANCEL: &CStr = c"HGBB_CANCEL";
+const _: () = {
+    assert!(CRATE.to_bytes().len() <= 15);
+    assert!(QUANTITY.to_bytes().len() <= 15);
+    assert!(BUY.to_bytes().len() <= 15 && CANCEL.to_bytes().len() <= 15);
+};
+// buyAmmoToShip__ (0x1401cc2a0) converts sprite pixels to room units
+// before applying panel scale and offset. The placeholder uses scale 1.
+const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
+const CRATE_ANCHOR_PIXELS: [f32; 2] = [245.0, -280.0];
+const CRATE_SIZE_PIXELS: [f32; 2] = [294.0, 168.0];
+const CRATE_COLOR: u32 = 0xff806639;
+const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
+const COPY_STRING: usize = 0x1_4000_56e0;
+const FIND_GUI: usize = 0x1_401a_9170;
+const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
+const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
+const SHOP_TEXT_COLOR: u32 = 0xffe2d7b3;
+const SHOP_CENTER_ALIGN: i32 = 2;
+const SLIDER_SIZE: usize = 0xea8;
+const SLIDER_CTOR: usize = 0x1_4012_b4a0;
+const SLIDER_INIT_SLOT: usize = 0x358;
+const SLIDER_SET_VALUE: usize = 0x1_4016_bf00;
+const SLIDER_RENDER_VALUE: usize = 0xe70;
+const SLIDER_IS_FLOAT: usize = 0xe71;
+// Slider_DragValueToCursor sets the value before calling Gui_HandleSliderChange.
+// RBX holds the live slider. Update our readout before replaying stock handling.
+const SLIDER_CHANGE_SEAM: usize = 0x1_4012_eba8;
+const GUI_HANDLE_SLIDER_CHANGE: usize = 0x1_4015_74b0;
+
+/// # Safety
+/// Serialized initialization against the verified Steam 1.163 image.
+pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
+    let mut build = Trampoline::new();
+    build.absolute_call(SHOW_CURSOR_TOOLTIP as *const ());
+    build.preserved_call(
+        add_crate as *const (),
+        &[0x48, 0x89, 0xf9], // mov rcx, rdi (the native room)
+        &[],
+        ReturnType::None,
+    );
+    build.relative_jump(SHOP_BUILD_SEAM + 5);
+    session
+        .detour_trampoline(SHOP_BUILD_SEAM, 5, build)
+        .map_err(|error| error.to_string())?;
+
+    let mut slider = Trampoline::new();
+    slider.preserved_call(
+        update_slider as *const (),
+        &[0x48, 0x89, 0xd9], // mov rcx, rbx
+        &[],
+        ReturnType::None,
+    );
+    slider.absolute_call(GUI_HANDLE_SLIDER_CHANGE as *const ());
+    slider.relative_jump(SLIDER_CHANGE_SEAM + 5);
+    session
+        .detour_trampoline(SLIDER_CHANGE_SEAM, 5, slider)
+        .map_err(|error| error.to_string())?;
+    Ok(())
+}
+
+/// # Safety
+/// Called by supplyRoom on the game thread with its just-created live parent.
+unsafe extern "C" fn add_crate(room: usize) {
+    if room == 0 {
+        return;
+    }
+    if find(PURCHASE).is_some() {
+        close_purchase();
+    }
+    let position = CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
+    let [width, height] = CRATE_SIZE_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
+    let Some(crate_gui) = add_control(room, CRATE, position, [width, height]) else {
+        return;
+    };
+    // SAFETY: the mesh is initialized and owned by the game's supplies child.
+    let draw_shape: unsafe extern "C" fn(*mut u8, f32, f32, i32) =
+        std::mem::transmute(DRAW_SCALED_SHAPE);
+    draw_shape(crate_gui, width, height, -1);
+    gui::move_gui_rect(crate_gui as usize, position, [width, height]);
+    crate_gui.add(offset_of!(Body, mesh_render)).write(1);
+    crate_gui
+        .add(offset_of!(Body, mesh_color))
+        .cast::<u32>()
+        .write_unaligned(CRATE_COLOR);
+    crate_gui.add(offset_of!(Body, gui)).write(0);
+    let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
+    set_offer_label(crate_gui as usize, left);
+    log::info!("CCU: HGBB crate attached to supplies room");
+}
+
+/// # Safety
+/// `element` is the live native GUI from the game-thread click callback.
+pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool {
+    if name.as_bytes() == CRATE.to_bytes() {
+        if button as u32 == 1 && read::<u8>(SUPPLIES_SCREEN) != 0 && find(PURCHASE).is_none() {
+            open_purchase(element);
+        }
+        return true;
+    }
+    let buy = name.as_bytes() == BUY.to_bytes();
+    let cancel = name.as_bytes() == CANCEL.to_bytes();
+    if !buy && !cancel {
+        if matches!(name, "SUPPLIES_AMMO" | "AMMO_BUY_ENTRY")
+            && read::<u8>(SUPPLIES_SCREEN) != 0
+            && find(PURCHASE).is_some()
+        {
+            close_purchase();
+        }
+        return false;
+    }
+    let Some(panel) = find(PURCHASE).filter(|&panel| gui::master_node(element) == panel) else {
+        return true;
+    };
+    if button as u32 != 1 || read::<u8>(SUPPLIES_SCREEN) == 0 || read::<i32>(panel + OFF_ACTIVE) < 2
+    {
+        return true;
+    }
+    if cancel {
+        close_purchase();
+        return true;
+    }
+    let Some(quantity) = find_child(panel, QUANTITY).and_then(|slider| selected_crates(slider))
+    else {
+        return true;
+    };
+    match hgbb_stock::buy_crates(quantity) {
+        Ok(receipt) => {
+            close_purchase();
+            if let Some(offer) = find(CRATE) {
+                set_offer_label(offer, Some(receipt.crates_left));
+            }
+            let rounds = quantity * hgbb_stock::CRATE_ROUNDS;
+            let paid = quantity as i32 * hgbb_stock::CRATE_PRICE;
+            log::info!(
+                "CCU: bought {quantity} HGBB crates ({rounds} rounds) for {paid} gold; \
+                 campaign stock {}, shop has {} crates left",
+                receipt.rounds,
+                receipt.crates_left,
+            );
+        }
+        Err(message) => {
+            if let Some(total) = find_child(panel, TOTAL) {
+                set_label(total, message);
+            }
+            log::debug!("CCU: HGBB purchase declined: {message}");
+        }
+    }
+    true
+}
+
+/// # Safety
+/// Game thread; the offer and the native shop scene are live.
+unsafe fn open_purchase(offer: usize) {
+    let Some(quote) = hgbb_stock::shop_quote() else {
+        set_label(offer, "HGBB SHOP UNAVAILABLE");
+        return;
+    };
+    let limit = quote.limit();
+    if limit == 0 {
+        set_label(offer, quote.unavailable_reason());
+        return;
+    }
+    let root: usize = read(GUI_ROOT);
+    if !plausible(root) {
+        return;
+    }
+    let destroy: unsafe extern "C" fn(*const i8) = std::mem::transmute(DESTROY_GUI_PREFIX);
+    destroy(c"BUY_PNL".as_ptr());
+    let Some(panel) = add_control(root, PURCHASE, [0.0, 0.0], [340.0, 252.0]) else {
+        return;
+    };
+    let title = format!("HGBB x{}", hgbb_stock::CRATE_ROUNDS);
+    let summary = format!(
+        "{} GOLD PER CRATE  |  {} LEFT",
+        hgbb_stock::CRATE_PRICE,
+        quote.crates_left,
+    );
+    let initial_total = purchase_total(1);
+    for (name, position, size, text) in [
+        (TITLE, [0.0, -87.0], [292.0, 34.0], title.as_str()),
+        (SUMMARY, [0.0, -50.0], [292.0, 22.0], summary.as_str()),
+        (TOTAL, [0.0, -13.0], [292.0, 30.0], initial_total.as_str()),
+        (BUY, [-72.0, 86.0], [126.0, 42.0], "BUY"),
+        (CANCEL, [72.0, 86.0], [126.0, 42.0], "CANCEL"),
+    ] {
+        let Some(control) = add_control(panel as usize, name, position, size) else {
+            close_purchase();
+            return;
+        };
+        set_label(control as usize, text);
+    }
+    if !add_slider(panel as usize, limit) {
+        close_purchase();
+        return;
+    }
+    // Like the stock shop, build the children at local stage zero and assign
+    // the screen-space stage to the parent only after the complete tree exists.
+    panel
+        .add(offset_of!(Body, stage))
+        .cast::<i32>()
+        .write_unaligned(SHOP_PANEL_STAGE);
+    log::info!("CCU: HGBB purchase panel opened (limit {limit})");
+}
+
+fn purchase_total(quantity: u32) -> String {
+    let cost = quantity as i32 * hgbb_stock::CRATE_PRICE;
+    format!("{quantity} CRATES  |  {cost} GOLD")
+}
+
+/// # Safety
+/// Game thread with the slider borrowed from the native cursor-drag handler.
+unsafe extern "C" fn update_slider(slider: usize) {
+    if !gui::cstr_is(slider + gui::GUI_NAME, QUANTITY.to_bytes()) {
+        return;
+    }
+    let Some(panel) = find(PURCHASE).filter(|&panel| gui::master_node(slider) == panel) else {
+        return;
+    };
+    if let Some(quantity) = selected_crates(slider) {
+        if let Some(total) = find_child(panel, TOTAL) {
+            set_label(total, &purchase_total(quantity));
+        }
+    }
+}
+
+/// # Safety
+/// `slider` is the live native slider of the HGBB purchase panel.
+unsafe fn selected_crates(slider: usize) -> Option<u32> {
+    let value = read::<f32>(slider + offset_of!(Gui, value));
+    let max = read::<f32>(slider + offset_of!(Gui, max));
+    (value.is_finite() && (0.0..=max).contains(&value) && max <= hgbb_stock::SHOP_CRATES as f32)
+        .then_some(value.round() as u32)
+}
+
+/// # Safety
+/// `parent` and the newly constructed `control` are live on the game thread.
+/// Attaching transfers cleanup to the game's GUI tree.
+unsafe fn attach_child(parent: usize, control: *mut u8) {
+    let attach: unsafe extern "C" fn(usize, *mut u8, usize, usize) =
+        std::mem::transmute(read::<usize>(read::<usize>(parent) + 0x50));
+    attach(parent, control, 0, 0);
+}
+
+/// # Safety
+/// `parent` is the live native GUI parent and takes ownership of the control.
+unsafe fn add_control(
+    parent: usize,
+    name: &CStr,
+    [x, y]: [f32; 2],
+    [width, height]: [f32; 2],
+) -> Option<*mut u8> {
+    let control = gui::allocate_gui();
+    if control.is_null() {
+        return None;
+    }
+    let clickable = name == CRATE || name == BUY || name == CANCEL;
+    // Use the generic game assets from buyAndSellShips, with HGBB's own nodes
+    // and label text. No ammo record is involved in setting up the panel.
+    let [background, focus, pressed, font] = if name == CRATE {
+        [
+            c"gui_std",
+            c"gui_std_focus",
+            c"gui_std_click",
+            c"flash_large",
+        ]
+    } else if name == PURCHASE {
+        [
+            c"gui_mil_7",
+            c"gui_mil_7",
+            c"gui_mil_7",
+            c"flash_large_shadow",
+        ]
+    } else if clickable {
+        [
+            c"gui_mil",
+            c"gui_mil_focus",
+            c"gui_mil_click",
+            c"pollock_30",
+        ]
+    } else if name == TITLE {
+        [c"", c"", c"", c"dinpro_30_black"]
+    } else {
+        [c"", c"", c"", c"dinpro_14_bold"]
+    };
+    attach_child(parent, control);
+    let init: gui::GuiInitFn =
+        std::mem::transmute(read::<usize>(read::<usize>(control as usize) + 0x2c0));
+    init(
+        control,
+        name.as_ptr().cast(),
+        x,
+        y,
+        width,
+        height,
+        c"".as_ptr().cast(),
+        background.as_ptr().cast(),
+        focus.as_ptr().cast(),
+        pressed.as_ptr().cast(),
+        font.as_ptr().cast(),
+        1.0,
+    );
+    control
+        .add(offset_of!(Body, focusable))
+        .write(u8::from(clickable));
+    control.add(offset_of!(Body, dragable)).write(0);
+    control
+        .add(offset_of!(Gui, clickable))
+        .write(u8::from(clickable));
+    let color = if name == CRATE {
+        0xffffffff
+    } else {
+        SHOP_TEXT_COLOR
+    };
+    control
+        .add(offset_of!(Gui, text_color))
+        .cast::<u32>()
+        .write_unaligned(color);
+    if name != CRATE {
+        control
+            .add(offset_of!(Body, stage))
+            .cast::<i32>()
+            .write_unaligned(0);
+        control
+            .add(offset_of!(Gui, align))
+            .cast::<i32>()
+            .write_unaligned(SHOP_CENTER_ALIGN);
+    }
+    gui::load_gui(control as usize);
+    Some(control)
+}
+
+/// # Safety
+/// `panel` is the live game-owned HGBB purchase panel on the game thread.
+unsafe fn add_slider(panel: usize, limit: u32) -> bool {
+    // The stock shop constructs Slider, attaches it, and calls its slot +0x358
+    // with slider_std/slider_mil art (0x1401d2de5..0x1401d2e80).
+    let allocate: unsafe extern "C" fn(usize) -> *mut u8 = std::mem::transmute(gui::GUI_NEW);
+    let construct: unsafe extern "C" fn(*mut u8) -> *mut u8 = std::mem::transmute(SLIDER_CTOR);
+    let storage = allocate(SLIDER_SIZE);
+    if storage.is_null() {
+        return false;
+    }
+    let slider = construct(storage);
+    attach_child(panel, slider);
+    let init: unsafe extern "C" fn(
+        *mut u8,
+        *const i8,
+        f32,
+        f32,
+        f32,
+        f32,
+        *const i8,
+        f32,
+        f32,
+        *const i8,
+        *const i8,
+    ) = std::mem::transmute(read::<usize>(
+        read::<usize>(slider as usize) + SLIDER_INIT_SLOT,
+    ));
+    init(
+        slider,
+        QUANTITY.as_ptr(),
+        0.0,
+        31.0,
+        252.0,
+        32.0,
+        c"".as_ptr(),
+        0.0,
+        limit as f32,
+        c"slider_std".as_ptr(),
+        c"slider_mil".as_ptr(),
+    );
+    slider
+        .add(offset_of!(Body, stage))
+        .cast::<i32>()
+        .write_unaligned(0);
+    slider.add(offset_of!(Body, focusable)).write(1);
+    slider.add(SLIDER_RENDER_VALUE).write(0); // The separate total label shows the value.
+    slider.add(SLIDER_IS_FLOAT).write(0);
+    gui::load_gui(slider as usize);
+    let set: unsafe extern "C" fn(usize, f32) = std::mem::transmute(SLIDER_SET_VALUE);
+    set(slider as usize, 1.0);
+    true
+}
+
+/// # Safety
+/// `panel` is a live GUI parent on the game thread; no mutation may intervene
+/// before using the returned child.
+unsafe fn find_child(panel: usize, name: &CStr) -> Option<usize> {
+    find(name).filter(|&child| gui::master_node(child) == panel)
+}
+
+/// # Safety
+/// Game thread inside the live shop; the native lookup owns the registry walk.
+unsafe fn find(name: &CStr) -> Option<usize> {
+    let find: unsafe extern "C" fn(*const i8) -> usize = std::mem::transmute(FIND_GUI);
+    let control = find(name.as_ptr());
+    (control != 0).then_some(control)
+}
+
+/// # Safety
+/// Game thread inside the live shop; the native destructor owns cleanup.
+unsafe fn close_purchase() {
+    let destroy: unsafe extern "C" fn(*const i8) = std::mem::transmute(DESTROY_GUI_PREFIX);
+    destroy(PURCHASE.as_ptr());
+}
+
+/// # Safety
+/// `element` is a live native supplies control owned by the game thread.
+unsafe fn set_offer_label(element: usize, crates_left: Option<u32>) {
+    match crates_left {
+        Some(0) => set_label(element, "HGBB x250 | SOLD OUT"),
+        Some(left) => {
+            let label = format!(
+                "HGBB x{} | {} GOLD | {left} LEFT",
+                hgbb_stock::CRATE_ROUNDS,
+                hgbb_stock::CRATE_PRICE,
+            );
+            set_label(element, &label);
+        }
+        None => set_label(element, "HGBB SHOP UNAVAILABLE"),
+    }
+}
+
+/// # Safety
+/// `element` is a live or freshly constructed native GUI on the game thread.
+unsafe fn set_label(element: usize, label: &str) {
+    // The game copies the bytes into its own string before returning.
+    let assign: unsafe extern "C" fn(usize, *const u8, usize) -> usize =
+        std::mem::transmute(COPY_STRING);
+    assign(element + offset_of!(Gui, text), label.as_ptr(), label.len());
+}

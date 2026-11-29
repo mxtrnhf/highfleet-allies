@@ -12,6 +12,8 @@ use hf_mod_support::{
     time,
 };
 
+mod hgbb_shop;
+mod hgbb_stock;
 mod shelling;
 mod sound;
 
@@ -55,6 +57,7 @@ unsafe fn install() -> Result<(), String> {
 
     sound::configure_shelling(native_sound::verify());
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
+    hgbb_shop::install(&mut session)?;
     shelling::install(&mut session)?;
     // SAFETY: Modloader serializes init and keeps this DLL alive for the process.
     gui_hooks::commit(
@@ -77,5 +80,5 @@ unsafe extern "C" fn tick() {
 
 unsafe extern "C" fn click(_: usize, element: usize, button: usize, _: usize) -> bool {
     let name = gui::cstr(element + gui::GUI_NAME);
-    shelling::on_click(&name, element, button)
+    hgbb_shop::on_click(&name, element, button) || shelling::on_click(&name, element, button)
 }

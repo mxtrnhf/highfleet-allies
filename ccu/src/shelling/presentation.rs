@@ -25,6 +25,9 @@ const FRAME_SIDE_PADDING: f32 = 140.0;
 const SKY_HEADROOM: f32 = 200.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const MISS_CLEARANCE: f32 = 95.0;
+const TRACER_HULL_CLEARANCE: f32 = 14.0;
+const NEAR_MISS_EDGE_DISTANCE: f32 = 72.0;
+const MISS_TERRAIN_SAMPLES: usize = 192;
 const MAX_MISS_DROP: f32 = 650.0;
 const GROUND_SEARCH_SAMPLES: usize = 9;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
@@ -51,6 +54,26 @@ pub(super) struct Hull {
 pub(super) struct Frame {
     ground_x: Point,
     ground_y: Point,
+}
+
+#[derive(Default)]
+pub(super) struct GroundMisses {
+    near: Vec<Point>,
+    wide: Vec<Point>,
+}
+
+impl GroundMisses {
+    /// Take a distinct landing spot. Return whether its tracer passes close to a hull.
+    pub(super) fn take(&mut self, prefer_near: bool, roll: u32) -> Option<(Point, bool)> {
+        let near = if prefer_near {
+            !self.near.is_empty()
+        } else {
+            self.wide.is_empty()
+        };
+        let spots = if near { &mut self.near } else { &mut self.wide };
+        let index = (roll as usize).checked_rem(spots.len())?;
+        Some((spots.swap_remove(index), near))
+    }
 }
 
 impl Frame {
@@ -84,24 +107,48 @@ impl Frame {
         Some(Self { ground_x, ground_y })
     }
 
-    /// Sample another piece of actual terrain in the same fixed shot.
+    /// Collect ground spots whose incoming tracer clears every hull. Classify near misses
+    /// by the tracer's closest pass above the impact, rather than by where it lands.
     ///
     /// # Safety
     /// Same live game-thread landscape as [`Self::capture`].
-    pub(super) unsafe fn miss_point(
-        self,
-        scatter: f32,
-        hulls: impl Iterator<Item = Hull> + Clone,
-    ) -> Option<Point> {
-        (0..GROUND_SEARCH_SAMPLES)
-            .filter_map(|i| {
-                let fraction = (scatter + i as f32 / GROUND_SEARCH_SAMPLES as f32).fract();
-                ground_point(self.ground_x[0] + (self.ground_x[1] - self.ground_x[0]) * fraction)
-            })
-            .find(|&point| {
-                (self.ground_y[0]..=self.ground_y[1]).contains(&point[1])
-                    && clear_of_hulls(point, hulls.clone())
-            })
+    pub(super) unsafe fn ground_misses(self, direction: f32, hulls: &[Hull]) -> GroundMisses {
+        let mut misses = GroundMisses::default();
+        let [dx, dy] = approach_offset(direction);
+        let length = dx.hypot(dy);
+        let [ray_x, ray_y] = [dx / length, dy / length];
+        let [left, right] = self.ground_x;
+        'terrain: for index in 0..MISS_TERRAIN_SAMPLES {
+            let fraction = (index as f32 + 0.5) / MISS_TERRAIN_SAMPLES as f32;
+            let Some(point) = ground_point(left + (right - left) * fraction) else {
+                continue;
+            };
+            if !(self.ground_y[0]..=self.ground_y[1]).contains(&point[1]) {
+                continue;
+            }
+            let mut near = false;
+            for hull in hulls {
+                let x = hull.center[0] - point[0];
+                let y = hull.center[1] - point[1];
+                if x.hypot(y) <= hull.radius + MISS_CLEARANCE * 0.5 {
+                    continue 'terrain;
+                }
+                let along_ray = x * ray_x + y * ray_y;
+                if along_ray > 0.0 {
+                    let edge = (x * ray_y - y * ray_x).abs() - hull.radius;
+                    if edge < TRACER_HULL_CLEARANCE {
+                        continue 'terrain;
+                    }
+                    near |= edge <= NEAR_MISS_EDGE_DISTANCE;
+                }
+            }
+            if near {
+                misses.near.push(point);
+            } else {
+                misses.wide.push(point);
+            }
+        }
+        misses
     }
 
     /// Apply the same camera to the entire battle draw, then put stock state back.
@@ -139,13 +186,6 @@ impl Frame {
         zoom_field.write_unaligned(previous_zoom);
         camera.write_unaligned(previous_camera);
     }
-}
-
-pub(super) fn clear_of_hulls([x, y]: Point, mut hulls: impl Iterator<Item = Hull>) -> bool {
-    hulls.all(|hull| {
-        let [hx, hy] = hull.center;
-        (x - hx).hypot(y - hy) > hull.radius + MISS_CLEARANCE * 0.5
-    })
 }
 
 unsafe fn ground_point(x: f32) -> Option<Point> {

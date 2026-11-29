@@ -25,7 +25,7 @@ use crate::{
 use super::{
     estimate::round_roll,
     is_ship,
-    presentation::{self, Frame, Hull, Point},
+    presentation::{self, Frame, GroundMisses, Hull, Point},
     strike,
 };
 
@@ -86,10 +86,10 @@ const OPAQUE_ALPHA: f32 = 0.999;
 const FADE_OUT_STATE: i32 = 2;
 const OPAQUE_STATE: i32 = 3;
 const MAX_DEFENDERS: usize = 4; // Native setup limit.
-const MAX_VISIBLE_HITS_PER_DEFENDER: u32 = 3;
+const MAX_VISIBLE_HITS_PER_DEFENDER: u32 = 6;
 const SIMULATED_HITS_PER_TICK: usize = 8;
-const MAX_GROUND_ROUNDS: u32 = 30;
-const MAX_IN_FLIGHT: usize = 6;
+const MAX_GROUND_ROUNDS: u32 = 60;
+const MAX_IN_FLIGHT: usize = 10;
 const WIND_ONLY_SECONDS: f64 = 2.6;
 const AFTERMATH_SECONDS: f64 = 1.2;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
@@ -117,8 +117,8 @@ impl Bombardment {
         let hull_share = self
             .hits
             .min(MAX_VISIBLE_HITS_PER_DEFENDER * MAX_DEFENDERS as u32);
-        // The dirt is the spectacle: show at least twice as many misses as hull hits.
-        let representative = (2 + 3 * volume_bands).max(2 * hull_share);
+        // Budget three ground bursts per sampled hull hit when enough misses are available.
+        let representative = (5 + 6 * volume_bands).max(3 * hull_share);
         representative.min(MAX_GROUND_ROUNDS).min(misses)
     }
 }
@@ -126,6 +126,7 @@ impl Bombardment {
 #[derive(Clone, Copy)]
 struct Flight {
     ground: bool,
+    near_miss: bool,
     point: Point,
     fired_at: f64,
     lands_at: f64,
@@ -152,6 +153,8 @@ struct Raid {
     next_visible_hit: usize,
     shown_hits: u32,
     ground_impacts: u32,
+    near_misses: u32,
+    ground_spots: GroundMisses,
     opening_started: bool,
     cadence: Cadence,
     ground_left: u32,
@@ -214,11 +217,11 @@ impl Raid {
                     beat,
                 };
                 // Tiny micro-variation keeps a rhythmic battery roll feeling mechanical, not robotic.
-                (beat + (self.sample() - 0.5) * 0.016).max(0.08)
+                (beat + (self.sample() - 0.5) * 0.016).max(0.06)
             }
             Cadence::Irregular { left } if left > 0 => {
                 self.cadence = Cadence::Irregular { left: left - 1 };
-                0.05 + 0.22 * self.sample()
+                0.04 + 0.13 * self.sample()
             }
             _ => {
                 // Cluster finished: pick the next pattern (rhythmic roll, irregular burst, or stray)
@@ -227,7 +230,7 @@ impl Raid {
                 let scale = f64::from(self.intensity);
                 self.cadence = if pattern < 0.45 {
                     let count = 2 + (self.sample() * (2.5 + 2.5 * scale)) as u8;
-                    let beat = 0.13 + 0.09 * self.sample();
+                    let beat = 0.08 + 0.06 * self.sample();
                     Cadence::Rhythmic { left: count, beat }
                 } else if pattern < 0.85 {
                     let count = 1 + (self.sample() * (2.0 + 2.0 * scale)) as u8;
@@ -235,7 +238,7 @@ impl Raid {
                 } else {
                     Cadence::Irregular { left: 0 }
                 };
-                0.55 + 1.25 * self.sample().powi(2)
+                0.38 + 0.85 * self.sample().powi(2)
             }
         };
         self.next_at = now + gap;
@@ -468,6 +471,8 @@ unsafe extern "C" fn after_setup() -> u8 {
                 next_visible_hit: 0,
                 shown_hits: 0,
                 ground_impacts: 0,
+                near_misses: 0,
+                ground_spots: GroundMisses::default(),
                 opening_started: false,
                 cadence: Cadence::Irregular { left: 0 },
                 ground_left,
@@ -808,6 +813,9 @@ unsafe fn simulate_damage() {
         let ships = defenders();
         raid.opening_hulls = ships.iter().filter_map(|&ship| hull(ship)).collect();
         raid.frame = Frame::capture(raid.opening_hulls.iter().copied());
+        if let Some(frame) = raid.frame {
+            raid.ground_spots = frame.ground_misses(raid.incoming_direction, &raid.opening_hulls);
+        }
         raid.damage = ships
             .into_iter()
             .map(|ship| strike::DefenderDamage::capture(ship))
@@ -951,6 +959,7 @@ unsafe fn replay_tick(now: f64) -> u8 {
     for flight in landed.iter().flatten() {
         if flight.ground {
             raid.ground_impacts += 1;
+            raid.near_misses += u32::from(flight.near_miss);
         } else {
             raid.shown_hits += 1;
         }
@@ -981,28 +990,27 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
         let ground_ratio =
             f64::from(raid.ground_left) / (f64::from(raid.ground_left) + hits_left as f64);
         let ground = raid.sample() < ground_ratio;
-        let point = if ground {
+        let (point, near_miss) = if ground {
+            let prefer_near = raid.ground_left.is_multiple_of(3);
             raid.ground_left -= 1;
-            let scatter = raid.sample() as f32;
-            let Some(point) = raid
-                .frame
-                .and_then(|frame| frame.miss_point(scatter, raid.opening_hulls.iter().copied()))
-            else {
+            let roll = raid.roll();
+            let Some(spot) = raid.ground_spots.take(prefer_near, roll) else {
                 continue;
             };
-            point
+            spot
         } else {
             let index = raid.next_visible_hit * raid.contacts.len() / total;
             raid.next_visible_hit += 1;
             let Some(&point) = raid.contacts.get(index) else {
                 continue;
             };
-            point
+            (point, false)
         };
         let lands_at = now + FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS;
         let cue = raid.roll();
         raid.flights.push(Flight {
             ground,
+            near_miss,
             point,
             fired_at: now,
             lands_at,
@@ -1030,12 +1038,13 @@ extern "C" fn after_teardown() {
     if let Some(State::Active(raid)) = raid {
         let applied = raid.contacts.len() as u32;
         log::info!(
-            "CCU: shelling raid native return completed: {applied}/{} effective hits resolved ({} shown, {} unshown), {} unresolved, {} ground misses shown, {} parts removed, {suppressed} kill cues suppressed",
+            "CCU: shelling raid native return completed: {applied}/{} effective hits resolved ({} shown, {} unshown), {} unresolved, {} ground misses shown ({} close passes), {} parts removed, {suppressed} kill cues suppressed",
             raid.effective_hits,
             raid.shown_hits,
             applied.saturating_sub(raid.shown_hits),
             raid.effective_hits.saturating_sub(applied),
             raid.ground_impacts,
+            raid.near_misses,
             raid.destroyed
         );
     }
