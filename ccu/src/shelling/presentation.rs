@@ -25,13 +25,17 @@ const FRAME_SIDE_PADDING: f32 = 140.0;
 const SKY_HEADROOM: f32 = 200.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const MISS_CLEARANCE: f32 = 95.0;
-const TIGHT_MISS_SAMPLES_PER_FLANK: usize = 48;
+const TIGHT_MISS_SAMPLES_PER_FLANK: usize = 64;
 const CLOSE_MISS_SAMPLES_PER_FLANK: usize = 24;
 const WALK_MISS_SAMPLES_PER_FLANK: usize = 12;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;
 // Share of the near band occupied by the tight bracket next to the hull edge.
-const TIGHT_MISS_SHARE: f32 = 0.45;
+const TIGHT_MISS_SHARE: f32 = 0.2;
+// Higher values crowd tight-bracket spots against the hull instead of spreading them.
+const TIGHT_MISS_CONCENTRATION: f32 = 2.4;
+// Keep burst centres a hair outside the visible flank.
+const FLANK_MISS_MARGIN: f32 = 0.01;
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
 const TRACER_LENGTH_WORLD: f32 = 38.0;
@@ -57,6 +61,16 @@ pub(super) struct Hull {
 impl Hull {
     fn near_miss_reach(self) -> f32 {
         self.radius + self.width / 3.0
+    }
+
+    /// Visible flank offset in side view. The stored width is the full hull
+    /// bounding-box width; the bounding circle is often larger than that edge.
+    fn flank_half_width(self) -> f32 {
+        if self.width > 0.0 {
+            self.width * 0.5
+        } else {
+            self.radius
+        }
     }
 }
 
@@ -107,9 +121,9 @@ impl GroundMisses {
         let band = if !prefer_near {
             MissBand::Walk
         } else {
-            match band_roll % 10 {
-                0..=5 => MissBand::Tight,
-                6..=8 => MissBand::Close,
+            match band_roll % 20 {
+                0..=14 => MissBand::Tight,
+                15..=18 => MissBand::Close,
                 _ => MissBand::Walk,
             }
         };
@@ -178,11 +192,12 @@ impl Frame {
             }
             let near_reach = hull.width / 3.0;
             let tight_reach = near_reach * TIGHT_MISS_SHARE;
+            let flank = hull.flank_half_width() + hull.width * FLANK_MISS_MARGIN;
             for side in [-1.0, 1.0] {
                 for index in 0..TIGHT_MISS_SAMPLES_PER_FLANK {
                     let fraction = (index as f32 + 0.5) / TIGHT_MISS_SAMPLES_PER_FLANK as f32;
-                    // Squaring the curve leaves most spots next to the hull edge.
-                    let offset = hull.radius + tight_reach * fraction.powf(1.35);
+                    // Crowd the tight bracket against the visible hull edge.
+                    let offset = flank + tight_reach * fraction.powf(TIGHT_MISS_CONCENTRATION);
                     push_ground_spot(
                         &mut misses.tight,
                         hull,
@@ -194,7 +209,7 @@ impl Frame {
                 }
                 for index in 0..CLOSE_MISS_SAMPLES_PER_FLANK {
                     let fraction = (index as f32 + 0.5) / CLOSE_MISS_SAMPLES_PER_FLANK as f32;
-                    let offset = hull.radius + tight_reach + (near_reach - tight_reach) * fraction;
+                    let offset = flank + tight_reach + (near_reach - tight_reach) * fraction;
                     push_ground_spot(
                         &mut misses.close,
                         hull,
@@ -282,11 +297,19 @@ unsafe fn push_ground_spot(
 /// Sample the live tactical landscape on the game thread and reject points inside any hull.
 unsafe fn clear_ground_point(x: f32, vertical_limits: Point, hulls: &[Hull]) -> Option<Point> {
     let point = ground_point(x)?;
-    ((vertical_limits[0]..=vertical_limits[1]).contains(&point[1])
-        && hulls
-            .iter()
-            .all(|hull| (point[0] - hull.center[0]).hypot(point[1] - hull.center[1]) > hull.radius))
-    .then_some(point)
+    let clear = |hull: &Hull| {
+        let sideways = (point[0] - hull.center[0]).abs();
+        let drop = (point[1] - hull.center[1]).abs();
+        if hull.width > 0.0 {
+            // Ground bursts may sit under the hull as long as they clear its
+            // vertical extent; only the visible horizontal span blocks them.
+            sideways >= hull.flank_half_width() || drop >= hull.radius
+        } else {
+            sideways.hypot(drop) > hull.radius
+        }
+    };
+    ((vertical_limits[0]..=vertical_limits[1]).contains(&point[1]) && hulls.iter().all(clear))
+        .then_some(point)
 }
 
 unsafe fn ground_point(x: f32) -> Option<Point> {

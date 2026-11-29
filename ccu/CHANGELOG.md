@@ -1,3 +1,9 @@
+# 0.1.16
+
+- Tighten the near shelling bands against the visible hull flank using the hull
+  width instead of the bounding circle. Two thirds of cosmetic rounds now crowd
+  a narrow bracket at the edge; the close ring and walking shots remain.
+
 # 0.1.15
 
 - Shape spectator shelling misses like a CEP plot: most rounds land in a tight
