@@ -25,8 +25,13 @@ const FRAME_SIDE_PADDING: f32 = 140.0;
 const SKY_HEADROOM: f32 = 200.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const MISS_CLEARANCE: f32 = 95.0;
-const WIDE_MISS_SAMPLES: usize = 256;
-const NEAR_MISS_SAMPLES_PER_FLANK: usize = 32;
+const TIGHT_MISS_SAMPLES_PER_FLANK: usize = 48;
+const CLOSE_MISS_SAMPLES_PER_FLANK: usize = 24;
+const WALK_MISS_SAMPLES_PER_FLANK: usize = 12;
+// Fraction of a hull's width beyond the near band that walking shots may reach.
+const WALK_MISS_REACH: f32 = 0.6;
+// Share of the near band occupied by the tight bracket next to the hull edge.
+const TIGHT_MISS_SHARE: f32 = 0.45;
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
 const TRACER_LENGTH_WORLD: f32 = 38.0;
@@ -61,27 +66,84 @@ pub(super) struct Frame {
     ground_y: Point,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MissBand {
+    Tight,
+    Close,
+    Walk,
+}
+
+impl MissBand {
+    fn next(self) -> Self {
+        match self {
+            Self::Tight => Self::Close,
+            Self::Close => Self::Walk,
+            Self::Walk => Self::Tight,
+        }
+    }
+}
+
+/// CEP-shaped landing decks around the defenders. Each band cycles through its
+/// points before reusing one, so salvos do not visibly repeat a spot.
 #[derive(Default)]
 pub(super) struct GroundMisses {
-    near: Vec<Point>,
-    near_remaining: usize,
-    wide: Vec<Point>,
+    tight: Vec<Point>,
+    tight_remaining: usize,
+    close: Vec<Point>,
+    close_remaining: usize,
+    walk: Vec<Point>,
+    walk_remaining: usize,
 }
 
 impl GroundMisses {
-    /// Cycle through the near spots before reusing any. Wide misses use each spot once.
-    pub(super) fn take(&mut self, prefer_near: bool, roll: u32) -> Option<(Point, bool)> {
-        if (prefer_near || self.wide.is_empty()) && !self.near.is_empty() {
-            if self.near_remaining == 0 {
-                self.near_remaining = self.near.len();
+    /// Draw a landing from the tight, close or walking band. A forced wide round
+    /// always uses the walking band. Fall back to the next band when one is empty.
+    pub(super) fn take(
+        &mut self,
+        prefer_near: bool,
+        band_roll: u32,
+        spot_roll: u32,
+    ) -> Option<(Point, bool)> {
+        let band = if !prefer_near {
+            MissBand::Walk
+        } else {
+            match band_roll % 10 {
+                0..=5 => MissBand::Tight,
+                6..=8 => MissBand::Close,
+                _ => MissBand::Walk,
             }
-            let index = (roll as usize) % self.near_remaining;
-            self.near_remaining -= 1;
-            self.near.swap(index, self.near_remaining);
-            return Some((self.near[self.near_remaining], true));
+        };
+        for candidate in [band, band.next(), band.next().next()] {
+            let near = candidate != MissBand::Walk;
+            if let Some(point) = self.pop(candidate, spot_roll) {
+                return Some((point, near));
+            }
         }
-        let index = (roll as usize).checked_rem(self.wide.len())?;
-        Some((self.wide.swap_remove(index), false))
+        None
+    }
+
+    fn pop(&mut self, band: MissBand, roll: u32) -> Option<Point> {
+        let (spots, remaining) = match band {
+            MissBand::Tight => (&mut self.tight, &mut self.tight_remaining),
+            MissBand::Close => (&mut self.close, &mut self.close_remaining),
+            MissBand::Walk => (&mut self.walk, &mut self.walk_remaining),
+        };
+        if spots.is_empty() {
+            return None;
+        }
+        if *remaining == 0 || *remaining > spots.len() {
+            *remaining = spots.len();
+        }
+        let index = roll as usize % *remaining;
+        *remaining -= 1;
+        spots.swap(index, *remaining);
+        Some(spots[*remaining])
+    }
+
+    fn refill(&mut self) {
+        self.tight_remaining = self.tight.len();
+        self.close_remaining = self.close.len();
+        self.walk_remaining = self.walk.len();
     }
 }
 
@@ -98,7 +160,8 @@ impl Frame {
         let mut ground_y = [f32::INFINITY, f32::NEG_INFINITY];
         for &hull in hulls {
             let [x, y] = hull.center;
-            let reach = hull.near_miss_reach().max(hull.radius + MISS_CLEARANCE);
+            let reach = (hull.near_miss_reach() + hull.width * WALK_MISS_REACH)
+                .max(hull.radius + MISS_CLEARANCE);
             ground_x[0] = ground_x[0].min(x - reach);
             ground_x[1] = ground_x[1].max(x + reach);
             ground_y[0] = ground_y[0].min(y - hull.radius);
@@ -107,47 +170,57 @@ impl Frame {
         let vertical_limits = [ground_y[0], ground_y[1] + MAX_MISS_DROP];
         let mut misses = GroundMisses::default();
 
-        // Aim each sample at a ship's flank; the distance between ships should not
-        // determine how many close impacts the replay can show.
+        // Shape each hull's landing spots like a CEP plot: a dense tight bracket
+        // against the hull, a uniform close ring, then sparse walking shots.
         for &hull in hulls {
             if hull.width <= 0.0 {
                 continue;
             }
+            let near_reach = hull.width / 3.0;
+            let tight_reach = near_reach * TIGHT_MISS_SHARE;
             for side in [-1.0, 1.0] {
-                for index in 0..NEAR_MISS_SAMPLES_PER_FLANK {
-                    let fraction = (index as f32 + 0.5) / NEAR_MISS_SAMPLES_PER_FLANK as f32;
-                    let offset = hull.radius + hull.width / 3.0 * fraction;
-                    let x = hull.center[0] + side * offset;
-                    if let Some(point) = clear_ground_point(x, vertical_limits, hulls) {
-                        if !misses.near.contains(&point) {
-                            misses.near.push(point);
-                        }
-                    }
+                for index in 0..TIGHT_MISS_SAMPLES_PER_FLANK {
+                    let fraction = (index as f32 + 0.5) / TIGHT_MISS_SAMPLES_PER_FLANK as f32;
+                    // Squaring the curve leaves most spots next to the hull edge.
+                    let offset = hull.radius + tight_reach * fraction.powf(1.35);
+                    push_ground_spot(
+                        &mut misses.tight,
+                        hull,
+                        side,
+                        offset,
+                        vertical_limits,
+                        hulls,
+                    );
+                }
+                for index in 0..CLOSE_MISS_SAMPLES_PER_FLANK {
+                    let fraction = (index as f32 + 0.5) / CLOSE_MISS_SAMPLES_PER_FLANK as f32;
+                    let offset = hull.radius + tight_reach + (near_reach - tight_reach) * fraction;
+                    push_ground_spot(
+                        &mut misses.close,
+                        hull,
+                        side,
+                        offset,
+                        vertical_limits,
+                        hulls,
+                    );
+                }
+                for index in 0..WALK_MISS_SAMPLES_PER_FLANK {
+                    let fraction = (index as f32 + 0.5) / WALK_MISS_SAMPLES_PER_FLANK as f32;
+                    let offset = hull.radius + near_reach + hull.width * WALK_MISS_REACH * fraction;
+                    push_ground_spot(&mut misses.walk, hull, side, offset, vertical_limits, hulls);
                 }
             }
         }
-
-        let [left, right] = ground_x;
-        for index in 0..WIDE_MISS_SAMPLES {
-            let fraction = (index as f32 + 0.5) / WIDE_MISS_SAMPLES as f32;
-            let x = left - MISS_CLEARANCE + (right - left + 2.0 * MISS_CLEARANCE) * fraction;
-            if hulls.iter().any(|&hull| {
-                let sideways = (x - hull.center[0]).abs();
-                sideways > hull.radius && sideways <= hull.near_miss_reach()
-            }) {
-                continue;
-            }
-            if let Some(point) = clear_ground_point(x, vertical_limits, hulls) {
-                misses.wide.push(point);
-            }
-        }
-        for &[_, y] in misses.near.iter().chain(&misses.wide) {
+        for &[_, y] in misses.tight.iter().chain(&misses.close).chain(&misses.walk) {
             ground_y[1] = ground_y[1].max(y);
         }
+        misses.refill();
         log::info!(
-            "CCU: shelling replay terrain: {} near-ship landing spots, {} wider miss spots",
-            misses.near.len(),
-            misses.wide.len()
+            "CCU: shelling replay terrain: {} tight, {} close and {} walking landing spots around {} hulls",
+            misses.tight.len(),
+            misses.close.len(),
+            misses.walk.len(),
+            hulls.len()
         );
         Some((Self { ground_x, ground_y }, misses))
     }
@@ -186,6 +259,23 @@ impl Frame {
         draw();
         zoom_field.write_unaligned(previous_zoom);
         camera.write_unaligned(previous_camera);
+    }
+}
+
+/// Accept a distinct terrain point on one flank at `offset` from the hull centre.
+unsafe fn push_ground_spot(
+    spots: &mut Vec<Point>,
+    hull: Hull,
+    side: f32,
+    offset: f32,
+    vertical_limits: Point,
+    hulls: &[Hull],
+) {
+    let x = hull.center[0] + side * offset;
+    if let Some(point) = clear_ground_point(x, vertical_limits, hulls) {
+        if !spots.contains(&point) {
+            spots.push(point);
+        }
     }
 }
 

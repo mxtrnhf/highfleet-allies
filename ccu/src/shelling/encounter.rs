@@ -88,18 +88,18 @@ const OPAQUE_STATE: i32 = 3;
 const CREATURE_BOUNDS_WIDTH: usize = 0x1848;
 const _: () = assert!(CREATURE_BOUNDS_WIDTH + size_of::<f32>() <= size_of::<Creature>());
 const MAX_DEFENDERS: usize = 4; // Native setup limit.
-const MAX_VISIBLE_HITS_PER_DEFENDER: usize = 2;
+const MAX_VISIBLE_HITS_PER_DEFENDER: usize = 4;
 const SIMULATED_HITS_PER_TICK: usize = 8;
-const MAX_GROUND_ROUNDS: u32 = 60;
-const WIDE_MISS_INTERVAL: u32 = 5;
-const MAX_IN_FLIGHT: usize = 10;
+const MAX_GROUND_ROUNDS: u32 = 100;
+const WIDE_MISS_INTERVAL: u32 = 10;
+const MAX_IN_FLIGHT: usize = 24;
 const WIND_ONLY_SECONDS: f64 = 2.6;
 const AFTERMATH_SECONDS: f64 = 1.2;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
 // Increase FLIGHT_SECONDS_BASE for slower, more readable descending shells; decrease for faster shells.
-const FLIGHT_SECONDS_BASE: f64 = 0.58;
-const FLIGHT_JITTER_SECONDS: f64 = 0.08;
+const FLIGHT_SECONDS_BASE: f64 = 0.6;
+const FLIGHT_JITTER_SECONDS: f64 = 0.12;
 const WHOOSH_LEAD_SECONDS: f64 = 0.38;
 
 #[derive(Clone, Copy)]
@@ -118,7 +118,7 @@ impl Bombardment {
         // and a full battery look alike.
         let volume_bands = (1 + misses / 100).ilog2();
         // The cosmetic budget follows the barrage, independently of the hull effects we show.
-        let representative = (5 + 6 * volume_bands).max(self.hits.saturating_mul(3));
+        let representative = (6 + 8 * volume_bands).max(self.hits.saturating_mul(4));
         representative.min(MAX_GROUND_ROUNDS).min(misses)
     }
 }
@@ -136,10 +136,10 @@ struct Flight {
 
 #[derive(Clone, Copy)]
 enum Cadence {
-    /// Steady multi-gun battery roll with an even beat.
-    Rhythmic { left: u8, beat: f64 },
-    /// Irregular scattered cluster with uneven spacing.
-    Irregular { left: u8 },
+    /// No active salvo; the next round starts a rapid cluster or a lone ranging shot.
+    Idle,
+    /// Randomised multi-gun battery roll.
+    Salvo { left: u8, beat: f64 },
 }
 
 struct Raid {
@@ -210,35 +210,33 @@ impl Raid {
     }
 
     fn space_next_launch(&mut self, now: f64) {
+        let intensity = f64::from(self.intensity.clamp(0.15, 1.0));
         let gap = match self.cadence {
-            Cadence::Rhythmic { left, beat } if left > 0 => {
-                self.cadence = Cadence::Rhythmic {
+            Cadence::Salvo { left, beat } if left > 0 => {
+                self.cadence = Cadence::Salvo {
                     left: left - 1,
                     beat,
                 };
-                // Tiny micro-variation keeps a rhythmic battery roll feeling mechanical, not robotic.
-                (beat + (self.sample() - 0.5) * 0.016).max(0.06)
-            }
-            Cadence::Irregular { left } if left > 0 => {
-                self.cadence = Cadence::Irregular { left: left - 1 };
-                0.04 + 0.13 * self.sample()
+                // A heavy battery keeps a tighter roll; light fire breathes more.
+                let tempo = 1.08 - 0.25 * intensity;
+                (beat * tempo * (1.0 + (self.sample() - 0.5) * 0.22)).max(0.045)
             }
             _ => {
-                // Cluster finished: pick the next pattern (rhythmic roll, irregular burst, or stray)
-                // after a real lull.
-                let pattern = self.sample();
-                let scale = f64::from(self.intensity);
-                self.cadence = if pattern < 0.45 {
-                    let count = 2 + (self.sample() * (2.5 + 2.5 * scale)) as u8;
-                    let beat = 0.08 + 0.06 * self.sample();
-                    Cadence::Rhythmic { left: count, beat }
-                } else if pattern < 0.85 {
-                    let count = 1 + (self.sample() * (2.0 + 2.0 * scale)) as u8;
-                    Cadence::Irregular { left: count }
+                let roll = self.sample();
+                if roll < 0.48 + 0.15 * intensity {
+                    // Quick salvo of two to six rounds, each separated by a random beat.
+                    let count = 2 + (self.sample() * (2.0 + 3.0 * intensity)) as u8;
+                    let beat = 0.065 + 0.075 * self.sample();
+                    self.cadence = Cadence::Salvo { left: count, beat };
+                    0.035 + 0.09 * self.sample()
+                } else if roll < 0.88 {
+                    self.cadence = Cadence::Idle;
+                    0.22 + 0.42 * self.sample()
                 } else {
-                    Cadence::Irregular { left: 0 }
-                };
-                0.38 + 0.85 * self.sample().powi(2)
+                    // Gunners pause to watch the fall of shot before correcting.
+                    self.cadence = Cadence::Idle;
+                    0.7 + 1.3 * self.sample().powi(2)
+                }
             }
         };
         self.next_at = now + gap;
@@ -474,7 +472,7 @@ unsafe extern "C" fn after_setup() -> u8 {
                 near_misses: 0,
                 ground_spots: GroundMisses::default(),
                 opening_started: false,
-                cadence: Cadence::Irregular { left: 0 },
+                cadence: Cadence::Idle,
                 ground_left,
                 intensity: ground_left as f32 / MAX_GROUND_ROUNDS as f32,
                 random: volume.seed.rotate_right(23).max(1),
@@ -1008,8 +1006,9 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
         let (point, near_miss) = if ground {
             let prefer_near = !raid.ground_left.is_multiple_of(WIDE_MISS_INTERVAL);
             raid.ground_left -= 1;
-            let roll = raid.roll();
-            let Some(spot) = raid.ground_spots.take(prefer_near, roll) else {
+            let band_roll = raid.roll();
+            let spot_roll = raid.roll();
+            let Some(spot) = raid.ground_spots.take(prefer_near, band_roll, spot_roll) else {
                 continue;
             };
             spot

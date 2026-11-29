@@ -1,3 +1,11 @@
+# 0.1.15
+
+- Shape spectator shelling misses like a CEP plot: most rounds land in a tight
+  bracket against each hull, then a closer ring and sparse walking shots.
+- Raise the replay budget to 100 ground bursts and show up to four sampled hull
+  impacts per defender. Mix rapid salvos with single rounds and uneven
+  correction lulls.
+
 # 0.1.14
 
 - Aim replay misses directly beside each defender. Reuse nearby ground when

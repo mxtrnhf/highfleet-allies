@@ -48,17 +48,18 @@ overlay. After the simulation completes, the overlay fades out during a
 2.6-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
 the frame to the sky and places sampled ground near 93% of the viewport height.
 The native impact effect supplies flash, smoke and flying debris. Representative
-dirt strikes aim four out of five rounds directly beside a ship, between its
-bounding radius and that radius plus one-third of its width, measured horizontally
-from its center. The replay can reuse nearby ground after using each nearby spot.
-All tracers use the original approach angle. The raid log counts ground bursts
-near the ships. The replay samples up to 60 ground strikes. Misses
-are cosmetic and do not consume an effective strategic hit. Quick salvos
-and occasional single rounds alternate with longer, uneven lulls. The replay
-uses a sample of the simulation's recorded impact coordinates and applies no
-damage. Native defender setup deploys up to four ships, and the replay's
-visible hull impacts are capped at twice the number of defenders.
-The raid log distinguishes visible, unshown and unresolved hits.
+dirt strikes form a CEP-like cloud around each ship: most land in a tight
+bracket just outside the hull, some fill the near band out to one-third of the
+ship's width, and a smaller group walks farther out as range corrections. The
+replay can cycle nearby ground before reusing a spot. All tracers use the
+original approach angle. The raid log counts ground bursts near the ships. The
+replay samples up to 100 ground strikes. Misses are cosmetic and do not consume
+an effective strategic hit. Rapid salvos of two to six shells alternate with
+single ranging rounds and uneven, human-paced lulls. The replay uses a sample
+of the simulation's recorded impact coordinates and applies no damage. Native
+defender setup deploys up to four ships, and the replay's visible hull impacts
+are capped at four times the number of defenders. The raid log distinguishes
+visible, unshown and unresolved hits.
 The incoming sightline resolves the first exposed module, then HE damage
 falls off from that point and armour reduces exposure behind it. Any real
 module can be hit, including bridges, engines and other critical parts.
