@@ -31,9 +31,9 @@ const WALK_MISS_SAMPLES_PER_FLANK: usize = 12;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;
 // Share of the near band occupied by the tight bracket next to the hull edge.
-const TIGHT_MISS_SHARE: f32 = 0.2;
+const TIGHT_MISS_SHARE: f32 = 0.28;
 // Higher values crowd tight-bracket spots against the hull instead of spreading them.
-const TIGHT_MISS_CONCENTRATION: f32 = 2.4;
+const TIGHT_MISS_CONCENTRATION: f32 = 2.0;
 // Keep burst centres a hair outside the visible flank.
 const FLANK_MISS_MARGIN: f32 = 0.01;
 const MAX_MISS_DROP: f32 = 650.0;
@@ -122,8 +122,8 @@ impl GroundMisses {
             MissBand::Walk
         } else {
             match band_roll % 20 {
-                0..=14 => MissBand::Tight,
-                15..=18 => MissBand::Close,
+                0..=12 => MissBand::Tight,
+                13..=17 => MissBand::Close,
                 _ => MissBand::Walk,
             }
         };

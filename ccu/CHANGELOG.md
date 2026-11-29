@@ -1,3 +1,10 @@
+# 0.1.17
+
+- Ease the tight landing bracket slightly so the near cloud is a bit sparser:
+  about three in five rounds hug the flank, one in four fill the close ring and
+  one in five walk.
+- Fire salvo sizes in a repeating 1-3-2-3-2-2-3 rhythm with uneven pauses.
+
 # 0.1.16
 
 - Tighten the near shelling bands against the visible hull flank using the hull

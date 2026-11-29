@@ -101,6 +101,8 @@ const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 const FLIGHT_SECONDS_BASE: f64 = 0.6;
 const FLIGHT_JITTER_SECONDS: f64 = 0.12;
 const WHOOSH_LEAD_SECONDS: f64 = 0.38;
+/// Repeating salvo-size rhythm: single ranging round, then two- and three-round groups.
+const SALVO_PATTERN: [u8; 7] = [1, 3, 2, 3, 2, 2, 3];
 
 #[derive(Clone, Copy)]
 pub(super) struct Bombardment {
@@ -136,10 +138,10 @@ struct Flight {
 
 #[derive(Clone, Copy)]
 enum Cadence {
-    /// No active salvo; the next round starts a rapid cluster or a lone ranging shot.
+    /// No active salvo; the next round starts the next pattern group.
     Idle,
-    /// Randomised multi-gun battery roll.
-    Salvo { left: u8, beat: f64 },
+    /// Randomised multi-gun battery roll; `size` is the whole group length.
+    Salvo { left: u8, beat: f64, size: u8 },
 }
 
 struct Raid {
@@ -157,6 +159,7 @@ struct Raid {
     ground_spots: GroundMisses,
     opening_started: bool,
     cadence: Cadence,
+    salvo_step: usize,
     ground_left: u32,
     intensity: f32,
     random: u64,
@@ -212,34 +215,51 @@ impl Raid {
     fn space_next_launch(&mut self, now: f64) {
         let intensity = f64::from(self.intensity.clamp(0.15, 1.0));
         let gap = match self.cadence {
-            Cadence::Salvo { left, beat } if left > 0 => {
+            Cadence::Salvo { left, beat, size } if left > 0 => {
                 self.cadence = Cadence::Salvo {
                     left: left - 1,
                     beat,
+                    size,
                 };
                 // A heavy battery keeps a tighter roll; light fire breathes more.
                 let tempo = 1.08 - 0.25 * intensity;
                 (beat * tempo * (1.0 + (self.sample() - 0.5) * 0.22)).max(0.045)
             }
-            _ => {
-                let roll = self.sample();
-                if roll < 0.48 + 0.15 * intensity {
-                    // Quick salvo of two to six rounds, each separated by a random beat.
-                    let count = 2 + (self.sample() * (2.0 + 3.0 * intensity)) as u8;
-                    let beat = 0.065 + 0.075 * self.sample();
-                    self.cadence = Cadence::Salvo { left: count, beat };
-                    0.035 + 0.09 * self.sample()
-                } else if roll < 0.88 {
-                    self.cadence = Cadence::Idle;
-                    0.22 + 0.42 * self.sample()
-                } else {
-                    // Gunners pause to watch the fall of shot before correcting.
-                    self.cadence = Cadence::Idle;
-                    0.7 + 1.3 * self.sample().powi(2)
-                }
+            Cadence::Salvo { size, .. } => {
+                // Group finished. Let the gunners watch the fall of shot before the next one.
+                self.cadence = Cadence::Idle;
+                self.group_gap(size)
+            }
+            Cadence::Idle => {
+                let size = SALVO_PATTERN[self.salvo_step % SALVO_PATTERN.len()];
+                self.salvo_step = (self.salvo_step + 1) % SALVO_PATTERN.len();
+                let beat = 0.065 + 0.075 * self.sample();
+                self.cadence = Cadence::Salvo {
+                    left: size.saturating_sub(1),
+                    beat,
+                    size,
+                };
+                0.035 + 0.09 * self.sample()
             }
         };
         self.next_at = now + gap;
+    }
+
+    fn group_gap(&mut self, size: u8) -> f64 {
+        let intensity = f64::from(self.intensity.clamp(0.15, 1.0));
+        let tempo = 1.1 - 0.2 * intensity;
+        // A lone ranging round earns a longer look than the end of a tight salvo.
+        let base = if size <= 1 {
+            0.24 + 0.24 * self.sample()
+        } else {
+            0.16 + 0.14 * self.sample()
+        };
+        let long = if self.sample() < 0.09 {
+            0.45 + 0.9 * self.sample().powi(2)
+        } else {
+            0.0
+        };
+        (base + long) * tempo
     }
 }
 
@@ -473,6 +493,7 @@ unsafe extern "C" fn after_setup() -> u8 {
                 ground_spots: GroundMisses::default(),
                 opening_started: false,
                 cadence: Cadence::Idle,
+                salvo_step: 0,
                 ground_left,
                 intensity: ground_left as f32 / MAX_GROUND_ROUNDS as f32,
                 random: volume.seed.rotate_right(23).max(1),

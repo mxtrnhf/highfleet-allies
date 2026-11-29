@@ -48,14 +48,14 @@ overlay. After the simulation completes, the overlay fades out during a
 2.6-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
 the frame to the sky and places sampled ground near 93% of the viewport height.
 The native impact effect supplies flash, smoke and flying debris. Representative
-dirt strikes form a CEP-like cloud around each ship: about two out of three land
-in a tight bracket hugging the visible flank, about one in five fill a close ring
-out to one-third of the ship's width, and about one in seven walk farther out as
+dirt strikes form a CEP-like cloud around each ship: roughly three in five land
+in a tight bracket hugging the visible flank, about one in four fill a close ring
+out to one-third of the ship's width, and about one in five walk farther out as
 range corrections. The replay can cycle nearby ground before reusing a spot. All tracers use the
 original approach angle. The raid log counts ground bursts near the ships. The
 replay samples up to 100 ground strikes. Misses are cosmetic and do not consume
-an effective strategic hit. Rapid salvos of two to six shells alternate with
-single ranging rounds and uneven, human-paced lulls. The replay uses a sample
+an effective strategic hit. Salvo sizes follow a repeating 1-3-2-3-2-2-3 rhythm,
+with an uneven human-paced pause between groups. The replay uses a sample
 of the simulation's recorded impact coordinates and applies no damage. Native
 defender setup deploys up to four ships, and the replay's visible hull impacts
 are capped at four times the number of defenders. The raid log distinguishes
