@@ -102,7 +102,6 @@ const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Increase FLIGHT_SECONDS_BASE for slower, more readable descending shells; decrease for faster shells.
 const FLIGHT_SECONDS_BASE: f64 = 0.85;
 const FLIGHT_JITTER_SECONDS: f64 = 0.20;
-const WHOOSH_LEAD_SECONDS: f64 = 0.38;
 /// Repeating salvo-size rhythm: single ranging round, followed by heavy overlapping battery volleys.
 const SALVO_PATTERN: [u8; 7] = [1, 4, 6, 3, 7, 5, 6];
 
@@ -135,7 +134,6 @@ struct Flight {
     fired_at: f64,
     lands_at: f64,
     cue: u32,
-    whoosh_pending: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -972,15 +970,7 @@ unsafe fn replay_tick(now: f64) -> u8 {
         .min(raid.opening_hulls.len().max(1) * MAX_VISIBLE_HITS_PER_DEFENDER);
     let mut landed = [None; MAX_IN_FLIGHT];
     let mut slots = landed.iter_mut();
-    let mut whooshes = [None; MAX_IN_FLIGHT];
-    let mut whoosh_slots = whooshes.iter_mut();
     raid.flights.retain_mut(|flight| {
-        if flight.whoosh_pending && flight.lands_at - now <= WHOOSH_LEAD_SECONDS {
-            flight.whoosh_pending = false;
-            if let Some(slot) = whoosh_slots.next() {
-                *slot = Some(flight.cue);
-            }
-        }
         if now < flight.lands_at {
             return true;
         }
@@ -1011,9 +1001,6 @@ unsafe fn replay_tick(now: f64) -> u8 {
         log::info!("CCU: shelling replay started: {visible_total} sampled hull impacts");
         sound::shelling_wind();
         fade_blackout_out(0.7);
-    }
-    for cue in whooshes.into_iter().flatten() {
-        sound::shelling_whoosh(cue);
     }
     for flight in landed.into_iter().flatten() {
         if flight.point.iter().all(|coordinate| coordinate.is_finite()) {
@@ -1082,8 +1069,6 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
             fired_at: now,
             lands_at,
             cue,
-            // Occasionally play a brief incoming whoosh before terminal impact.
-            whoosh_pending: (cue & 3) == 0,
         });
         raid.space_next_launch(now);
         return;

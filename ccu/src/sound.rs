@@ -32,11 +32,6 @@ const SHELL_VOLUME: f32 = 56.0;
 const SHELL_WINDUP_VOLUME: f32 = 52.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
 const RAID_WIND_VOLUME: f32 = 38.0;
-const SND_RAID_WHOOSH: [&[u8]; 3] = [
-    b"whoosh_fast_01\0",
-    b"whoosh_fast_02\0",
-    b"whoosh_fast_03\0",
-];
 const SND_RAID_DISTANT: [&[u8]; 4] = [
     b"explosion_small_far_01\0",
     b"explosion_small_far_02\0",
@@ -124,17 +119,6 @@ pub(crate) unsafe fn shelling_wind() {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
         let _ = play_sfx_silent(SND_RAID_WIND, RAID_WIND_VOLUME, 1.0);
     }
-}
-
-/// Subtle brief incoming shell whoosh played on select close rounds right before impact.
-pub(crate) unsafe fn shelling_whoosh(cue: u32) {
-    if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
-        return;
-    }
-    let variant = ((cue >> 4) as usize) % SND_RAID_WHOOSH.len();
-    let strength = ((cue >> 12) & 0xff) as f32 / 255.0;
-    let pitch = 0.84 + ((cue >> 20) & 0xff) as f32 * (0.20 / 255.0);
-    let _ = play_sfx_silent(SND_RAID_WHOOSH[variant], 36.0 + 12.0 * strength, pitch);
 }
 
 /// Vary loudness, pitch and the odds of a hard-clipped onset without changing the master mix.

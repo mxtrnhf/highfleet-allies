@@ -1,3 +1,8 @@
+# 0.1.22
+
+- Remove the incoming shell whoosh cue from the spectator replay. Impact,
+  ground and ambience sounds are unchanged.
+
 # 0.1.21
 
 - Push the cosmetic CEP out to real artillery scale. No burst may land within
