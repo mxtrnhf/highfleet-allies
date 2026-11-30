@@ -28,7 +28,6 @@ const MAX_GARRISON_FLEETS: usize = 16;
 const MAX_PARTS: usize = 4096;
 // Stock player-fired 180 mm HE (Body_AreaDamageFromBlast; see the blast notes).
 const HE_EXPLOSIVE_POWER: f32 = 82.0;
-const ARMOUR_HE_DIVISOR: f32 = 5.0;
 // Preserve the old per-round total HP ceiling (180 + 75 + 35), not a fixed part count.
 const MAX_HP_PER_IMPACT: f32 = 290.0;
 const SHADOW_BINS: usize = 360;
@@ -230,13 +229,13 @@ impl DefenderDamage {
             let span = angular_span(point, *part);
             let visibility =
                 span.clone().map(|bin| transmission[bin]).sum::<f32>() / span.len() as f32;
-            let damage = (10.0 * radius * (1.0 - edge / radius).powi(2) * visibility).floor();
-            let damage = if part.armour {
-                (damage / ARMOUR_HE_DIVISOR).floor()
-            } else {
-                damage
-            }
-            .min(budget);
+            // 1.163 divides armour damage by five only when the exploder's meta
+            // has 0x405 and its explosive power is below 100 (proxy/fragment
+            // rounds); a plain shell has meta 0x0d. So 180 mm HE does full damage
+            // to armour, and only armour parts cast the angular shadow below.
+            let damage = (10.0 * radius * (1.0 - edge / radius).powi(2) * visibility)
+                .floor()
+                .min(budget);
             if damage < 1.0 {
                 continue;
             }

@@ -194,8 +194,10 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
   `hf_notes/docs/findings/combat/blast-and-penetration.md`: stock 180 mm
   HE has explosive power 82, radius `sqrt(82)`, and damage
   `floor(10 * sqrt(82) * (1 - d/R)^2 * visibility)` inside that radius,
-  where `d` is distance to the part's edge. Armour takes one fifth and
-  shadows the angular span it covers, processed nearest first. The raid uses
+  where `d` is distance to the part's edge. Armour casts the angular shadow it
+  covers, processed nearest first, but does not take the proxy/fragment `/5`
+  reduction: 1.163 applies that only to exploders whose meta has 0x405, and a
+  plain shell has meta 0x0d. The raid uses
   native module centres and bounding radii, not exact collision fixtures,
   and caps the sum of requested HP loss at 290 per representative hit.
   No AP chain, incendiary dose or secondary native blast is invoked.

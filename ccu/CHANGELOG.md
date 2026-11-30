@@ -1,3 +1,14 @@
+# 0.1.23
+
+- Fix per-shell armour damage. 1.163 divides armour-blast damage by five only
+  when the exploder's meta has 0x405 and its explosive power is below 100
+  (proxy/fragment rounds); a plain 180 mm shell has meta 0x0d. The shelling
+  model was dividing every armour hit by five, so a surface plate took 18
+  instead of 90 and armoured ships looked far tougher than the visualization
+  suggested.
+- The 290 HP per-impact ceiling is unchanged for now; it is a deliberate
+  non-stock limit and a separate balance decision.
+
 # 0.1.22
 
 - Remove the incoming shell whoosh cue from the spectator replay. Impact,
