@@ -45,8 +45,9 @@ const NEAR_BRACKET: [f32; 8] = [0.10, 0.62, 0.28, 0.88, 0.44, 0.74, 0.18, 0.54];
 const WALK_BRACKET: [f32; 6] = [0.35, 0.75, 0.15, 0.95, 0.55, 0.25];
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
-// Stock 180 mm shells are small warm projectiles, not long tracer streaks.
-const TRACER_LENGTH_WORLD: f32 = 8.0;
+// Stock 180 mm shells are tiny warm projectiles whose light dominates the visual,
+// so keep a compact body with a soft glow rather than a long beam.
+const TRACER_LENGTH_WORLD: f32 = 14.0;
 
 thread_local! {
     // Scope audio suppression to our synchronous FX invocation, not all explosions in a raid.
@@ -473,11 +474,11 @@ impl SkyEntry {
         let tail_scale = TRACER_LENGTH_WORLD / length;
         let tail = [head[0] + drift * tail_scale, head[1] - rise * tail_scale];
 
-        // Vanilla 180 mm HE shells (FireShell case 0x19) are small warm projectiles with a fast
-        // light fade, not long glowing tracers. A short warm body and a faint halo are enough;
-        // no wake and no wide white core.
-        visual::world_line(tail, head, 4.0, 0x28_ff_c9_69);
-        visual::world_line(tail, head, 2.0, 0x90_ff_d9_88);
-        visual::world_line(tail, head, 1.0, 0xd0_ff_f4_cd);
+        // Vanilla 180 mm HE (FireShell case 0x19) is a 0.375-unit body with a very bright warm
+        // light (lightPower 10000, colour 1.0/0.9843/0.8235) and no particle trail. Approximate
+        // that glow with a soft warm halo, a compact body and a short core; no wake, no beam.
+        visual::world_line(tail, head, 8.0, 0x18_ff_c9_69);
+        visual::world_line(tail, head, 4.0, 0x50_ff_d9_88);
+        visual::world_line(tail, head, 1.5, 0xb0_ff_f4_cd);
     }
 }

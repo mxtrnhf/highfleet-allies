@@ -1,3 +1,11 @@
+# 0.1.25
+
+- Match the vanilla 180 mm shell's glow instead of leaving a flat dot. The stock
+  round is a 0.375-unit body with a very bright warm light (lightPower 10000,
+  colour 1.0/0.9843/0.8235) and no particle trail. The spectator shell now uses
+  a compact warm core with a soft halo and a short 14-unit motion body; still no
+  wake and no wide white beam.
+
 # 0.1.24
 
 - Rework the spectator shell tracers to match the stock 180 mm projectile:
