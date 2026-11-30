@@ -88,21 +88,21 @@ const OPAQUE_STATE: i32 = 3;
 const CREATURE_BOUNDS_WIDTH: usize = 0x1848;
 const _: () = assert!(CREATURE_BOUNDS_WIDTH + size_of::<f32>() <= size_of::<Creature>());
 const MAX_DEFENDERS: usize = 4; // Native setup limit.
-const MAX_VISIBLE_HITS_PER_DEFENDER: usize = 4;
+const MAX_VISIBLE_HITS_PER_DEFENDER: usize = 8;
 const SIMULATED_HITS_PER_TICK: usize = 8;
-const MAX_GROUND_ROUNDS: u32 = 100;
+const MAX_GROUND_ROUNDS: u32 = 180;
 const WIDE_MISS_INTERVAL: u32 = 10;
-const MAX_IN_FLIGHT: usize = 24;
-const WIND_ONLY_SECONDS: f64 = 2.6;
-const AFTERMATH_SECONDS: f64 = 1.2;
+const MAX_IN_FLIGHT: usize = 48;
+const WIND_ONLY_SECONDS: f64 = 1.4;
+const AFTERMATH_SECONDS: f64 = 1.8;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
 // Increase FLIGHT_SECONDS_BASE for slower, more readable descending shells; decrease for faster shells.
-const FLIGHT_SECONDS_BASE: f64 = 0.6;
-const FLIGHT_JITTER_SECONDS: f64 = 0.12;
+const FLIGHT_SECONDS_BASE: f64 = 0.85;
+const FLIGHT_JITTER_SECONDS: f64 = 0.20;
 const WHOOSH_LEAD_SECONDS: f64 = 0.38;
-/// Repeating salvo-size rhythm: single ranging round, then two- and three-round groups.
-const SALVO_PATTERN: [u8; 7] = [1, 3, 2, 3, 2, 2, 3];
+/// Repeating salvo-size rhythm: single ranging round, followed by heavy overlapping battery volleys.
+const SALVO_PATTERN: [u8; 7] = [1, 4, 6, 3, 7, 5, 6];
 
 #[derive(Clone, Copy)]
 pub(super) struct Bombardment {
@@ -118,10 +118,10 @@ impl Bombardment {
         let misses = self.rounds.saturating_sub(self.hits);
         // Compress thousands of real misses into a short scene without making a single gun
         // and a full battery look alike.
-        let volume_bands = (1 + misses / 100).ilog2();
+        let volume_bands = (1 + misses / 25).ilog2();
         // The cosmetic budget follows the barrage, independently of the hull effects we show.
-        let representative = (6 + 8 * volume_bands).max(self.hits.saturating_mul(4));
-        representative.min(MAX_GROUND_ROUNDS).min(misses)
+        let representative = (18 + 14 * volume_bands).max(self.hits.saturating_mul(6));
+        representative.min(MAX_GROUND_ROUNDS).min(misses.max(18))
     }
 }
 
@@ -222,24 +222,24 @@ impl Raid {
                     size,
                 };
                 // A heavy battery keeps a tighter roll; light fire breathes more.
-                let tempo = 1.08 - 0.25 * intensity;
-                (beat * tempo * (1.0 + (self.sample() - 0.5) * 0.22)).max(0.045)
+                let tempo = 1.05 - 0.30 * intensity;
+                (beat * tempo * (1.0 + (self.sample() - 0.5) * 0.28)).max(0.02)
             }
             Cadence::Salvo { size, .. } => {
-                // Group finished. Let the gunners watch the fall of shot before the next one.
+                // Group finished. Brief pause before the next overlapping volley.
                 self.cadence = Cadence::Idle;
                 self.group_gap(size)
             }
             Cadence::Idle => {
                 let size = SALVO_PATTERN[self.salvo_step % SALVO_PATTERN.len()];
                 self.salvo_step = (self.salvo_step + 1) % SALVO_PATTERN.len();
-                let beat = 0.065 + 0.075 * self.sample();
+                let beat = 0.025 + 0.045 * self.sample();
                 self.cadence = Cadence::Salvo {
                     left: size.saturating_sub(1),
                     beat,
                     size,
                 };
-                0.035 + 0.09 * self.sample()
+                0.015 + 0.04 * self.sample()
             }
         };
         self.next_at = now + gap;
@@ -247,15 +247,15 @@ impl Raid {
 
     fn group_gap(&mut self, size: u8) -> f64 {
         let intensity = f64::from(self.intensity.clamp(0.15, 1.0));
-        let tempo = 1.1 - 0.2 * intensity;
-        // A lone ranging round earns a longer look than the end of a tight salvo.
+        let tempo = 1.05 - 0.25 * intensity;
+        // Keep the dramatic pause after the lone ranging shot, then overlap full salvos.
         let base = if size <= 1 {
-            0.24 + 0.24 * self.sample()
+            0.32 + 0.20 * self.sample()
         } else {
-            0.16 + 0.14 * self.sample()
+            0.08 + 0.10 * self.sample()
         };
-        let long = if self.sample() < 0.09 {
-            0.45 + 0.9 * self.sample().powi(2)
+        let long = if self.sample() < 0.06 {
+            0.25 + 0.45 * self.sample().powi(2)
         } else {
             0.0
         };

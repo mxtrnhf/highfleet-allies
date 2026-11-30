@@ -21,9 +21,10 @@ const GROUND_HEIGHT_AT: usize = 0x1_402e_e0c0;
 const GROUND_POINT_COUNT: usize = 0x1_4800_ee1c;
 const SPAWN_EXPLOSION_FX: usize = 0x1_401c_7270;
 const MAX_ZOOM: f32 = 1.8;
-const FRAME_SIDE_PADDING: f32 = 140.0;
-const SKY_HEADROOM: f32 = 200.0;
+const FRAME_SIDE_PADDING: f32 = 90.0;
+const SKY_HEADROOM: f32 = 130.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
+const SHAKE_SCALE: f32 = 0.65;
 const MISS_CLEARANCE: f32 = 95.0;
 const TIGHT_MISS_SAMPLES_PER_FLANK: usize = 64;
 const CLOSE_MISS_SAMPLES_PER_FLANK: usize = 24;
@@ -38,7 +39,7 @@ const TIGHT_MISS_CONCENTRATION: f32 = 2.0;
 const FLANK_MISS_MARGIN: f32 = 0.01;
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
-const TRACER_LENGTH_WORLD: f32 = 38.0;
+const TRACER_LENGTH_WORLD: f32 = 82.0;
 
 thread_local! {
     // Scope audio suppression to our synchronous FX invocation, not all explosions in a raid.
@@ -266,10 +267,17 @@ impl Frame {
         let camera = CAMERA as *mut [f32; 6];
         let zoom_field = ZOOM as *mut f32;
         // SAFETY: these fixed 1.163 scalar globals belong to the native camera; no pointers are
-        // retained and no references to native state are created. Suppress shake only for this draw.
+        // retained and no references to native state are created. Preserve scaled native shake.
         let previous_camera = camera.read_unaligned();
         let previous_zoom = zoom_field.read_unaligned();
-        camera.write_unaligned([position[0], position[1], 0.0, 0.0, 0.0, 0.0]);
+        camera.write_unaligned([
+            position[0],
+            position[1],
+            previous_camera[2] * SHAKE_SCALE,
+            previous_camera[3] * SHAKE_SCALE,
+            previous_camera[4] * SHAKE_SCALE,
+            previous_camera[5] * SHAKE_SCALE,
+        ]);
         zoom_field.write_unaligned(zoom);
         draw();
         zoom_field.write_unaligned(previous_zoom);
@@ -337,13 +345,19 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
         std::mem::transmute(SPAWN_EXPLOSION_FX);
     let variation = (cue & 0xff) as f32 / 255.0;
     let size = if ground {
-        13.0 + 5.0 * variation + 5.0 * intensity
+        18.0 + 9.0 * variation + 10.0 * intensity
     } else {
-        15.0 + 4.0 * variation
+        22.0 + 8.0 * variation
     };
     let _ = QUIET_IMPACT.try_with(|quiet| {
         let previous = quiet.replace(true);
         spawn(&point, 0.0, 0, size, 0.0, 0.0, 0, 41, 1.0);
+        // Add an offset secondary plume on heavy ground hits to break up identical silhouettes.
+        if ground && intensity > 0.7 && (cue & 1) == 0 {
+            let side = if (cue & 2) == 0 { -1.0 } else { 1.0 };
+            let offset = [point[0] + side * (10.0 + 8.0 * variation), point[1]];
+            spawn(&offset, 0.0, 0, size * 0.65, 0.0, 0.0, 0, 41, 1.0);
+        }
         quiet.set(previous);
     });
     sound::shelling_impact(ground, intensity, cue);
@@ -403,19 +417,29 @@ impl SkyEntry {
     /// # Safety
     /// The battle renderer still owns the projection captured by [`Self::capture`].
     pub(super) unsafe fn tracer(&self, target: Point, direction: f32, fraction: f32) {
-        let left = 1.0 - fraction.clamp(0.0, 1.0);
+        let f = fraction.clamp(0.0, 1.0);
+        // Gentle ease-in so shells visibly accelerate into terminal impact.
+        let left = 1.0 - f * (0.75 + 0.25 * f);
         let [dx, dy] = approach_offset(direction);
         let rise = (target[1] - self.above_top).max(-dy);
         let drift = dx * (rise / -dy);
         let head = [target[0] + drift * left, target[1] - rise * left];
-        let tail_scale = TRACER_LENGTH_WORLD / drift.hypot(rise);
+        let length = drift.hypot(rise).max(1.0);
+        let tail_scale = TRACER_LENGTH_WORLD / length;
         let tail = [head[0] + drift * tail_scale, head[1] - rise * tail_scale];
+        let wake_scale = (TRACER_LENGTH_WORLD * 2.4) / length;
+        let wake = [head[0] + drift * wake_scale, head[1] - rise * wake_scale];
+
+        // Faint smoky wake trailing behind the hot shell.
+        visual::world_line(wake, tail, 9.0, 0x22_88_78_68);
+        visual::world_line(wake, tail, 4.0, 0x38_d0_98_60);
+
         // Vanilla 180 mm HE shells (FireShell case 0x19) use lightPower 10000 with the stock
         // warm colour (1.0, 0.9843, 0.8235) and a fast light fade. Layer the same palette as
         // wide translucent quads over a bright core; no native projectile is spawned.
-        visual::world_line(tail, head, 14.0, 0x1a_ff_c9_69);
-        visual::world_line(tail, head, 8.0, 0x46_ff_d9_88);
-        visual::world_line(tail, head, 4.5, 0xc8_ff_f4_cd);
-        visual::world_line(tail, head, 2.0, 0xffff_ffff);
+        visual::world_line(tail, head, 18.0, 0x20_ff_c9_69);
+        visual::world_line(tail, head, 10.0, 0x55_ff_d9_88);
+        visual::world_line(tail, head, 5.0, 0xd8_ff_f4_cd);
+        visual::world_line(tail, head, 2.5, 0xffff_ffff);
     }
 }

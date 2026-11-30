@@ -1,3 +1,18 @@
+# 0.1.18
+
+- Give the spectator replay heavier descending shells: a longer, wider tracer
+  with a faint smoky wake, an ease-in so they accelerate into terminal impact,
+  and a softer, longer descent.
+- Keep a softened version of the stock camera shake during the replay instead
+  of suppressing it.
+- Enlarge the hull and ground flashes and add an offset secondary plume on
+  heavy ground hits so identical silhouettes break up.
+- Raise the replay budget to 180 ground bursts and up to eight sampled hull
+  impacts per defender, with up to 48 shells airborne.
+- Fire heavier overlapping salvos in a repeating 1-4-6-3-7-5-6 rhythm at
+  tighter intervals, with a shorter wind-only opening and a slightly longer
+  aftermath hold.
+
 # 0.1.17
 
 - Ease the tight landing bracket slightly so the near cloud is a bit sparser:

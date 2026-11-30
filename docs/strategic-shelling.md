@@ -45,7 +45,7 @@ At the end of an uninterrupted barrage with effective hits and a hostile
 garrison, the tactical scene copies the defenders' starting module positions
 and health and resolves effective rounds against those copies under the BLACK
 overlay. After the simulation completes, the overlay fades out during a
-2.6-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
+1.4-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
 the frame to the sky and places sampled ground near 93% of the viewport height.
 The native impact effect supplies flash, smoke and flying debris. Representative
 dirt strikes form a CEP-like cloud around each ship: roughly three in five land
@@ -53,12 +53,12 @@ in a tight bracket hugging the visible flank, about one in four fill a close rin
 out to one-third of the ship's width, and about one in five walk farther out as
 range corrections. The replay can cycle nearby ground before reusing a spot. All tracers use the
 original approach angle. The raid log counts ground bursts near the ships. The
-replay samples up to 100 ground strikes. Misses are cosmetic and do not consume
-an effective strategic hit. Salvo sizes follow a repeating 1-3-2-3-2-2-3 rhythm,
+replay samples up to 180 ground strikes. Misses are cosmetic and do not consume
+an effective strategic hit. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
 with an uneven human-paced pause between groups. The replay uses a sample
 of the simulation's recorded impact coordinates and applies no damage. Native
 defender setup deploys up to four ships, and the replay's visible hull impacts
-are capped at four times the number of defenders. The raid log distinguishes
+are capped at eight times the number of defenders. The raid log distinguishes
 visible, unshown and unresolved hits.
 The incoming sightline resolves the first exposed module, then HE damage
 falls off from that point and armour reduces exposure behind it. Any real
@@ -155,8 +155,8 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
   would still run `SCR_MISSILE`, and a new script would need its own setup and
   return path. The raid snapshots defender hull bounds and samples terrain
   with `Landscape_GroundHeightAt` (`0x1402ee0c0`). At the battle renderer
-  dispatch (`0x140300d7d`), it temporarily overrides screen target, zoom and
-  shake for the full draw and restores stock values afterward. Incoming
+  dispatch (`0x140300d7d`), it temporarily overrides screen target and zoom, scales the
+  native shake down for the full draw, and restores stock values afterward. Incoming
   tracers invert that same projection to enter from above the viewport
   and draw before the stock battle overlay flush (`0x140309408`), not through
   the player target-box branch.
@@ -180,8 +180,9 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
 - Vanilla 180 mm HE shells (`FireShell` case `0x19`) spawn with
   `lightPower = 10000`, the warm light colour `(1.0, 0.9843, 0.8235)` and a
   fast fade (`Body_InitializeCannonShell`, `0x140052a80`). The spectator
-  tracer layers the same palette as translucent wide lines over a bright
-  core; no damaging projectile is created.
+  tracer layers the same palette as translucent wide lines over a bright,
+  tapering core, with a faint smoky wake behind it; no damaging projectile is
+  created.
 - The raid's HE approximation uses the rule documented in
   `hf_notes/docs/findings/combat/explosion-damage-1151-vs-1163.md` and
   `hf_notes/docs/findings/combat/blast-and-penetration.md`: stock 180 mm
@@ -254,8 +255,8 @@ cities alone.
   battery and select another fleet: new tracers should follow the original
   battery, and airborne tracers should not jump.
 - On a backup campaign save, let a barrage finish against a hostile garrison.
-  Verify the camera holds the whole group near the bottom and neither chases
-  impacts nor shakes. Check the wind-only opening, the lulls between salvos,
+  Verify the camera holds the whole group near the bottom without chasing
+  impacts, keeping only a softened version of the stock shake. Check the wind-only opening, the lulls between salvos,
   and that rounds enter from above and visibly end in
   stock flashes, smoke and flying
   debris on hulls and dirt, and that it then returns to the map without an
