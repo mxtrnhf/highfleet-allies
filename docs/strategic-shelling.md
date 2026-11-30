@@ -50,9 +50,11 @@ the frame to the sky and places sampled ground near 93% of the viewport height.
 The native impact effect supplies flash, smoke and flying debris. Cosmetic dirt
 strikes are organised as short salvo clusters that walk across the position in
 an elongated CEP pattern: each cluster lands three rounds at one range bracket,
-and consecutive brackets alternate short and long. A 15% hull-width silhouette
-gap keeps every miss visibly clear of the ship, so only real hits overlap a
-hull. One in ten salvos is a wide walking correction farther out. All tracers
+and consecutive brackets alternate short and long. A 0.75 hull-width silhouette
+gap keeps every miss visibly clear of the ship, the near band is 0.75 hull
+widths deep and walking corrections reach about 2.6 hull widths. No burst is
+placed under any hull, so only real hits overlap a hull. One in ten salvos is a
+wide walking correction farther out. All tracers
 use the original approach angle. The raid log counts ground bursts near the
 ships. The replay opens with a few wide ranging rounds, holds the first real
 hits for the middle of the barrage, and groups them into short brackets before

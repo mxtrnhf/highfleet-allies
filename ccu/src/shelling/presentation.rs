@@ -25,12 +25,14 @@ const FRAME_SIDE_PADDING: f32 = 90.0;
 const SKY_HEADROOM: f32 = 130.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const SHAKE_SCALE: f32 = 0.65;
-const MISS_CLEARANCE: f32 = 95.0;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;
-// Clear gap between the hull silhouette and the nearest cosmetic burst. No miss
-// may land inside this buffer, or a ground plume reads as a hull hit.
-const SILHOUETTE_MISS_GAP: f32 = 0.15;
+// Clear gap between the hull silhouette and the nearest cosmetic burst, in hull
+// widths. A burst is roughly a fifth of a hull wide, so anything under half a
+// hull reads as an impact on the ship rather than a miss.
+const SILHOUETTE_MISS_GAP: f32 = 0.75;
+// Depth of the near band beyond the dead zone, in hull widths.
+const NEAR_MISS_REACH_SHARE: f32 = 0.75;
 // Each salvo lands as a short cluster instead of a single repeated point.
 const NEAR_CLUSTERS_PER_SIDE: usize = 7;
 const WALK_CLUSTERS_PER_SIDE: usize = 4;
@@ -64,10 +66,6 @@ pub(super) struct Hull {
 }
 
 impl Hull {
-    fn near_miss_reach(self) -> f32 {
-        self.radius + self.width / 3.0
-    }
-
     /// Visible flank offset in side view. The stored width is the full hull
     /// bounding-box width; the bounding circle is often larger than that edge.
     fn flank_half_width(self) -> f32 {
@@ -180,10 +178,9 @@ impl Frame {
         let mut ground_y = [f32::INFINITY, f32::NEG_INFINITY];
         for &hull in hulls {
             let [x, y] = hull.center;
-            let reach = (hull.near_miss_reach() + hull.width * WALK_MISS_REACH)
-                .max(hull.radius + MISS_CLEARANCE);
-            ground_x[0] = ground_x[0].min(x - reach);
-            ground_x[1] = ground_x[1].max(x + reach);
+            // Frame the hull generously; the generated clusters below widen this further.
+            ground_x[0] = ground_x[0].min(x - hull.width);
+            ground_x[1] = ground_x[1].max(x + hull.width);
             ground_y[0] = ground_y[0].min(y - hull.radius);
             ground_y[1] = ground_y[1].max(y + hull.radius);
         }
@@ -212,7 +209,7 @@ impl Frame {
                     continue;
                 }
                 let flank = hull.flank_half_width() + hull.width * SILHOUETTE_MISS_GAP;
-                let near_reach = hull.width / 3.0;
+                let near_reach = hull.width * NEAR_MISS_REACH_SHARE;
                 let center = flank + near_reach * bracket;
                 for side in [-1.0, 1.0] {
                     let mut cluster = MissCluster::default();
@@ -240,13 +237,14 @@ impl Frame {
                 if hull.width <= 0.0 {
                     continue;
                 }
-                let near_reach = hull.width / 3.0;
-                let center = hull.radius + near_reach + hull.width * WALK_MISS_REACH * bracket;
+                let flank = hull.flank_half_width() + hull.width * SILHOUETTE_MISS_GAP;
+                let near_reach = hull.width * NEAR_MISS_REACH_SHARE;
+                let center = flank + near_reach + hull.width * WALK_MISS_REACH * bracket;
                 for side in [-1.0, 1.0] {
                     let mut cluster = MissCluster::default();
                     for round in 0..WALK_ROUNDS_PER_CLUSTER {
                         let jitter = (round as f32 - 0.5) * hull.width * CLUSTER_JITTER_SHARE * 2.0;
-                        let offset = (center + jitter).max(hull.radius + hull.width * 0.1);
+                        let offset = (center + jitter).max(flank + near_reach);
                         if let Some(point) = ground_spot(hull, side, offset, vertical_limits, hulls)
                         {
                             if !seen.contains(&point) {
@@ -263,16 +261,19 @@ impl Frame {
         }
         let near_points: usize = misses.near.iter().map(|cluster| cluster.points.len()).sum();
         let walk_points: usize = misses.walk.iter().map(|cluster| cluster.points.len()).sum();
-        for &[_, y] in misses
+        for &[x, y] in misses
             .near
             .iter()
             .flat_map(|cluster| cluster.points.iter())
             .chain(misses.walk.iter().flat_map(|cluster| cluster.points.iter()))
         {
+            ground_x[0] = ground_x[0].min(x);
+            ground_x[1] = ground_x[1].max(x);
             ground_y[1] = ground_y[1].max(y);
         }
+        let widths: Vec<f32> = hulls.iter().map(|hull| hull.width).collect();
         log::info!(
-            "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls",
+            "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls, widths={widths:?}",
             misses.near.len(),
             misses.walk.len(),
             hulls.len()
@@ -343,9 +344,9 @@ unsafe fn clear_ground_point(x: f32, vertical_limits: Point, hulls: &[Hull]) -> 
         let sideways = (point[0] - hull.center[0]).abs();
         let drop = (point[1] - hull.center[1]).abs();
         if hull.width > 0.0 {
-            // Ground bursts may sit under the hull as long as they clear its
-            // vertical extent; only the visible horizontal span blocks them.
-            sideways >= hull.flank_half_width() || drop >= hull.radius
+            // A ground burst under the hull still reads as a hit from the side
+            // view, so require horizontal clearance from every ship.
+            sideways >= hull.flank_half_width()
         } else {
             sideways.hypot(drop) > hull.radius
         }

@@ -1,3 +1,14 @@
+# 0.1.21
+
+- Push the cosmetic CEP out to real artillery scale. No burst may land within
+  0.75 hull widths of a ship, the near band is 0.75 hull widths deep, and
+  walking corrections continue to roughly 2.6 hull widths. The earlier 15%
+  sliver was smaller than the blast flash and still read as a hit.
+- Never place a ground burst under any hull, even when it clears the ship
+  vertically; from the side view it still reads as an impact.
+- Log the defender hull widths with the terrain so the CEP scale can be checked
+  against real hull sizes.
+
 # 0.1.20
 
 - Rebuild the cosmetic CEP as drifting salvo clusters instead of a ring of
