@@ -1,3 +1,10 @@
+# 0.1.19
+
+- Spread the cosmetic near-miss cloud away from the hull so CEP landings read as
+  misses instead of hits: bursts now start a visible gap beyond the visible
+  flank, the tight bracket is deeper and less crowded, and slightly more rounds
+  fall in the close ring and walking bands.
+
 # 0.1.18
 
 - Give the spectator replay heavier descending shells: a longer, wider tracer

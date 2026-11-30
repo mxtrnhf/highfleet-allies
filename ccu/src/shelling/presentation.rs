@@ -32,11 +32,11 @@ const WALK_MISS_SAMPLES_PER_FLANK: usize = 12;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;
 // Share of the near band occupied by the tight bracket next to the hull edge.
-const TIGHT_MISS_SHARE: f32 = 0.28;
+const TIGHT_MISS_SHARE: f32 = 0.38;
 // Higher values crowd tight-bracket spots against the hull instead of spreading them.
-const TIGHT_MISS_CONCENTRATION: f32 = 2.0;
-// Keep burst centres a hair outside the visible flank.
-const FLANK_MISS_MARGIN: f32 = 0.01;
+const TIGHT_MISS_CONCENTRATION: f32 = 1.6;
+// Keep burst centres a visible gap beyond the flank so near misses do not read as hull hits.
+const FLANK_MISS_MARGIN: f32 = 0.08;
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
 const TRACER_LENGTH_WORLD: f32 = 82.0;
@@ -123,8 +123,8 @@ impl GroundMisses {
             MissBand::Walk
         } else {
             match band_roll % 20 {
-                0..=12 => MissBand::Tight,
-                13..=17 => MissBand::Close,
+                0..=11 => MissBand::Tight,
+                12..=17 => MissBand::Close,
                 _ => MissBand::Walk,
             }
         };
@@ -197,7 +197,7 @@ impl Frame {
             for side in [-1.0, 1.0] {
                 for index in 0..TIGHT_MISS_SAMPLES_PER_FLANK {
                     let fraction = (index as f32 + 0.5) / TIGHT_MISS_SAMPLES_PER_FLANK as f32;
-                    // Crowd the tight bracket against the visible hull edge.
+                    // Sweep the tight bracket outward from the flank gap instead of pinning it to the hull.
                     let offset = flank + tight_reach * fraction.powf(TIGHT_MISS_CONCENTRATION);
                     push_ground_spot(
                         &mut misses.tight,
