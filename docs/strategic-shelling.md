@@ -186,9 +186,9 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
 - Vanilla 180 mm HE shells (`FireShell` case `0x19`) spawn with
   `lightPower = 10000`, the warm light colour `(1.0, 0.9843, 0.8235)` and a
   fast fade (`Body_InitializeCannonShell`, `0x140052a80`). The spectator
-  tracer layers the same palette as translucent wide lines over a bright,
-  tapering core, with a faint smoky wake behind it; no damaging projectile is
-  created.
+  tracer draws a short warm shell body with a faint halo, matching the stock
+  projectile rather than a long glowing streak; there is no wake, and no
+  damaging projectile is created.
 - The raid's HE approximation uses the rule documented in
   `hf_notes/docs/findings/combat/explosion-damage-1151-vs-1163.md` and
   `hf_notes/docs/findings/combat/blast-and-penetration.md`: stock 180 mm

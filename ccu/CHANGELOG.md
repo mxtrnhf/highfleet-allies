@@ -1,3 +1,9 @@
+# 0.1.24
+
+- Rework the spectator shell tracers to match the stock 180 mm projectile:
+  a short warm body with a faint halo instead of the long bright streak, and
+  remove the smoky wake entirely.
+
 # 0.1.23
 
 - Fix per-shell armour damage. 1.163 divides armour-blast damage by five only

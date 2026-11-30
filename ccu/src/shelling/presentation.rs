@@ -45,7 +45,8 @@ const NEAR_BRACKET: [f32; 8] = [0.10, 0.62, 0.28, 0.88, 0.44, 0.74, 0.18, 0.54];
 const WALK_BRACKET: [f32; 6] = [0.35, 0.75, 0.15, 0.95, 0.55, 0.25];
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
-const TRACER_LENGTH_WORLD: f32 = 82.0;
+// Stock 180 mm shells are small warm projectiles, not long tracer streaks.
+const TRACER_LENGTH_WORLD: f32 = 8.0;
 
 thread_local! {
     // Scope audio suppression to our synchronous FX invocation, not all explosions in a raid.
@@ -471,19 +472,12 @@ impl SkyEntry {
         let length = drift.hypot(rise).max(1.0);
         let tail_scale = TRACER_LENGTH_WORLD / length;
         let tail = [head[0] + drift * tail_scale, head[1] - rise * tail_scale];
-        let wake_scale = (TRACER_LENGTH_WORLD * 2.4) / length;
-        let wake = [head[0] + drift * wake_scale, head[1] - rise * wake_scale];
 
-        // Faint smoky wake trailing behind the hot shell.
-        visual::world_line(wake, tail, 9.0, 0x22_88_78_68);
-        visual::world_line(wake, tail, 4.0, 0x38_d0_98_60);
-
-        // Vanilla 180 mm HE shells (FireShell case 0x19) use lightPower 10000 with the stock
-        // warm colour (1.0, 0.9843, 0.8235) and a fast light fade. Layer the same palette as
-        // wide translucent quads over a bright core; no native projectile is spawned.
-        visual::world_line(tail, head, 18.0, 0x20_ff_c9_69);
-        visual::world_line(tail, head, 10.0, 0x55_ff_d9_88);
-        visual::world_line(tail, head, 5.0, 0xd8_ff_f4_cd);
-        visual::world_line(tail, head, 2.5, 0xffff_ffff);
+        // Vanilla 180 mm HE shells (FireShell case 0x19) are small warm projectiles with a fast
+        // light fade, not long glowing tracers. A short warm body and a faint halo are enough;
+        // no wake and no wide white core.
+        visual::world_line(tail, head, 4.0, 0x28_ff_c9_69);
+        visual::world_line(tail, head, 2.0, 0x90_ff_d9_88);
+        visual::world_line(tail, head, 1.0, 0xd0_ff_f4_cd);
     }
 }
