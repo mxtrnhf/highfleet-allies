@@ -1,3 +1,17 @@
+# 0.1.20
+
+- Rebuild the cosmetic CEP as drifting salvo clusters instead of a ring of
+  evenly spaced spots. Each cluster lands three rounds at one range bracket,
+  consecutive brackets alternate short and long, and a 15% hull-width
+  silhouette gap keeps every miss visibly clear of the ship.
+- Make real hits the heaviest thing on screen: cosmetic misses use smaller,
+  dimmer impacts and quieter muffled samples, while hull hits keep the larger
+  flash, secondary plume and louder metallic palette. New SFX can slot into
+  the same hit/miss tiers.
+- Pace the replay like a barrage: a few wide ranging rounds open it, real hits
+  are held for the middle and grouped into short brackets, then the existing
+  quiet aftermath closes it. The sky-to-ground camera ratio is unchanged.
+
 # 0.1.19
 
 - Spread the cosmetic near-miss cloud away from the hull so CEP landings read as

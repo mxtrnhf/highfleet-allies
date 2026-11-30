@@ -26,17 +26,21 @@ const SKY_HEADROOM: f32 = 130.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const SHAKE_SCALE: f32 = 0.65;
 const MISS_CLEARANCE: f32 = 95.0;
-const TIGHT_MISS_SAMPLES_PER_FLANK: usize = 64;
-const CLOSE_MISS_SAMPLES_PER_FLANK: usize = 24;
-const WALK_MISS_SAMPLES_PER_FLANK: usize = 12;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;
-// Share of the near band occupied by the tight bracket next to the hull edge.
-const TIGHT_MISS_SHARE: f32 = 0.38;
-// Higher values crowd tight-bracket spots against the hull instead of spreading them.
-const TIGHT_MISS_CONCENTRATION: f32 = 1.6;
-// Keep burst centres a visible gap beyond the flank so near misses do not read as hull hits.
-const FLANK_MISS_MARGIN: f32 = 0.08;
+// Clear gap between the hull silhouette and the nearest cosmetic burst. No miss
+// may land inside this buffer, or a ground plume reads as a hull hit.
+const SILHOUETTE_MISS_GAP: f32 = 0.15;
+// Each salvo lands as a short cluster instead of a single repeated point.
+const NEAR_CLUSTERS_PER_SIDE: usize = 7;
+const WALK_CLUSTERS_PER_SIDE: usize = 4;
+const NEAR_ROUNDS_PER_CLUSTER: usize = 3;
+const WALK_ROUNDS_PER_CLUSTER: usize = 2;
+// Range offset of one round inside a cluster, as a fraction of the hull width.
+const CLUSTER_JITTER_SHARE: f32 = 0.035;
+// Non-monotonic bracket depths so consecutive salvos walk short, long and back.
+const NEAR_BRACKET: [f32; 8] = [0.10, 0.62, 0.28, 0.88, 0.44, 0.74, 0.18, 0.54];
+const WALK_BRACKET: [f32; 6] = [0.35, 0.75, 0.15, 0.95, 0.55, 0.25];
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
 const TRACER_LENGTH_WORLD: f32 = 82.0;
@@ -81,85 +85,83 @@ pub(super) struct Frame {
     ground_y: Point,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MissBand {
-    Tight,
-    Close,
-    Walk,
+/// One salvo-sized group of landings at the same range bracket.
+#[derive(Default)]
+struct MissCluster {
+    points: Vec<Point>,
+    next: usize,
 }
 
-impl MissBand {
-    fn next(self) -> Self {
-        match self {
-            Self::Tight => Self::Close,
-            Self::Close => Self::Walk,
-            Self::Walk => Self::Tight,
-        }
+impl MissCluster {
+    /// Next unused landing in this salvo. Returns `None` once the group is spent.
+    fn take(&mut self) -> Option<Point> {
+        let point = *self.points.get(self.next)?;
+        self.next += 1;
+        Some(point)
+    }
+
+    fn exhausted(&self) -> bool {
+        self.next >= self.points.len()
+    }
+
+    /// Re-arm for a later pass at a different intra-cluster offset.
+    fn rearm(&mut self, offset: usize) {
+        self.next = if self.points.is_empty() {
+            0
+        } else {
+            offset % self.points.len()
+        };
     }
 }
 
-/// CEP-shaped landing decks around the defenders. Each band cycles through its
-/// points before reusing one, so salvos do not visibly repeat a spot.
+/// CEP-shaped landing decks around the defenders. Salvos are grouped into short
+/// clusters at drifting range brackets; consecutive rounds land near each other
+/// instead of cycling a uniform ring around the hull.
 #[derive(Default)]
 pub(super) struct GroundMisses {
-    tight: Vec<Point>,
-    tight_remaining: usize,
-    close: Vec<Point>,
-    close_remaining: usize,
-    walk: Vec<Point>,
-    walk_remaining: usize,
+    near: Vec<MissCluster>,
+    near_next: usize,
+    walk: Vec<MissCluster>,
+    walk_next: usize,
 }
 
 impl GroundMisses {
-    /// Draw a landing from the tight, close or walking band. A forced wide round
-    /// always uses the walking band. Fall back to the next band when one is empty.
-    pub(super) fn take(
-        &mut self,
-        prefer_near: bool,
-        band_roll: u32,
-        spot_roll: u32,
-    ) -> Option<(Point, bool)> {
-        let band = if !prefer_near {
-            MissBand::Walk
+    /// Draw a landing from the near or walking deck. A forced wide round always
+    /// uses the walking deck. Falls back to the other deck when one is empty.
+    pub(super) fn take(&mut self, prefer_near: bool, _roll: u32) -> Option<(Point, bool)> {
+        if prefer_near {
+            if let Some(point) = take_cluster(&mut self.near, &mut self.near_next) {
+                return Some((point, true));
+            }
+            take_cluster(&mut self.walk, &mut self.walk_next).map(|point| (point, false))
         } else {
-            match band_roll % 20 {
-                0..=11 => MissBand::Tight,
-                12..=17 => MissBand::Close,
-                _ => MissBand::Walk,
+            if let Some(point) = take_cluster(&mut self.walk, &mut self.walk_next) {
+                return Some((point, false));
             }
-        };
-        for candidate in [band, band.next(), band.next().next()] {
-            let near = candidate != MissBand::Walk;
-            if let Some(point) = self.pop(candidate, spot_roll) {
-                return Some((point, near));
+            take_cluster(&mut self.near, &mut self.near_next).map(|point| (point, true))
+        }
+    }
+}
+
+fn take_cluster(clusters: &mut [MissCluster], next: &mut usize) -> Option<Point> {
+    let count = clusters.len();
+    if count == 0 {
+        return None;
+    }
+    for _ in 0..count {
+        let index = *next % count;
+        let cluster = &mut clusters[index];
+        if let Some(point) = cluster.take() {
+            if cluster.exhausted() {
+                let offset = *next + count;
+                cluster.rearm(offset);
+                *next = (*next + 1) % count;
             }
+            return Some(point);
         }
-        None
+        *next = (*next + 1) % count;
     }
-
-    fn pop(&mut self, band: MissBand, roll: u32) -> Option<Point> {
-        let (spots, remaining) = match band {
-            MissBand::Tight => (&mut self.tight, &mut self.tight_remaining),
-            MissBand::Close => (&mut self.close, &mut self.close_remaining),
-            MissBand::Walk => (&mut self.walk, &mut self.walk_remaining),
-        };
-        if spots.is_empty() {
-            return None;
-        }
-        if *remaining == 0 || *remaining > spots.len() {
-            *remaining = spots.len();
-        }
-        let index = roll as usize % *remaining;
-        *remaining -= 1;
-        spots.swap(index, *remaining);
-        Some(spots[*remaining])
-    }
-
-    fn refill(&mut self) {
-        self.tight_remaining = self.tight.len();
-        self.close_remaining = self.close.len();
-        self.walk_remaining = self.walk.len();
-    }
+    None
 }
 
 impl Frame {
@@ -167,7 +169,10 @@ impl Frame {
     ///
     /// # Safety
     /// Called from the game thread after the native tactical landscape is loaded.
-    pub(super) unsafe fn capture(hulls: &[Hull]) -> Option<(Self, GroundMisses)> {
+    pub(super) unsafe fn capture(
+        hulls: &[Hull],
+        ground_rounds: u32,
+    ) -> Option<(Self, GroundMisses)> {
         if hulls.is_empty() {
             return None;
         }
@@ -184,57 +189,91 @@ impl Frame {
         }
         let vertical_limits = [ground_y[0], ground_y[1] + MAX_MISS_DROP];
         let mut misses = GroundMisses::default();
+        let mut seen = Vec::new();
+        let hull_count = hulls.iter().filter(|hull| hull.width > 0.0).count().max(1);
+        // Size the decks from the actual cosmetic budget so a single-hull barrage
+        // does not cycle the same few spots. Bounded so a long barrage stays cheap.
+        let near_clusters = ((ground_rounds as usize).saturating_mul(9) / 10)
+            .div_ceil(hull_count * 2 * NEAR_ROUNDS_PER_CLUSTER)
+            .clamp(NEAR_CLUSTERS_PER_SIDE, 64);
+        let walk_clusters = (ground_rounds as usize / 6)
+            .div_ceil(hull_count * 2 * WALK_ROUNDS_PER_CLUSTER)
+            .clamp(WALK_CLUSTERS_PER_SIDE, 16);
 
-        // Shape each hull's landing spots like a CEP plot: a dense tight bracket
-        // against the hull, a uniform close ring, then sparse walking shots.
-        for &hull in hulls {
-            if hull.width <= 0.0 {
-                continue;
-            }
-            let near_reach = hull.width / 3.0;
-            let tight_reach = near_reach * TIGHT_MISS_SHARE;
-            let flank = hull.flank_half_width() + hull.width * FLANK_MISS_MARGIN;
-            for side in [-1.0, 1.0] {
-                for index in 0..TIGHT_MISS_SAMPLES_PER_FLANK {
-                    let fraction = (index as f32 + 0.5) / TIGHT_MISS_SAMPLES_PER_FLANK as f32;
-                    // Sweep the tight bracket outward from the flank gap instead of pinning it to the hull.
-                    let offset = flank + tight_reach * fraction.powf(TIGHT_MISS_CONCENTRATION);
-                    push_ground_spot(
-                        &mut misses.tight,
-                        hull,
-                        side,
-                        offset,
-                        vertical_limits,
-                        hulls,
-                    );
+        // Interleave hulls and flanks at each range bracket so successive salvos
+        // walk across the position instead of exhausting one ship before moving on.
+        // Each cluster is a short group at one bracket, so rounds bracket instead
+        // of scattering like a uniform ring.
+        for index in 0..near_clusters {
+            let drift = ((index.wrapping_mul(37) % 17) as f32 / 17.0 - 0.5) * 0.12;
+            let bracket = (NEAR_BRACKET[index % NEAR_BRACKET.len()] + drift).clamp(0.0, 1.0);
+            for &hull in hulls {
+                if hull.width <= 0.0 {
+                    continue;
                 }
-                for index in 0..CLOSE_MISS_SAMPLES_PER_FLANK {
-                    let fraction = (index as f32 + 0.5) / CLOSE_MISS_SAMPLES_PER_FLANK as f32;
-                    let offset = flank + tight_reach + (near_reach - tight_reach) * fraction;
-                    push_ground_spot(
-                        &mut misses.close,
-                        hull,
-                        side,
-                        offset,
-                        vertical_limits,
-                        hulls,
-                    );
-                }
-                for index in 0..WALK_MISS_SAMPLES_PER_FLANK {
-                    let fraction = (index as f32 + 0.5) / WALK_MISS_SAMPLES_PER_FLANK as f32;
-                    let offset = hull.radius + near_reach + hull.width * WALK_MISS_REACH * fraction;
-                    push_ground_spot(&mut misses.walk, hull, side, offset, vertical_limits, hulls);
+                let flank = hull.flank_half_width() + hull.width * SILHOUETTE_MISS_GAP;
+                let near_reach = hull.width / 3.0;
+                let center = flank + near_reach * bracket;
+                for side in [-1.0, 1.0] {
+                    let mut cluster = MissCluster::default();
+                    for round in 0..NEAR_ROUNDS_PER_CLUSTER {
+                        let jitter = (round as f32 - 1.0) * hull.width * CLUSTER_JITTER_SHARE;
+                        let offset = (center + jitter).max(flank);
+                        if let Some(point) = ground_spot(hull, side, offset, vertical_limits, hulls)
+                        {
+                            if !seen.contains(&point) {
+                                seen.push(point);
+                                cluster.points.push(point);
+                            }
+                        }
+                    }
+                    if !cluster.points.is_empty() {
+                        misses.near.push(cluster);
+                    }
                 }
             }
         }
-        for &[_, y] in misses.tight.iter().chain(&misses.close).chain(&misses.walk) {
+        for index in 0..walk_clusters {
+            let drift = ((index.wrapping_mul(53) % 13) as f32 / 13.0 - 0.5) * 0.14;
+            let bracket = (WALK_BRACKET[index % WALK_BRACKET.len()] + drift).clamp(0.0, 1.0);
+            for &hull in hulls {
+                if hull.width <= 0.0 {
+                    continue;
+                }
+                let near_reach = hull.width / 3.0;
+                let center = hull.radius + near_reach + hull.width * WALK_MISS_REACH * bracket;
+                for side in [-1.0, 1.0] {
+                    let mut cluster = MissCluster::default();
+                    for round in 0..WALK_ROUNDS_PER_CLUSTER {
+                        let jitter = (round as f32 - 0.5) * hull.width * CLUSTER_JITTER_SHARE * 2.0;
+                        let offset = (center + jitter).max(hull.radius + hull.width * 0.1);
+                        if let Some(point) = ground_spot(hull, side, offset, vertical_limits, hulls)
+                        {
+                            if !seen.contains(&point) {
+                                seen.push(point);
+                                cluster.points.push(point);
+                            }
+                        }
+                    }
+                    if !cluster.points.is_empty() {
+                        misses.walk.push(cluster);
+                    }
+                }
+            }
+        }
+        let near_points: usize = misses.near.iter().map(|cluster| cluster.points.len()).sum();
+        let walk_points: usize = misses.walk.iter().map(|cluster| cluster.points.len()).sum();
+        for &[_, y] in misses
+            .near
+            .iter()
+            .flat_map(|cluster| cluster.points.iter())
+            .chain(misses.walk.iter().flat_map(|cluster| cluster.points.iter()))
+        {
             ground_y[1] = ground_y[1].max(y);
         }
-        misses.refill();
         log::info!(
-            "CCU: shelling replay terrain: {} tight, {} close and {} walking landing spots around {} hulls",
-            misses.tight.len(),
-            misses.close.len(),
+            "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls",
+            misses.near.len(),
             misses.walk.len(),
             hulls.len()
         );
@@ -285,21 +324,16 @@ impl Frame {
     }
 }
 
-/// Accept a distinct terrain point on one flank at `offset` from the hull centre.
-unsafe fn push_ground_spot(
-    spots: &mut Vec<Point>,
+/// Sample one terrain point on a flank at `offset` from the hull centre.
+unsafe fn ground_spot(
     hull: Hull,
     side: f32,
     offset: f32,
     vertical_limits: Point,
     hulls: &[Hull],
-) {
+) -> Option<Point> {
     let x = hull.center[0] + side * offset;
-    if let Some(point) = clear_ground_point(x, vertical_limits, hulls) {
-        if !spots.contains(&point) {
-            spots.push(point);
-        }
-    }
+    clear_ground_point(x, vertical_limits, hulls)
 }
 
 /// Sample the live tactical landscape on the game thread and reject points inside any hull.
@@ -344,19 +378,28 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
     let spawn: unsafe extern "C" fn(*const Point, f32, i32, f32, f32, f32, u8, i32, f32) =
         std::mem::transmute(SPAWN_EXPLOSION_FX);
     let variation = (cue & 0xff) as f32 / 255.0;
+    // Keep cosmetic misses small and earthy; make real hull hits larger so the
+    // damage that actually landed is the thing that reads as heavy.
     let size = if ground {
-        18.0 + 9.0 * variation + 10.0 * intensity
+        9.0 + 4.0 * variation + 5.0 * intensity
     } else {
-        22.0 + 8.0 * variation
+        26.0 + 10.0 * variation + 4.0 * intensity
     };
     let _ = QUIET_IMPACT.try_with(|quiet| {
         let previous = quiet.replace(true);
         spawn(&point, 0.0, 0, size, 0.0, 0.0, 0, 41, 1.0);
-        // Add an offset secondary plume on heavy ground hits to break up identical silhouettes.
-        if ground && intensity > 0.7 && (cue & 1) == 0 {
+        // A second plume breaks up identical silhouettes on heavy ground hits and
+        // adds weight to real hull impacts.
+        let plume = if ground {
+            intensity > 0.7 && (cue & 1) == 0
+        } else {
+            (cue & 3) == 0
+        };
+        if plume {
             let side = if (cue & 2) == 0 { -1.0 } else { 1.0 };
             let offset = [point[0] + side * (10.0 + 8.0 * variation), point[1]];
-            spawn(&offset, 0.0, 0, size * 0.65, 0.0, 0.0, 0, 41, 1.0);
+            let scale = if ground { 0.65 } else { 0.55 };
+            spawn(&offset, 0.0, 0, size * scale, 0.0, 0.0, 0, 41, 1.0);
         }
         quiet.set(previous);
     });

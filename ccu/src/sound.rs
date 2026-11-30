@@ -145,18 +145,26 @@ pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32) {
     let variant = (cue >> 8) as usize;
     let strength = ((cue >> 16) & 0xff) as f32 / 255.0;
     let pitch = 0.86 + ((cue >> 24) & 0xff) as f32 * (0.32 / 255.0);
-    let (sample, gain) = match (ground, cue & 15) {
-        (true, 0) => return,
-        (true, 1..=8) | (false, 0..=7) => {
-            (SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()], 92.0)
+    // Misses stay muffled and quiet; hull hits keep the full palette and sit clearly
+    // above the ground rumble. New samples can be slotted into these tiers later.
+    let (sample, gain) = if ground {
+        match cue & 15 {
+            0 => return,
+            1..=7 => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 48.0),
+            8..=12 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 60.0),
+            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 44.0),
         }
-        (false, 8..=9) => (SND_RAID_METAL[variant % SND_RAID_METAL.len()], 74.0),
-        (false, 10..=13) | (true, 9..=12) => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 80.0),
-        _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 54.0),
+    } else {
+        match cue & 15 {
+            0..=7 => (SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()], 102.0),
+            8..=9 => (SND_RAID_METAL[variant % SND_RAID_METAL.len()], 92.0),
+            10..=13 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 96.0),
+            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 76.0),
+        }
     };
-    let _ = play_sfx_silent(sample, gain + 14.0 * strength + 11.0 * intensity, pitch);
+    let _ = play_sfx_silent(sample, gain + 10.0 * strength + 8.0 * intensity, pitch);
     // Layer a restrained low-end rolling echo on heavier hits so salvos rumble across the basin.
-    if ((cue >> 5) & 3) == 0 && gain >= 80.0 {
+    if ((cue >> 5) & 3) == 0 && gain >= 90.0 {
         let rumble_pitch = 0.78 + ((cue >> 19) & 0x3f) as f32 * (0.12 / 63.0);
         let _ = play_sfx_silent(
             SND_SHELL_RUMBLE[variant % SND_SHELL_RUMBLE.len()],

@@ -92,6 +92,8 @@ const MAX_VISIBLE_HITS_PER_DEFENDER: usize = 8;
 const SIMULATED_HITS_PER_TICK: usize = 8;
 const MAX_GROUND_ROUNDS: u32 = 180;
 const WIDE_MISS_INTERVAL: u32 = 10;
+// Opening ranging rounds: wide, hesitant misses before the battery finds the range.
+const RANGING_GROUND_ROUNDS: u32 = 4;
 const MAX_IN_FLIGHT: usize = 48;
 const WIND_ONLY_SECONDS: f64 = 1.4;
 const AFTERMATH_SECONDS: f64 = 1.8;
@@ -161,6 +163,8 @@ struct Raid {
     cadence: Cadence,
     salvo_step: usize,
     ground_left: u32,
+    ground_scheduled: u32,
+    hit_burst: u8,
     intensity: f32,
     random: u64,
     next_at: f64,
@@ -495,6 +499,8 @@ unsafe extern "C" fn after_setup() -> u8 {
                 cadence: Cadence::Idle,
                 salvo_step: 0,
                 ground_left,
+                ground_scheduled: 0,
+                hit_burst: 0,
                 intensity: ground_left as f32 / MAX_GROUND_ROUNDS as f32,
                 random: volume.seed.rotate_right(23).max(1),
                 next_at: f64::INFINITY,
@@ -846,7 +852,7 @@ unsafe fn simulate_damage() {
         log_defender_roster("before replay");
         let ships = defenders();
         raid.opening_hulls = ships.iter().filter_map(|&ship| hull(ship)).collect();
-        if let Some((frame, ground_spots)) = Frame::capture(&raid.opening_hulls) {
+        if let Some((frame, ground_spots)) = Frame::capture(&raid.opening_hulls, raid.ground_left) {
             raid.frame = Some(frame);
             raid.ground_spots = ground_spots;
         }
@@ -1021,19 +1027,45 @@ unsafe fn replay_tick(now: f64) -> u8 {
 unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
     while raid.next_visible_hit < total || raid.ground_left != 0 {
         let hits_left = total - raid.next_visible_hit;
-        let ground_ratio =
-            f64::from(raid.ground_left) / (f64::from(raid.ground_left) + hits_left as f64);
-        let ground = raid.sample() < ground_ratio;
+        let ground_left = raid.ground_left as usize;
+        let remaining = hits_left + ground_left;
+        if remaining == 0 {
+            break;
+        }
+        let total_events = total + ground_left + raid.ground_scheduled as usize;
+        let progress = 1.0 - remaining as f64 / total_events.max(1) as f64;
+        let ranging = raid.ground_scheduled < RANGING_GROUND_ROUNDS && ground_left > 0;
+        let hit_ratio = hits_left as f64 / remaining as f64;
+        // Breathe at the edges and put the weight of the barrage in the middle.
+        let arc = (std::f64::consts::PI * progress).sin();
+        let mut hit_chance = (hit_ratio * (0.35 + 1.25 * arc)).clamp(0.0, 1.0);
+        if ranging {
+            hit_chance = 0.0;
+        } else if raid.hit_burst > 0 && hits_left > 0 {
+            raid.hit_burst -= 1;
+            hit_chance = 1.0;
+        }
+        if remaining == hits_left {
+            hit_chance = 1.0;
+        } else if remaining == ground_left {
+            hit_chance = 0.0;
+        }
+        let ground = raid.sample() >= hit_chance;
         let (point, near_miss) = if ground {
-            let prefer_near = !raid.ground_left.is_multiple_of(WIDE_MISS_INTERVAL);
+            let prefer_near = !ranging && !raid.ground_left.is_multiple_of(WIDE_MISS_INTERVAL);
             raid.ground_left -= 1;
-            let band_roll = raid.roll();
+            raid.ground_scheduled += 1;
             let spot_roll = raid.roll();
-            let Some(spot) = raid.ground_spots.take(prefer_near, band_roll, spot_roll) else {
+            let Some(spot) = raid.ground_spots.take(prefer_near, spot_roll) else {
                 continue;
             };
             spot
         } else {
+            // Group real hits into short brackets so the guns feel like they found
+            // the range instead of dripping one hit at a time.
+            if raid.hit_burst == 0 && raid.sample() < 0.5 {
+                raid.hit_burst = 1 + (raid.roll() % 2) as u8;
+            }
             let index = raid.next_visible_hit * raid.contacts.len() / total;
             raid.next_visible_hit += 1;
             let Some(&point) = raid.contacts.get(index) else {

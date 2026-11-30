@@ -47,14 +47,18 @@ and health and resolves effective rounds against those copies under the BLACK
 overlay. After the simulation completes, the overlay fades out during a
 1.4-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
 the frame to the sky and places sampled ground near 93% of the viewport height.
-The native impact effect supplies flash, smoke and flying debris. Representative
-dirt strikes form a CEP-like cloud around each ship: roughly half land in a
-spread-out tight bracket that starts a visible gap beyond the flank, about one
-in four fill a close ring out to one-third of the ship's width, and about one in
-five walk farther out as range corrections. The replay can cycle nearby ground
-before reusing a spot. All tracers use the original approach angle. The raid log counts ground bursts near the ships. The
-replay samples up to 180 ground strikes. Misses are cosmetic and do not consume
-an effective strategic hit. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
+The native impact effect supplies flash, smoke and flying debris. Cosmetic dirt
+strikes are organised as short salvo clusters that walk across the position in
+an elongated CEP pattern: each cluster lands three rounds at one range bracket,
+and consecutive brackets alternate short and long. A 15% hull-width silhouette
+gap keeps every miss visibly clear of the ship, so only real hits overlap a
+hull. One in ten salvos is a wide walking correction farther out. All tracers
+use the original approach angle. The raid log counts ground bursts near the
+ships. The replay opens with a few wide ranging rounds, holds the first real
+hits for the middle of the barrage, and groups them into short brackets before
+a quiet aftermath. The replay samples up to 180 ground strikes. Misses are
+cosmetic and do not consume an effective strategic hit. Cosmetic misses use
+smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
 with an uneven human-paced pause between groups. The replay uses a sample
 of the simulation's recorded impact coordinates and applies no damage. Native
 defender setup deploys up to four ships, and the replay's visible hull impacts
