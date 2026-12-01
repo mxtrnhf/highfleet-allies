@@ -1,3 +1,8 @@
+# 0.2.7
+
+- Log the first shelling impact's first FX owner and stage to diagnose why the
+  flash body lookup returns zero bodies. No visual change from 0.2.6.
+
 # 0.2.6
 
 - Scale the shelling explosion particles' RGB and alpha to 1%, because additive

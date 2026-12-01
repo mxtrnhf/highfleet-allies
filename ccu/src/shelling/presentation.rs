@@ -479,6 +479,8 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
     };
     let mut bodies = [0usize; 8];
     let mut body_count = 0;
+    let mut first_owner = 0usize;
+    let mut first_stage = i32::MIN;
     for _ in 0..created {
         if node == 0 || node == FX_LIST {
             break;
@@ -502,6 +504,14 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
                 }
             }
             if let Some(body) = rd::<usize>(fx + FX_OWNER_BODY) {
+                if first_owner == 0 {
+                    first_owner = body;
+                    first_stage = if body != 0 && readable_span(body, BODY_STAGE + 4) {
+                        read::<i32>(body + BODY_STAGE)
+                    } else {
+                        i32::MIN
+                    };
+                }
                 if body != 0
                     && readable_span(body, BODY_LIGHT_POWER + 4)
                     && read::<i32>(body + BODY_STAGE) == EXPLOSION_STAGE
@@ -527,7 +537,7 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
     }
     if !FX_OPACITY_LOGGED.swap(true, Ordering::Relaxed) {
         log::info!(
-            "CCU: shelling FX opacity {SHELLING_FX_OPACITY}: {created} new effects, {body_count} flash bodies"
+            "CCU: shelling FX opacity {SHELLING_FX_OPACITY}: {created} new effects, {body_count} flash bodies, first owner={first_owner:#x}, stage={first_stage}"
         );
     }
 }
