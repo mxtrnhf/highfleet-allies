@@ -53,7 +53,9 @@ and health and resolves effective rounds against those copies under the BLACK
 overlay. After the simulation completes, the overlay fades out during a
 1.4-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
 the frame to the sky and places sampled ground near 93% of the viewport height.
-The native impact effect supplies flash, smoke and flying debris. Cosmetic dirt
+The native impact effect supplies flash, smoke and flying debris. The replay
+scales the stock explosion particles to 55% alpha so overlapping bursts do not
+hide the hulls; ordinary combat explosions keep full opacity. Cosmetic dirt
 strikes are organised as short salvo clusters that walk across the position in
 an elongated CEP pattern: each cluster lands three rounds at one range bracket,
 and consecutive brackets alternate short and long. A 0.75 hull-width silhouette
@@ -192,9 +194,16 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
 - Vanilla 180 mm HE shells (`FireShell` case `0x19`) spawn with
   `lightPower = 10000`, the warm light colour `(1.0, 0.9843, 0.8235)` and a
   fast fade (`Body_InitializeCannonShell`, `0x140052a80`). The spectator
-  tracer draws a short warm shell body with a faint halo, matching the stock
-  projectile rather than a long glowing streak; there is no wake, and no
-  damaging projectile is created.
+  tracer draws a short red-orange bloom with a deep halo and a small white-hot
+  core, matching how the stock projectile reads in tactical combat rather than
+  a long glowing streak; there is no wake, and no damaging projectile is
+  created.
+- `FX_SpawnExplosionDebris` registers each particle effect in the global FX
+  list (`0x1439e5fd8`, count `0x1439e5fe0`) and links it to the stage-`0x29`
+  flash body. After the synchronous shelling spawn, the replay scales the
+  new FX objects' base and target alpha fields (`+0x1e8`/`+0x1f8`) and that
+  body's opacity (`+0x8f8`) to 55%; the list delta bounds the walk, so no
+  effect from another scene is touched.
 - The raid's HE approximation uses the rule documented in
   `hf_notes/docs/findings/combat/explosion-damage-1151-vs-1163.md` and
   `hf_notes/docs/findings/combat/blast-and-penetration.md`: stock 180 mm

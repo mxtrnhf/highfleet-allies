@@ -7,7 +7,11 @@ use patchy_host::Condition;
 
 use crate::patchy::{PatchSession, ReturnType, Trampoline};
 
-use crate::{native::read, sound};
+use crate::{
+    memory::{rd, readable_span},
+    native::read,
+    sound,
+};
 
 use super::visual;
 
@@ -47,9 +51,34 @@ const NEAR_BRACKET: [f32; 8] = [0.10, 0.62, 0.28, 0.88, 0.44, 0.74, 0.18, 0.54];
 const WALK_BRACKET: [f32; 6] = [0.35, 0.75, 0.15, 0.95, 0.55, 0.25];
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
-// Stock 180 mm shells are tiny warm projectiles whose light dominates the visual,
-// so keep a compact body with a soft glow rather than a long beam.
-const TRACER_LENGTH_WORLD: f32 = 14.0;
+// Tactical 180 mm rounds read as a compact red-orange bloom: a deep red halo,
+// an orange-red body and a small white-hot core. Keep the same short motion body
+// rather than a long beam.
+const TRACER_LENGTH_WORLD: f32 = 16.0;
+const TRACER_HALO_COLOR: u32 = 0x28_ff_3a_1e;
+const TRACER_BODY_COLOR: u32 = 0x68_ff_6a_2e;
+const TRACER_HOT_COLOR: u32 = 0xa8_ff_b4_5a;
+const TRACER_CORE_COLOR: u32 = 0xe0_ff_f0_c8;
+
+// Global effect list (`DAT_1439e5fd8`/`DAT_1439e5fe0`) filled by FX_LoadParticle,
+// FX_CreateRegisteredWithFrameSets and FX_CreateFromMediaFile. Each node stores
+// previous/next links and the FX object at +0x10.
+const FX_LIST: usize = 0x1_439e_5fd8;
+const FX_LIST_COUNT: usize = 0x1_439e_5fe0;
+const FX_LIST_FIRST: usize = 0x08;
+const FX_NODE_NEXT: usize = 0x08;
+const FX_NODE_OBJECT: usize = 0x10;
+const FX_OBJECT_BYTES: usize = 0x270;
+// Link target written by SetLink for the owning Body, plus particle base/target alpha.
+const FX_OWNER_BODY: usize = 0x58;
+const FX_COLOR_ALPHA: usize = 0x1e8;
+const FX_DELTA_ALPHA: usize = 0x1f8;
+const BODY_OPACITY: usize = 0x8f8;
+const BODY_STAGE: usize = 0x8d8;
+const EXPLOSION_STAGE: i32 = 0x29;
+const MAX_SHELLING_FX_OBJECTS: usize = 32;
+// Shelling-only transparency. Ordinary explosions keep full stock opacity.
+const SHELLING_FX_OPACITY: f32 = 0.55;
 
 thread_local! {
     // Scope audio suppression to our synchronous FX invocation, not all explosions in a raid.
@@ -390,6 +419,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
     } else {
         26.0 + 10.0 * variation + 4.0 * intensity
     };
+    let fx_count = rd::<usize>(FX_LIST_COUNT).unwrap_or(0);
     let _ = QUIET_IMPACT.try_with(|quiet| {
         let previous = quiet.replace(true);
         spawn(&point, 0.0, 0, size, 0.0, 0.0, 0, 41, 1.0);
@@ -408,7 +438,79 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
         }
         quiet.set(previous);
     });
+    reduce_shelling_fx_opacity(fx_count);
     sound::shelling_impact(ground, intensity, cue);
+}
+
+/// Reduce the alpha of the stock explosion particles created by one shelling impact.
+///
+/// `FX_SpawnExplosionDebris` registers every new particle effect in the global FX list and
+/// attaches them to one stage-0x29 flash body. The call is synchronous and creates no other
+/// effects, so the list delta identifies exactly the objects that belong to this shelling
+/// burst. Ordinary combat explosions never pass through this helper.
+///
+/// # Safety
+/// Call on the game thread immediately after the synchronous stock spawn. The global FX list
+/// must be initialized and every new node/FX still alive; each pointer is readability-checked
+/// before the transient alpha fields are borrowed and scaled. The FX objects remain game-owned.
+unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
+    let Some(count_after) = rd::<usize>(FX_LIST_COUNT) else {
+        return;
+    };
+    let created = count_after
+        .saturating_sub(count_before)
+        .min(MAX_SHELLING_FX_OBJECTS);
+    if created == 0 {
+        return;
+    }
+    let Some(mut node) = rd::<usize>(FX_LIST + FX_LIST_FIRST) else {
+        return;
+    };
+    let mut bodies = [0usize; 8];
+    let mut body_count = 0;
+    for _ in 0..created {
+        if node == 0 || node == FX_LIST {
+            break;
+        }
+        let Some(fx) = rd::<usize>(node + FX_NODE_OBJECT) else {
+            break;
+        };
+        let next = rd::<usize>(node + FX_NODE_NEXT);
+        if fx != 0 && readable_span(fx, FX_OBJECT_BYTES) {
+            // FX_SetupParticleEmission copies these base/target alphas into every
+            // emitted particle, so scaling them here covers sparks, debris and clouds.
+            for offset in [FX_COLOR_ALPHA, FX_DELTA_ALPHA] {
+                let address = fx + offset;
+                if let Some(alpha) = rd::<f32>(address) {
+                    if alpha.is_finite() && alpha > 0.0 {
+                        (address as *mut f32).write_unaligned(alpha * SHELLING_FX_OPACITY);
+                    }
+                }
+            }
+            if let Some(body) = rd::<usize>(fx + FX_OWNER_BODY) {
+                if body != 0
+                    && readable_span(body, BODY_OPACITY + 4)
+                    && read::<i32>(body + BODY_STAGE) == EXPLOSION_STAGE
+                    && !bodies[..body_count].contains(&body)
+                {
+                    if body_count < bodies.len() {
+                        bodies[body_count] = body;
+                        body_count += 1;
+                    }
+                    if let Some(opacity) = rd::<f32>(body + BODY_OPACITY) {
+                        if opacity.is_finite() && opacity > 0.0 {
+                            ((body + BODY_OPACITY) as *mut f32)
+                                .write_unaligned(opacity * SHELLING_FX_OPACITY);
+                        }
+                    }
+                }
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        node = next;
+    }
 }
 
 extern "C" fn use_quiet_impact() -> u8 {
@@ -477,10 +579,12 @@ impl SkyEntry {
         let tail = [head[0] + drift * tail_scale, head[1] - rise * tail_scale];
 
         // Vanilla 180 mm HE (FireShell case 0x19) is a 0.375-unit body with a very bright warm
-        // light (lightPower 10000, colour 1.0/0.9843/0.8235) and no particle trail. Approximate
-        // that glow with a soft warm halo, a compact body and a short core; no wake, no beam.
-        visual::world_line(tail, head, 8.0, 0x18_ff_c9_69);
-        visual::world_line(tail, head, 4.0, 0x50_ff_d9_88);
-        visual::world_line(tail, head, 1.5, 0xb0_ff_f4_cd);
+        // light (lightPower 10000, colour 1.0/0.9843/0.8235) and no particle trail. In tactical
+        // combat the bloom reads red-orange with a small white-hot centre. Layer that palette as
+        // wide translucent quads over a compact core; no wake, no long beam.
+        visual::world_line(tail, head, 12.0, TRACER_HALO_COLOR);
+        visual::world_line(tail, head, 7.0, TRACER_BODY_COLOR);
+        visual::world_line(tail, head, 3.0, TRACER_HOT_COLOR);
+        visual::world_line(tail, head, 1.5, TRACER_CORE_COLOR);
     }
 }

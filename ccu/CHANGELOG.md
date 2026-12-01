@@ -1,3 +1,12 @@
+# 0.2.4
+
+- Match the tactical 180 mm shell's red-orange bloom: a deep red halo, an
+  orange-red body and a small white-hot core on the same short motion body.
+- Make the shelling replay's stock flash, smoke and flying debris more
+  translucent (55% of stock alpha). The adjustment walks only the FX objects
+  created by the synchronous shelling impact, so ordinary combat explosions
+  keep full opacity.
+
 # 0.2.3
 
 - Zoom the spectator shelling camera out for small barrages. Single-ship
