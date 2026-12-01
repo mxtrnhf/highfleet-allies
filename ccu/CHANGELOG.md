@@ -1,3 +1,9 @@
+# 0.2.5
+
+- Drop shelling burst opacity to 1% for the on-screen test, and include the
+  effect colour alpha and the stage-0x29 flash body's light power in the same
+  shelling-only scale. Ordinary combat explosions keep stock opacity.
+
 # 0.2.4
 
 - Match the tactical 180 mm shell's red-orange bloom: a deep red halo, an

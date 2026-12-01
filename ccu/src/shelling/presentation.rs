@@ -69,16 +69,18 @@ const FX_LIST_FIRST: usize = 0x08;
 const FX_NODE_NEXT: usize = 0x08;
 const FX_NODE_OBJECT: usize = 0x10;
 const FX_OBJECT_BYTES: usize = 0x270;
-// Link target written by SetLink for the owning Body, plus particle base/target alpha.
+// Link target written by SetLink for the owning Body, plus particle/effect alpha.
 const FX_OWNER_BODY: usize = 0x58;
 const FX_COLOR_ALPHA: usize = 0x1e8;
 const FX_DELTA_ALPHA: usize = 0x1f8;
+const FX_EFFECT_ALPHA: usize = 0x168;
 const BODY_OPACITY: usize = 0x8f8;
+const BODY_LIGHT_POWER: usize = 0x92c;
 const BODY_STAGE: usize = 0x8d8;
 const EXPLOSION_STAGE: i32 = 0x29;
 const MAX_SHELLING_FX_OBJECTS: usize = 32;
 // Shelling-only transparency. Ordinary explosions keep full stock opacity.
-const SHELLING_FX_OPACITY: f32 = 0.55;
+const SHELLING_FX_OPACITY: f32 = 0.01;
 
 thread_local! {
     // Scope audio suppression to our synchronous FX invocation, not all explosions in a raid.
@@ -452,7 +454,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
 /// # Safety
 /// Call on the game thread immediately after the synchronous stock spawn. The global FX list
 /// must be initialized and every new node/FX still alive; each pointer is readability-checked
-/// before the transient alpha fields are borrowed and scaled. The FX objects remain game-owned.
+/// before the transient alpha and light fields are borrowed and scaled. The objects stay game-owned.
 unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
     let Some(count_after) = rd::<usize>(FX_LIST_COUNT) else {
         return;
@@ -478,8 +480,8 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
         let next = rd::<usize>(node + FX_NODE_NEXT);
         if fx != 0 && readable_span(fx, FX_OBJECT_BYTES) {
             // FX_SetupParticleEmission copies these base/target alphas into every
-            // emitted particle, so scaling them here covers sparks, debris and clouds.
-            for offset in [FX_COLOR_ALPHA, FX_DELTA_ALPHA] {
+            // emitted particle; the effect colour alpha covers the cloud sprites.
+            for offset in [FX_COLOR_ALPHA, FX_DELTA_ALPHA, FX_EFFECT_ALPHA] {
                 let address = fx + offset;
                 if let Some(alpha) = rd::<f32>(address) {
                     if alpha.is_finite() && alpha > 0.0 {
@@ -497,10 +499,12 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
                         bodies[body_count] = body;
                         body_count += 1;
                     }
-                    if let Some(opacity) = rd::<f32>(body + BODY_OPACITY) {
-                        if opacity.is_finite() && opacity > 0.0 {
-                            ((body + BODY_OPACITY) as *mut f32)
-                                .write_unaligned(opacity * SHELLING_FX_OPACITY);
+                    for offset in [BODY_OPACITY, BODY_LIGHT_POWER] {
+                        let address = body + offset;
+                        if let Some(value) = rd::<f32>(address) {
+                            if value.is_finite() && value > 0.0 {
+                                (address as *mut f32).write_unaligned(value * SHELLING_FX_OPACITY);
+                            }
                         }
                     }
                 }
