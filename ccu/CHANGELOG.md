@@ -1,3 +1,11 @@
+# 0.2.1
+
+- Do not reject Shipworks test fleets whose owners carry a negative campaign
+  load time while already holding a full assembled design. The campaign
+  compact-record expansion still runs for real strategic garrisons.
+- This fixes the ACES SHELLING launch returning to the editor with
+  `compact defender design missing` instead of loading the spectator raid.
+
 # 0.2.0
 
 - Export the versioned `hf_ccu_shelling_v1` API for ACES. It exposes the

@@ -100,7 +100,10 @@ pub(super) unsafe fn is_expanded(ship: usize) -> bool {
 /// # Safety
 /// Game-thread campaign callback; `fleets` are borrowed hostile fleets from the
 /// current profile and no scene transition or fleet mutation can interleave.
-pub(super) unsafe fn prepare_garrisons(fleets: &[usize]) -> Result<(), &'static str> {
+pub(super) unsafe fn prepare_garrisons(
+    fleets: &[usize],
+    expand_compact: bool,
+) -> Result<(), &'static str> {
     let mut preparation = Vec::with_capacity(fleets.len());
     for &fleet in fleets {
         let ships = fleet_ships(fleet).ok_or("unreadable defender fleet")?;
@@ -114,10 +117,15 @@ pub(super) unsafe fn prepare_garrisons(fleets: &[usize]) -> Result<(), &'static 
                 return Err("invalid defender load time");
             }
             if load_time < 0.0 {
-                if !has_ship_design(ship) {
-                    return Err("compact defender design missing");
+                // Shipworks ships can carry a negative campaign load time while
+                // already owning their full assembled design. Only the campaign
+                // path needs the stock compact-record expansion.
+                if expand_compact {
+                    if !has_ship_design(ship) {
+                        return Err("compact defender design missing");
+                    }
+                    compact += 1;
                 }
-                compact += 1;
             }
         }
         preparation.push((fleet, ships.len(), compact));
@@ -125,7 +133,7 @@ pub(super) unsafe fn prepare_garrisons(fleets: &[usize]) -> Result<(), &'static 
 
     let expand: unsafe extern "C" fn(usize) = std::mem::transmute(EXPAND_FLEET_SHIPS);
     for (fleet, expected_ships, compact) in preparation {
-        if compact != 0 {
+        if expand_compact && compact != 0 {
             // SAFETY: every property resolved and each compact design was found.
             // Native code clones full designs, reattaches them to this fleet,
             // replaces the compact properties, and distributes their fuel.
@@ -137,7 +145,7 @@ pub(super) unsafe fn prepare_garrisons(fleets: &[usize]) -> Result<(), &'static 
         }
         let mut part_counts = Vec::with_capacity(ships.len());
         for ship in ships {
-            if !is_ship(ship) || !is_expanded(ship) {
+            if !is_ship(ship) || (expand_compact && !is_expanded(ship)) {
                 return Err("defender unresolved or still compact after preparation");
             }
             let count = creature_parts(ship).len();

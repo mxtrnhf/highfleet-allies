@@ -285,16 +285,23 @@ static RAID: Mutex<State> = Mutex::new(State::Idle);
 /// Game-thread map input callback with a live campaign, no pending transition,
 /// and borrowed fleets from the current profile.
 pub(super) unsafe fn start(fleets: &[usize], volume: Bombardment) -> bool {
-    start_inner(fleets, volume, true)
+    start_inner(fleets, volume, true, true)
 }
 
 /// Shipworks enters this from FIGHT's level-load seam, where the pending
-/// transition flag can already be set by the stock click handler.
+/// transition flag can already be set by the stock click handler. Its editor
+/// and snapshot ships are already assembled, so never run the campaign
+/// compact-record expansion on them.
 pub(super) unsafe fn start_from_test(fleets: &[usize], volume: Bombardment) -> bool {
-    start_inner(fleets, volume, false)
+    start_inner(fleets, volume, false, false)
 }
 
-unsafe fn start_inner(fleets: &[usize], volume: Bombardment, check_pending: bool) -> bool {
+unsafe fn start_inner(
+    fleets: &[usize],
+    volume: Bombardment,
+    check_pending: bool,
+    expand_compact: bool,
+) -> bool {
     if fleets.is_empty() || volume.rounds == 0 || (check_pending && read::<u8>(SCENE_FLAGS[2]) != 0)
     {
         return false;
@@ -318,7 +325,7 @@ unsafe fn start_inner(fleets: &[usize], volume: Bombardment, check_pending: bool
             return false;
         }
     }
-    if let Err(reason) = strike::prepare_garrisons(fleets) {
+    if let Err(reason) = strike::prepare_garrisons(fleets, expand_compact) {
         log::warn!("CCU: shelling raid not started: {reason}");
         return false;
     }

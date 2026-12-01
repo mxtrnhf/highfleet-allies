@@ -1225,10 +1225,14 @@ unsafe extern "C" fn on_fleet(fleet: usize) {
     let Ok(mut state) = SESSION.try_lock() else {
         return;
     };
+    let shelling = shelling::requested();
     let mut added = 0;
-    for entry in &state.allies.entries {
-        if design::append(fleet, &entry.path, SIDE_ALLY).is_some() {
+    for (index, entry) in state.allies.entries.iter().enumerate() {
+        if let Some(ship) = design::append(fleet, &entry.path, SIDE_ALLY) {
             added += 1;
+            if shelling {
+                shelling::note_staged(ship, damage::Slot::Ally(index));
+            }
         } else {
             log::warn!(
                 "ACES: failed to load test ally {}",
@@ -1529,10 +1533,14 @@ unsafe extern "C" fn on_enemy_append(escadra: usize) {
     let Ok(state) = SESSION.try_lock() else {
         return;
     };
+    let shelling = shelling::requested();
     let mut added = 0;
-    for entry in &state.enemies.entries {
-        if design::append(escadra, &entry.path, SIDE_ENEMY).is_some() {
+    for (index, entry) in state.enemies.entries.iter().enumerate() {
+        if let Some(ship) = design::append(escadra, &entry.path, SIDE_ENEMY) {
             added += 1;
+            if shelling {
+                shelling::note_staged(ship, damage::Slot::Enemy(index));
+            }
         } else {
             log::warn!(
                 "ACES: failed to load test enemy {}",

@@ -33,14 +33,15 @@ use super::{
 pub(super) enum Scenario {
     MissileDefense,
     Airstrike,
+    Shelling,
 }
 
-const SCENARIOS: usize = 2;
+const SCENARIOS: usize = 3;
 
 impl Scenario {
     fn roster(self) -> (usize, usize) {
         match self {
-            Self::MissileDefense => (ROSTER_BEGIN, CUSTOM_DEFENDER_LIMIT),
+            Self::MissileDefense | Self::Shelling => (ROSTER_BEGIN, CUSTOM_DEFENDER_LIMIT),
             Self::Airstrike => (airstrike::DEFENDER_ROSTER, airstrike::DEFENDER_LIMIT),
         }
     }
@@ -506,7 +507,7 @@ unsafe extern "C" fn select_panel_ship(profile: usize, slot: u32) -> usize {
 /// still uses the real HUD flag; spectator mode does not gain a live HUD.
 unsafe extern "C" fn run_panel_pass() -> bool {
     let hud_enabled = read::<u8>(HUD_ENABLED) != 0;
-    if !missile_defense::active() && !airstrike::active() {
+    if !missile_defense::active() && !airstrike::active() && !super::shelling::active() {
         return hud_enabled;
     }
     capture_frame(hud_enabled) || hud_enabled

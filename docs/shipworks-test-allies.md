@@ -35,14 +35,17 @@ fresh designs; adding or clearing roster ships invalidates saved damage too.
 Airstrike and Missile Defense keep separate damage reports and save only
 temporary copies, never the original designs.
 
-**ACES v0.2.0 — Shelling (requires CCU v0.2.0):** **A.C.E. → SHELLING**
+**ACES v0.2.1 — Shelling (requires CCU v0.2.1):** **A.C.E. → SHELLING**
 appears only when CCU is loaded and enabled. The panel shells the current
 roster: the editor design and added allies by default, or the enemy roster when
-only enemies are added. Set the shell count (1–200) and firing distance
-(0–450 km) with the sliders. The panel shows CCU's range, ETA, expected hits and
-any-hit chance before **LAUNCH**. The replay uses CCU's spectator barrage and
-resolves damage against up to four staged ships before returning to
-`Editor.seria`. Preserve Damage and DMG VIEW do not apply to this test scenario.
+only enemies are added. Set the shell count with the campaign's
+**−100 / −10 / +10 / +100** buttons and the firing distance (0–450 km) with the
+slider. The panel shows CCU's range, ETA, expected hits and any-hit chance
+before **LAUNCH**. The replay uses CCU's spectator barrage and resolves damage
+against up to four staged ships before returning to `Editor.seria`. After the
+raid, **DMG VIEW** with **PREV / NEXT** shows the captured vanilla module
+panels, like Missile Defense results. Preserve Damage does not apply to this
+test scenario.
 
 **v1.3.43 — Silent Strike:** In standalone Shipworks, expand the tools with
 **>**, then choose **A.C.E. → SILENT STRIKE**. This opens the usual test

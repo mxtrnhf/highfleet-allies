@@ -31,7 +31,7 @@ use super::{
         render_overlays as draw_sprites, scrollbar_art, show_slider, vertical_slider, wheel_input,
         EditorControls, OverlaySprite, SliderKind, PICKER_ROW_STYLE, PICKER_SELECTED_STYLE,
     },
-    damage::{self, Replay, Scenario::MissileDefense, Slot},
+    damage::{self, Replay, Scenario::MissileDefense, Scenario::Shelling, Slot},
     design, hide_control, native_string, prune_enemy_escadra, show_control, strategic_blast, write,
     ControlGeometry, BUTTON_GAP, BUTTON_STYLE, CLICK_DEBOUNCE_MS, ENEMY_LIMIT, ENEMY_LIST,
     LINK_CLEAR_VECTOR, LINK_NODE_STRIDE, LINK_TARGET, ROSTER_LIMIT, ROW_STYLE, SESSION, SIDE_ALLY,
@@ -1165,6 +1165,7 @@ unsafe extern "C" fn spawn_defenders() {
     if !active() {
         original();
         log_campaign_roster("spawn");
+        super::shelling::after_spawn();
         return;
     }
     // The native spawner unconditionally dereferences B[0]. Only enter it
@@ -1213,6 +1214,12 @@ unsafe extern "C" fn finish_defenders() {
             damage::finish(&roster);
         } else {
             damage::invalidate_replay(MissileDefense);
+        }
+    } else if super::shelling::active() {
+        if let Some(roster) = Shelling.combat_roster() {
+            damage::finish(&roster);
+        } else {
+            damage::invalidate_replay(Shelling);
         }
     } else {
         log_campaign_roster("teardown");
