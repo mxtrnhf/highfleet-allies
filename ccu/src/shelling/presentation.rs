@@ -83,7 +83,6 @@ const FX_DELTA_R: usize = 0x1ec;
 const FX_DELTA_G: usize = 0x1f0;
 const FX_DELTA_B: usize = 0x1f4;
 const FX_DELTA_A: usize = 0x1f8;
-const BODY_LIGHT_POWER: usize = 0x92c;
 const BODY_STAGE: usize = 0x8d8;
 const EXPLOSION_STAGE: i32 = 0x29;
 const MAX_SHELLING_FX_OBJECTS: usize = 32;
@@ -470,8 +469,10 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
     sound::shelling_impact(ground, intensity, cue);
 }
 
-/// Reduce the opacity and brightness of the stock explosion created by one shelling impact.
-/// `opacity` is the per-impact scale in `SHELLING_FX_OPACITY_MIN..=SHELLING_FX_OPACITY_MAX`.
+/// Reduce the opacity and brightness of the stock explosion particles created by one shelling
+/// impact. `opacity` is the per-impact scale in
+/// `SHELLING_FX_OPACITY_MIN..=SHELLING_FX_OPACITY_MAX`. The flash body's light power stays stock
+/// so the explosion does not dim the scene-wide light grid.
 ///
 /// `FX_SpawnExplosionDebris` registers every new particle effect in the global FX list and
 /// attaches them to one stage-0x29 flash body. The call is synchronous and creates no other
@@ -481,7 +482,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
 /// # Safety
 /// Call on the game thread immediately after the synchronous stock spawn. The global FX list
 /// must be initialized and every new node/FX still alive; each pointer is readability-checked
-/// before the transient colour and light fields are borrowed and scaled. The objects stay game-owned.
+/// before the transient colour fields are borrowed and scaled. The objects stay game-owned.
 unsafe fn reduce_shelling_fx_opacity(count_before: usize, opacity: f32) {
     let Some(count_after) = rd::<usize>(FX_LIST_COUNT) else {
         return;
@@ -534,20 +535,13 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize, opacity: f32) {
                     };
                 }
                 if body != 0
-                    && readable_span(body, BODY_LIGHT_POWER + 4)
+                    && readable_span(body, BODY_STAGE + 4)
                     && read::<i32>(body + BODY_STAGE) == EXPLOSION_STAGE
                     && !bodies[..body_count].contains(&body)
+                    && body_count < bodies.len()
                 {
-                    if body_count < bodies.len() {
-                        bodies[body_count] = body;
-                        body_count += 1;
-                    }
-                    let address = body + BODY_LIGHT_POWER;
-                    if let Some(value) = rd::<f32>(address) {
-                        if value.is_finite() && value > 0.0 {
-                            (address as *mut f32).write_unaligned(value * opacity);
-                        }
-                    }
+                    bodies[body_count] = body;
+                    body_count += 1;
                 }
             }
         }
@@ -558,7 +552,7 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize, opacity: f32) {
     }
     if !FX_OPACITY_LOGGED.swap(true, Ordering::Relaxed) {
         log::info!(
-            "CCU: shelling FX opacity {opacity:.3}: {created} new effects, {body_count} flash bodies, first owner={first_owner:#x}, stage={first_stage}"
+            "CCU: shelling particle opacity {opacity:.3}: {created} new effects, {body_count} flash bodies, first owner={first_owner:#x}, stage={first_stage}"
         );
     }
 }

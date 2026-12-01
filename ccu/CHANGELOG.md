@@ -1,3 +1,9 @@
+# 0.2.10
+
+- Keep the flash body's light power vanilla so the scene-wide 30x20 light grid
+  is not dimmed. The per-impact random 0.30-0.60 scale now applies only to the
+  explosion particle RGB/alpha (smoke, sparks, fireballs).
+
 # 0.2.9
 
 - Randomize the shelling burst opacity/brightness per impact in the 0.30-0.60
