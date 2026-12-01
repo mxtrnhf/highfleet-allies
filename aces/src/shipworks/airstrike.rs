@@ -404,7 +404,8 @@ impl Panel {
                     FINE,
                     &mut entry.count,
                     SliderKind::Integer {
-                        max: MAX_PLANES,
+                        min: 1,
+                        max: MAX_PLANES.into(),
                         suffix: c" PLANES",
                     },
                     0.57,
@@ -413,7 +414,8 @@ impl Panel {
                     MULTIPLIER,
                     &mut entry.multiplier,
                     SliderKind::Integer {
-                        max: MAX_MULTIPLIER,
+                        min: 1,
+                        max: MAX_MULTIPLIER.into(),
                         suffix: c"x",
                     },
                     0.85,

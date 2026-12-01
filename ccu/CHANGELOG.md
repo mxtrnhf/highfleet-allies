@@ -1,3 +1,13 @@
+# 0.2.0
+
+- Export the versioned `hf_ccu_shelling_v1` API for ACES. It exposes the
+  campaign range/hit model and a spectator-raid starter so the Shipworks
+  SHELLING scenario uses the same balance data instead of a copy.
+- Shelling can resolve against either creature side. Campaign barrages still
+  target the hostile garrison; the Shipworks test can target the player team.
+- Allow a zero-effective-hit test barrage so low-odds shots still play the
+  miss-only replay.
+
 # 0.1.25
 
 - Match the vanilla 180 mm shell's glow instead of leaving a flat dot. The stock

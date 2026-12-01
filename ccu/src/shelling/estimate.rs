@@ -51,13 +51,17 @@ pub(super) enum Estimate {
     },
 }
 
+pub(super) fn range_km(altitude_m: f32) -> f32 {
+    let altitude_fraction = (altitude_m / CRUISE_ALTITUDE_M).clamp(0.0, 1.0);
+    LANDED_RANGE_KM + (CRUISE_RANGE_KM - LANDED_RANGE_KM) * altitude_fraction
+}
+
 /// Produces a firing preview. Altitude extends reach without changing travel speed.
 pub(super) fn estimate(distance_km: f32, altitude_m: f32, rounds: u32) -> Option<Estimate> {
     if !distance_km.is_finite() || distance_km < 0.0 || !altitude_m.is_finite() || rounds == 0 {
         return None;
     }
-    let altitude_fraction = (altitude_m / CRUISE_ALTITUDE_M).clamp(0.0, 1.0);
-    let range_km = LANDED_RANGE_KM + (CRUISE_RANGE_KM - LANDED_RANGE_KM) * altitude_fraction;
+    let range_km = range_km(altitude_m);
     if distance_km > range_km {
         return Some(Estimate::OutOfRange {
             distance_km,
@@ -78,9 +82,7 @@ pub(super) fn estimate(distance_km: f32, altitude_m: f32, rounds: u32) -> Option
 
 /// Independent probability for one actual round, shared by the preview and firing simulation.
 pub(super) fn round_hit_chance(distance_km: f32, altitude_m: f32) -> f64 {
-    let altitude_fraction = (altitude_m / CRUISE_ALTITUDE_M).clamp(0.0, 1.0);
-    let range_km = LANDED_RANGE_KM + (CRUISE_RANGE_KM - LANDED_RANGE_KM) * altitude_fraction;
-    let range_fraction = (distance_km / range_km).clamp(0.0, 1.0);
+    let range_fraction = (distance_km / range_km(altitude_m)).clamp(0.0, 1.0);
     CLOSE_ROUND_HIT_CHANCE
         - (CLOSE_ROUND_HIT_CHANCE - EDGE_ROUND_HIT_CHANCE) * f64::from(range_fraction.powi(2))
 }

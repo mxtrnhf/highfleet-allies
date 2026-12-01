@@ -1,10 +1,18 @@
 use std::{
     ffi::{c_char, CStr},
     io::{ErrorKind, Write},
+    mem::{size_of, size_of_val},
     sync::atomic::{AtomicBool, Ordering},
 };
 
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleA;
+use windows_sys::Win32::{
+    Foundation::HMODULE,
+    System::{
+        LibraryLoader::{GetModuleHandleA, GetProcAddress},
+        ProcessStatus::K32EnumProcessModules,
+        Threading::GetCurrentProcess,
+    },
+};
 
 static SUPPORTED: AtomicBool = AtomicBool::new(false);
 
@@ -27,6 +35,42 @@ pub fn check_game() -> Result<(), String> {
         return Err("unexpected executable image base".into());
     }
     Ok(())
+}
+
+/// Locate a versioned export in any loaded module. The caller controls retry timing;
+/// this probes every module once and returns the first matching address.
+///
+/// # Safety
+/// Call on the game thread after Modloader has initialized the participating DLLs.
+/// The returned address is borrowed from a loaded module and must remain unpublished
+/// if that module can unload.
+pub unsafe fn find_export(name: &CStr) -> Option<usize> {
+    let mut modules: Vec<HMODULE> = vec![std::ptr::null_mut(); 256];
+    let mut needed = 0;
+    loop {
+        let bytes = size_of_val(modules.as_slice()) as u32;
+        if K32EnumProcessModules(
+            GetCurrentProcess(),
+            modules.as_mut_ptr(),
+            bytes,
+            &mut needed,
+        ) == 0
+        {
+            return None;
+        }
+        if needed <= bytes {
+            modules.truncate(needed as usize / size_of::<HMODULE>());
+            break;
+        }
+        let count = needed as usize / size_of::<HMODULE>();
+        if count > 4096 {
+            return None;
+        }
+        modules.resize(count, std::ptr::null_mut());
+    }
+    modules.into_iter().find_map(|module| {
+        GetProcAddress(module, name.as_ptr().cast()).map(|address| address as usize)
+    })
 }
 
 /// Read the JSON config, creating a default file on the first launch.

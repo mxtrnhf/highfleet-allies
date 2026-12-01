@@ -7,6 +7,7 @@ mod controls;
 mod damage;
 mod design;
 mod missile_defense;
+mod shelling;
 mod silent_strike;
 mod strategic_blast;
 
@@ -46,11 +47,13 @@ const CLEAR_NAME: &[u8] = b"SW_ALLY_CLEAR\0";
 const ACE_NAME: &CStr = c"SW_ACE";
 const ACE_DEFENSE_NAME: &CStr = c"SW_ACE_DEFENSE";
 const CRASH_NAME: &[u8] = b"SW_ALLY_CRASH\0";
-const ACE_OPTIONS: [(&CStr, &CStr); 3] = [
+const ACE_OPTIONS: [(&CStr, &CStr); 4] = [
     (airstrike::BUTTON, c"AIRSTRIKE"),
     (ACE_DEFENSE_NAME, c"MISSILE DEFENSE"),
     (silent_strike::BUTTON, c"SILENT STRIKE"),
+    (shelling::BUTTON, c"SHELLING"),
 ];
+const SHELLING_OPTION: usize = 3;
 const ROW_NAMES: [&[u8]; ROSTER_LIMIT] = [
     b"SW_ALLY_1\0",
     b"SW_ALLY_2\0",
@@ -276,6 +279,7 @@ struct Session {
     saved_mask: Option<u32>,
     airstrike: airstrike::Panel,
     defense: missile_defense::Panel,
+    shelling: shelling::Panel,
     /// The enemy Escadra created by the last custom FIGHT, so it can be pruned from the
     /// profile's escadra vector before the next battle (it would otherwise accumulate).
     enemy_escadra: usize,
@@ -296,6 +300,7 @@ static SESSION: Mutex<Session> = Mutex::new(Session {
     saved_mask: None,
     airstrike: airstrike::Panel::new(),
     defense: missile_defense::Panel::new(),
+    shelling: shelling::Panel::new(),
     enemy_escadra: 0,
 });
 static READY: AtomicBool = AtomicBool::new(false);
@@ -492,11 +497,13 @@ unsafe extern "C" fn match_fight(name: usize, expected: *const i8) -> u8 {
     let missile = missile_defense::requested();
     let airstrike = airstrike::requested();
     let silent = silent_strike::requested();
-    if (missile || airstrike || silent)
+    let shelling = shelling::requested();
+    if (missile || airstrike || silent || shelling)
         && native_string(name).is_some_and(|name| {
             (missile && name.as_c_str() == missile_defense::LAUNCH_NAME)
                 || (airstrike && name.as_c_str() == airstrike::LAUNCH)
                 || (silent && name.as_c_str() == silent_strike::BUTTON)
+                || (shelling && name.as_c_str() == shelling::LAUNCH)
         })
     {
         return 1;
@@ -507,7 +514,7 @@ unsafe extern "C" fn match_fight(name: usize, expected: *const i8) -> u8 {
 }
 
 unsafe extern "C" fn skip_enemy_generation() -> bool {
-    if missile_defense::requested() || airstrike::requested() {
+    if missile_defense::requested() || airstrike::requested() || shelling::requested() {
         return true;
     }
     if !silent_strike::requested() {
@@ -531,6 +538,10 @@ unsafe extern "C" fn load_fight(path: *const i8, resume: u8, flag: u8) {
     // SAFETY: this is ClickFunc's final FIGHT call, entered only after the native
     // builder has validated the design and linked both fleets. Its original level
     // path is the static string "Combat.seria"; the selected encounter may substitute it.
+    if shelling::requested() {
+        shelling::load_fight(resume, flag);
+        return;
+    }
     if airstrike::requested() {
         airstrike::load_fight(resume, flag);
         return;
@@ -554,6 +565,7 @@ pub(crate) unsafe fn tick() {
         missile_defense::cancel_unhandled_request();
         airstrike::cancel_unhandled_request();
         silent_strike::cancel_unhandled_request();
+        shelling::cancel_unhandled_request();
     }
     let scan = gui::scan_gui_list();
     if !scan.complete {
@@ -672,6 +684,10 @@ pub(crate) unsafe fn tick() {
     if ace_open {
         // Give the longer labels two button widths, lined up with A.C.E.'s left edge.
         for (index, ((name, text), kept)) in ACE_OPTIONS.iter().zip(&ACE_OPTION_GUIS).enumerate() {
+            if index == SHELLING_OPTION && !shelling::available() {
+                hide_control(name.to_bytes_with_nul(), kept, &scan.elements);
+                continue;
+            }
             show_control(
                 name.to_bytes_with_nul(),
                 kept,
@@ -705,6 +721,17 @@ pub(crate) unsafe fn tick() {
         toolbar_right,
         ace_open,
     );
+    let ally_count = state.allies.entries.len();
+    let enemy_count = state.enemies.entries.len();
+    state.shelling.draw(shelling::DrawContext {
+        listed: &scan.elements,
+        template,
+        button: [width, height],
+        top: y,
+        toolbar_right,
+        dropdown_open: ace_open,
+        roster: [ally_count, enemy_count],
+    });
 
     // One list column below the buttons: ally rows, ally status, enemy rows, enemy status.
     let left = x - width * 0.5;
@@ -944,6 +971,7 @@ unsafe fn hide_panel(listed: &[usize]) {
     hide_ace_options(listed);
     airstrike::hide(listed);
     missile_defense::hide(listed);
+    shelling::hide(listed);
     hide_control(ADD_NAME, &ADD_GUI, listed);
     hide_control(ENEMY_ADD_NAME, &ENEMY_ADD_GUI, listed);
     hide_control(CLEAR_NAME, &CLEAR_GUI, listed);
@@ -974,15 +1002,18 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
         missile_defense::cancel_request();
         airstrike::cancel_request();
         silent_strike::cancel_request();
+        shelling::cancel_request();
         return false;
     }
     let defense_control = missile_defense::is_control(name);
     let air_control = airstrike::is_control(name);
+    let shell_control = shelling::is_control(name);
     if !panel_toggle
         && !ace_button
         && !ace_option
         && !defense_control
         && !air_control
+        && !shell_control
         && !matches!(
             name,
             "SW_ALLY_ADD" | "SW_ENEMY_ADD" | "SW_ALLY_CLEAR" | "SW_ALLY_CRASH"
@@ -1021,22 +1052,32 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
         if !closed_ace {
             return true;
         }
+        if name.as_bytes() == shelling::BUTTON.to_bytes() && !shelling::available() {
+            return true;
+        }
         if name.as_bytes() == ACE_DEFENSE_NAME.to_bytes() {
             state.airstrike.close();
+            state.shelling.close();
             state.defense.open();
+        } else if name.as_bytes() == airstrike::BUTTON.to_bytes() {
+            state.defense.close();
+            state.shelling.close();
+            state.airstrike.open();
+        } else if name.as_bytes() == shelling::BUTTON.to_bytes() {
+            state.defense.close();
+            state.airstrike.close();
+            state.shelling.open();
         } else {
             state.defense.close();
-            if name.as_bytes() == airstrike::BUTTON.to_bytes() {
-                state.airstrike.open();
-            } else {
-                state.airstrike.close();
-            }
+            state.airstrike.close();
+            state.shelling.close();
         }
         drop(state);
         sound::button("Shipworks A.C.E. option");
         if name.as_bytes() == silent_strike::BUTTON.to_bytes() {
             missile_defense::cancel_request();
             airstrike::cancel_request();
+            shelling::cancel_request();
             silent_strike::request();
             // Let the native dispatcher reach the FIGHT comparison with this identifier.
             return false;
@@ -1083,6 +1124,11 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
         let allies = state.allies.entries.len();
         let enemies = state.enemies.entries.len();
         return !state.airstrike.click(name, allies, enemies);
+    }
+    if shell_control {
+        let allies = state.allies.entries.len();
+        let enemies = state.enemies.entries.len();
+        return !state.shelling.click(name, allies, enemies);
     }
     let now = now_ms();
     let clear = name == "SW_ALLY_CLEAR";
@@ -1421,6 +1467,7 @@ unsafe extern "C" fn on_enemy_fleet(
     prune_enemy_escadra();
     let custom = missile_defense::requested()
         || airstrike::requested()
+        || shelling::requested()
         || SESSION
             .try_lock()
             .map(|state| !state.enemies.entries.is_empty())
@@ -1516,6 +1563,9 @@ unsafe extern "C" fn on_level(path: usize) {
     if level_path == b"Missile.seria" && missile_defense::active() {
         return;
     }
+    if level_path == b"Missile.seria" && shelling::active() {
+        return;
+    }
     if level_path == airstrike::LEVEL.to_bytes() && airstrike::active() {
         return;
     }
@@ -1523,6 +1573,8 @@ unsafe extern "C" fn on_level(path: usize) {
     airstrike::leave();
     let missile_return = missile_defense::active();
     missile_defense::leave();
+    let shelling_return = shelling::active();
+    shelling::leave();
     if level_path == b"Combat.seria"
         || (level_path == b"City_generated.seria" && read::<u8>(TEST_FIGHT_FLAG) != 0)
     {
@@ -1541,10 +1593,14 @@ unsafe extern "C" fn on_level(path: usize) {
         if !airstrike_return {
             state.airstrike.close();
         }
+        if !shelling_return {
+            state.shelling.close();
+        }
         return;
     }
     state.airstrike = airstrike::Panel::new();
     state.defense = missile_defense::Panel::new();
+    state.shelling = shelling::Panel::new();
     state.panel_expanded = false;
     state.last_panel_toggle_ms = None;
     clear_roster(&mut state);

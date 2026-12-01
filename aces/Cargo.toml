@@ -1,6 +1,6 @@
 [package]
 name = "hf-aces"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A.C.E. Shipworks: custom rosters and encounters for HighFleet Steam 1.163."
 

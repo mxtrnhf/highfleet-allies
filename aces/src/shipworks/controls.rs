@@ -56,14 +56,18 @@ pub(super) struct EditorControls<'a> {
 
 #[derive(Clone, Copy)]
 pub(super) enum SliderKind {
-    Integer { max: u8, suffix: &'static CStr },
+    Integer {
+        min: u8,
+        max: u16,
+        suffix: &'static CStr,
+    },
     Scroll,
 }
 
 impl SliderKind {
     fn bounds(self) -> (f32, f32) {
         match self {
-            Self::Integer { max, .. } => (1.0, f32::from(max)),
+            Self::Integer { min, max, .. } => (f32::from(min), f32::from(max)),
             Self::Scroll => (0.0, 1.0),
         }
     }

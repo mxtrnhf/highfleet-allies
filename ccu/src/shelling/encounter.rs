@@ -112,6 +112,10 @@ pub(super) struct Bombardment {
     pub seed: u64,
     /// Horizontal incoming side from the firing fleet's strategic bearing (-1.0 = left, +1.0 = right).
     pub incoming_direction: f32,
+    /// Creature side of the ships this barrage resolves against. Campaign shelling
+    /// always targets the hostile garrison (-1.0); the Shipworks test uses +1.0 for
+    /// the player team.
+    pub target_side: f32,
 }
 
 impl Bombardment {
@@ -148,6 +152,7 @@ struct Raid {
     effective_hits: u32,
     seed: u64,
     incoming_direction: f32,
+    target_side: f32,
     damage: Vec<strike::DefenderDamage>,
     contacts: Vec<Point>,
     simulation_done: bool,
@@ -280,7 +285,18 @@ static RAID: Mutex<State> = Mutex::new(State::Idle);
 /// Game-thread map input callback with a live campaign, no pending transition,
 /// and borrowed fleets from the current profile.
 pub(super) unsafe fn start(fleets: &[usize], volume: Bombardment) -> bool {
-    if fleets.is_empty() || volume.hits == 0 || read::<u8>(SCENE_FLAGS[2]) != 0 {
+    start_inner(fleets, volume, true)
+}
+
+/// Shipworks enters this from FIGHT's level-load seam, where the pending
+/// transition flag can already be set by the stock click handler.
+pub(super) unsafe fn start_from_test(fleets: &[usize], volume: Bombardment) -> bool {
+    start_inner(fleets, volume, false)
+}
+
+unsafe fn start_inner(fleets: &[usize], volume: Bombardment, check_pending: bool) -> bool {
+    if fleets.is_empty() || volume.rounds == 0 || (check_pending && read::<u8>(SCENE_FLAGS[2]) != 0)
+    {
         return false;
     }
     for vector in [SIDE_A, SIDE_B] {
@@ -484,6 +500,7 @@ unsafe extern "C" fn after_setup() -> u8 {
                 } else {
                     1.0
                 },
+                target_side: if volume.target_side < 0.0 { -1.0 } else { 1.0 },
                 damage: Vec::new(),
                 contacts: Vec::new(),
                 simulation_done: false,
@@ -523,7 +540,7 @@ unsafe extern "C" fn after_setup() -> u8 {
     0
 }
 
-unsafe fn defenders() -> Vec<usize> {
+unsafe fn defenders(target_side: f32) -> Vec<usize> {
     roster()
         .into_iter()
         .take(MAX_DEFENDERS)
@@ -531,7 +548,7 @@ unsafe fn defenders() -> Vec<usize> {
             is_ship(ship)
                 && crate::native::live_ship(ship)
                 && strike::is_expanded(ship)
-                && read::<f32>(ship + offset_of!(Creature, side)) < 0.0
+                && read::<f32>(ship + offset_of!(Creature, side)) * target_side > 0.0
         })
         .collect()
 }
@@ -848,7 +865,7 @@ unsafe fn simulate_damage() {
     };
     if raid.contacts.is_empty() {
         log_defender_roster("before replay");
-        let ships = defenders();
+        let ships = defenders(raid.target_side);
         raid.opening_hulls = ships.iter().filter_map(|&ship| hull(ship)).collect();
         if let Some((frame, ground_spots)) = Frame::capture(&raid.opening_hulls, raid.ground_left) {
             raid.frame = Some(frame);
@@ -894,7 +911,7 @@ unsafe fn simulate_damage() {
 /// # Safety
 /// The raid owns this native scene on the game thread through the return deadline.
 unsafe fn commit_damage(now: f64) {
-    let (damage, overlay) = {
+    let (damage, overlay, target_side) = {
         let Ok(mut state) = RAID.lock() else {
             return;
         };
@@ -905,7 +922,11 @@ unsafe fn commit_damage(now: f64) {
             return;
         }
         raid.closing = Some(Closing::SettlingUntil(now + DAMAGE_SETTLE_SECONDS));
-        (std::mem::take(&mut raid.damage), raid.overlay)
+        (
+            std::mem::take(&mut raid.damage),
+            raid.overlay,
+            raid.target_side,
+        )
     };
     // Keep the black through the native removal and return; the fade to black already
     // finished, so pinning the stock overlay opaque cannot hide a visible transition.
@@ -917,7 +938,7 @@ unsafe fn commit_damage(now: f64) {
     let mut planned = 0;
     let mut changed = 0;
     for ship in damage {
-        let (ship_planned, ship_changed) = ship.commit(&defenders());
+        let (ship_planned, ship_changed) = ship.commit(&defenders(target_side));
         planned += ship_planned;
         changed += ship_changed;
     }

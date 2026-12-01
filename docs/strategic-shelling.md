@@ -8,6 +8,11 @@ Every shop starts with 100 crates and retains its remaining supply across
 visits and saves. HGBB belongs to the campaign stockpile and does not appear
 in tactical ammunition selectors.
 
+With ACES also installed, standalone Shipworks exposes **A.C.E. → SHELLING**.
+That test panel uses the same range and hit model at cruise altitude, lets you
+pick the shell count and firing distance, and stages the current roster in the
+spectator barrage. See [Shipworks test encounters](shipworks-test-allies.md).
+
 On the campaign map, select a player fleet with at least one working 180 mm
 gun, click **SHELLING**, then left-click a visible city marker. Set the round
 count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 100

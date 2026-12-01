@@ -259,6 +259,137 @@ pub(crate) fn configure(enabled: bool) {
     ENABLED.store(enabled, Relaxed);
 }
 
+/// Shipworks uses the campaign balance model at cruise altitude so its distance
+/// control can cover the same 270–450 km envelope.
+const TEST_ALTITUDE_M: f32 = 9_000.0;
+const TEST_MAX_FLEETS: usize = 16;
+const TEST_MAX_ROUNDS: u32 = 10_000;
+
+/// Result of the Shipworks firing preview. Kept as a plain C table so ACES can
+/// read the same model without duplicating balance constants.
+#[repr(C)]
+pub struct ShellingPreview {
+    pub status: u8,
+    pub reserved: [u8; 3],
+    pub distance_km: f32,
+    pub range_km: f32,
+    pub first_impact_minutes: f32,
+    pub expected_hits: f64,
+    pub any_hit_percent: f64,
+}
+
+pub type PreviewFn = unsafe extern "C" fn(f32, u32, *mut ShellingPreview) -> u8;
+pub type StartFn = unsafe extern "C" fn(*const usize, usize, u32, f32, u64, f32, f32) -> u8;
+
+/// Versioned cross-mod entry points. `hf_ccu_shelling_v1` returns null while
+/// CCU is disabled, so ACES only offers the scenario when the feature is live.
+#[repr(C)]
+pub struct ShellingApi {
+    pub preview: PreviewFn,
+    pub start: StartFn,
+}
+
+/// # Safety
+/// `out` must point to writable caller storage for one `ShellingPreview`.
+unsafe extern "C" fn test_preview(distance_km: f32, rounds: u32, out: *mut ShellingPreview) -> u8 {
+    if out.is_null() || !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
+        return 0;
+    }
+    let Some(solution) = estimate::estimate(distance_km, TEST_ALTITUDE_M, rounds) else {
+        return 0;
+    };
+    let range_km = estimate::range_km(TEST_ALTITUDE_M);
+    let preview = match solution {
+        Estimate::OutOfRange {
+            distance_km,
+            range_km,
+        } => ShellingPreview {
+            status: 1,
+            reserved: [0; 3],
+            distance_km,
+            range_km,
+            first_impact_minutes: 0.0,
+            expected_hits: 0.0,
+            any_hit_percent: 0.0,
+        },
+        Estimate::InRange {
+            first_impact_minutes,
+            expected_hits,
+            any_hit_percent,
+            ..
+        } => ShellingPreview {
+            status: 2,
+            reserved: [0; 3],
+            distance_km,
+            range_km,
+            first_impact_minutes,
+            expected_hits,
+            any_hit_percent,
+        },
+    };
+    let status = preview.status;
+    out.write_unaligned(preview);
+    status
+}
+
+/// Stage a spectator shelling raid against borrowed Shipworks fleets.
+///
+/// # Safety
+/// `fleets` points to `count` live Escadra pointers on the game thread at FIGHT's
+/// level-load seam. The raid copies its own Links and never retains this slice.
+unsafe extern "C" fn test_start(
+    fleets: *const usize,
+    count: usize,
+    rounds: u32,
+    distance_km: f32,
+    seed: u64,
+    incoming_direction: f32,
+    target_side: f32,
+) -> u8 {
+    if fleets.is_null()
+        || count == 0
+        || count > TEST_MAX_FLEETS
+        || rounds == 0
+        || rounds > TEST_MAX_ROUNDS
+        || !distance_km.is_finite()
+        || distance_km < 0.0
+    {
+        return 0;
+    }
+    let fleets = std::slice::from_raw_parts(fleets, count);
+    let chance = estimate::round_hit_chance(distance_km, TEST_ALTITUDE_M);
+    let hits = estimate::effective_rounds(seed, rounds, chance).len() as u32;
+    log::info!(
+        "CCU: Shipworks shelling test: {rounds} rounds at {distance_km:.0} km, {hits} effective hits, {} target fleets",
+        fleets.len()
+    );
+    encounter::start_from_test(
+        fleets,
+        encounter::Bombardment {
+            hits,
+            rounds,
+            seed,
+            incoming_direction,
+            target_side,
+        },
+    )
+    .into()
+}
+
+static SHELLING_API: ShellingApi = ShellingApi {
+    preview: test_preview,
+    start: test_start,
+};
+
+#[no_mangle]
+pub extern "C" fn hf_ccu_shelling_v1() -> *const ShellingApi {
+    if ENABLED.load(Relaxed) {
+        &SHELLING_API
+    } else {
+        std::ptr::null()
+    }
+}
+
 /// Installs the post-simulation map visualization and tactical raid.
 ///
 /// # Safety
@@ -647,6 +778,7 @@ pub(crate) unsafe fn tick() {
                 let hits = barrage.effective_hits;
                 let volume = encounter::Bombardment {
                     hits,
+                    target_side: -1.0,
                     rounds: barrage.rounds,
                     seed: barrage.seed,
                     incoming_direction: if barrage.origin[0] <= city[0] {
