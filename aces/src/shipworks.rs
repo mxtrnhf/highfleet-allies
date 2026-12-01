@@ -1185,6 +1185,7 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
         Ok(entry) => {
             damage::invalidate_replay(damage::Scenario::MissileDefense);
             damage::invalidate_replay(damage::Scenario::Airstrike);
+            damage::invalidate_replay(damage::Scenario::Shelling);
             log::info!(
                 "ACES: Shipworks {} {}",
                 if enemy_add { "ADD ENEMY" } else { "ADD" },
@@ -1219,20 +1220,16 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
 }
 
 unsafe extern "C" fn on_fleet(fleet: usize) {
-    if missile_defense::requested() || airstrike::requested() {
+    if missile_defense::requested() || airstrike::requested() || shelling::requested() {
         return;
     }
     let Ok(mut state) = SESSION.try_lock() else {
         return;
     };
-    let shelling = shelling::requested();
     let mut added = 0;
-    for (index, entry) in state.allies.entries.iter().enumerate() {
-        if let Some(ship) = design::append(fleet, &entry.path, SIDE_ALLY) {
+    for entry in &state.allies.entries {
+        if design::append(fleet, &entry.path, SIDE_ALLY).is_some() {
             added += 1;
-            if shelling {
-                shelling::note_staged(ship, damage::Slot::Ally(index));
-            }
         } else {
             log::warn!(
                 "ACES: failed to load test ally {}",
@@ -1527,20 +1524,16 @@ unsafe extern "C" fn on_enemy_fleet(
 /// Runs on the game thread at the byte-checked ENEMY_APPEND_SEAM, after the Escadra's native
 /// init, before the fleet lists are linked.
 unsafe extern "C" fn on_enemy_append(escadra: usize) {
-    if missile_defense::requested() || airstrike::requested() {
+    if missile_defense::requested() || airstrike::requested() || shelling::requested() {
         return;
     }
     let Ok(state) = SESSION.try_lock() else {
         return;
     };
-    let shelling = shelling::requested();
     let mut added = 0;
-    for (index, entry) in state.enemies.entries.iter().enumerate() {
-        if let Some(ship) = design::append(escadra, &entry.path, SIDE_ENEMY) {
+    for entry in &state.enemies.entries {
+        if design::append(escadra, &entry.path, SIDE_ENEMY).is_some() {
             added += 1;
-            if shelling {
-                shelling::note_staged(ship, damage::Slot::Enemy(index));
-            }
         } else {
             log::warn!(
                 "ACES: failed to load test enemy {}",

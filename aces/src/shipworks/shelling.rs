@@ -22,9 +22,10 @@ use crate::{
 
 use super::{
     controls::{show_slider, EditorControls, SliderKind},
-    damage::{self, Scenario, Slot},
-    design, hide_control, prune_enemy_escadra, show_control, ControlGeometry, BUTTON_GAP,
-    BUTTON_STYLE, CLICK_DEBOUNCE_MS, LINK_CLEAR_VECTOR, LINK_NODE_STRIDE, LINK_TARGET, ROW_STYLE,
+    damage::{self, Replay, Scenario, Slot},
+    hide_control, prune_enemy_escadra, show_control, ControlGeometry, BUTTON_GAP, BUTTON_STYLE,
+    CLICK_DEBOUNCE_MS, LINK_CLEAR_VECTOR, LINK_NODE_STRIDE, LINK_TARGET, ROW_STYLE, SESSION,
+    SIDE_ALLY, SIDE_ENEMY,
 };
 
 pub(super) const BUTTON: &CStr = c"SW_ACE_SHELL";
@@ -32,6 +33,7 @@ pub(super) const LAUNCH: &CStr = c"SW_SHL_LAUNCH";
 const DISTANCE: &CStr = c"SW_SHL_DIST";
 const TARGET: &CStr = c"SW_SHL_TARGET";
 const STATUS: &CStr = c"SW_SHL_STATUS";
+const PRESERVE: &CStr = c"SW_SHL_KEEP";
 const VIEW: &CStr = c"SW_SHL_VIEW";
 const PAGE: &CStr = c"SW_SHL_PAGE";
 const PREV: &CStr = c"SW_SHL_PREV";
@@ -63,7 +65,9 @@ const ROUND_LABELS: [&CStr; 4] = [c"-100", c"-10", c"+10", c"+100"];
 static ROUND_GUIS: [AtomicUsize; ROUND_CONTROLS.len()] =
     [const { AtomicUsize::new(0) }; ROUND_CONTROLS.len()];
 
-const PANEL_CONTROLS: [&CStr; 8] = [DISTANCE, TARGET, STATUS, LAUNCH, VIEW, PAGE, PREV, NEXT];
+const PANEL_CONTROLS: [&CStr; 9] = [
+    DISTANCE, TARGET, STATUS, LAUNCH, PRESERVE, VIEW, PAGE, PREV, NEXT,
+];
 static PANEL_GUIS: [AtomicUsize; PANEL_CONTROLS.len()] =
     [const { AtomicUsize::new(0) }; PANEL_CONTROLS.len()];
 
@@ -164,12 +168,13 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy)]
 struct Request {
     rounds: u32,
     distance_km: f32,
     target: Target,
     seed: u64,
+    preserve: bool,
+    replay: Vec<(Slot, Replay)>,
 }
 
 static REQUEST: Mutex<Option<Request>> = Mutex::new(None);
@@ -177,26 +182,11 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 
 struct Battle {
     staged: Vec<(usize, Slot)>,
+    preserve: bool,
+    replay: Vec<(Slot, Replay)>,
 }
 
 static BATTLE: Mutex<Option<Battle>> = Mutex::new(None);
-static STAGED: Mutex<Vec<(usize, Slot)>> = Mutex::new(Vec::new());
-
-/// Record one ship appended by FIGHT's normal roster hooks so the damage
-/// viewer can map its live Creature back to its roster row.
-pub(super) fn note_staged(ship: usize, slot: Slot) {
-    if let Ok(mut staged) = STAGED.try_lock() {
-        if !staged.iter().any(|(address, _)| *address == ship) {
-            staged.push((ship, slot));
-        }
-    }
-}
-
-fn clear_staged() {
-    if let Ok(mut staged) = STAGED.try_lock() {
-        staged.clear();
-    }
-}
 
 pub(super) struct DrawContext<'a> {
     pub listed: &'a [usize],
@@ -214,6 +204,7 @@ pub(super) struct Panel {
     rounds: u32,
     distance_km: u32,
     restore: bool,
+    preserve: bool,
     error: Option<&'static CStr>,
     page: Option<usize>,
     last_click: Option<(&'static CStr, u64)>,
@@ -226,6 +217,7 @@ impl Panel {
             rounds: DEFAULT_ROUNDS,
             distance_km: DEFAULT_DISTANCE_KM,
             restore: true,
+            preserve: false,
             error: None,
             page: None,
             last_click: None,
@@ -306,6 +298,11 @@ impl Panel {
             sound::button("Shipworks shelling rounds");
             return false;
         }
+        if id == PRESERVE {
+            self.preserve = !self.preserve;
+            sound::button("Shipworks preserve damage");
+            return false;
+        }
         if id == VIEW {
             self.page = if self.page.is_some() { None } else { Some(0) };
             if self.page.is_none() {
@@ -340,10 +337,14 @@ impl Panel {
             self.error = Some(c"OUT OF RANGE");
             return false;
         }
-        clear_staged();
         if let Ok(mut battle) = BATTLE.try_lock() {
             *battle = None;
         }
+        let replay = if self.preserve {
+            damage::replay(Scenario::Shelling)
+        } else {
+            Vec::new()
+        };
         let Ok(mut request) = REQUEST.try_lock() else {
             return false;
         };
@@ -352,6 +353,8 @@ impl Panel {
             distance_km: self.distance_km as f32,
             target,
             seed: now_ms().wrapping_mul(0x9e37_79b9_7f4a_7c15).max(1),
+            preserve: self.preserve,
+            replay,
         });
         drop(request);
         self.error = None;
@@ -411,13 +414,13 @@ impl Panel {
         };
         if let Some(index) = self.page {
             hide_setup(listed);
-            show(4, c"DMG VIEW", row(0), BUTTON_STYLE);
+            show(5, c"DMG VIEW", row(0), BUTTON_STYLE);
             let (count, page) = damage::pages(Scenario::Shelling, index);
             let title = page.as_ref().map_or_else(
                 || c"NO SHELLING RESULTS".into(),
                 |page| page.title(index, count),
             );
-            show(5, &title, row(1), ROW_STYLE);
+            show(6, &title, row(1), ROW_STYLE);
             let schematic_top = top + 2.0 * step;
             let schematic_y = schematic_top + SCHEMATIC_HEIGHT * 0.5;
             damage::preview(
@@ -437,7 +440,7 @@ impl Panel {
             );
             let nav_y = schematic_top + SCHEMATIC_HEIGHT + ROW_GAP + height * 0.5;
             show(
-                6,
+                7,
                 c"PREV",
                 ControlGeometry {
                     position: [left + panel_width * 0.25, nav_y],
@@ -446,7 +449,7 @@ impl Panel {
                 BUTTON_STYLE,
             );
             show(
-                7,
+                8,
                 c"NEXT",
                 ControlGeometry {
                     position: [left + panel_width * 0.75, nav_y],
@@ -507,7 +510,17 @@ impl Panel {
         show(1, &target, row(2), ROW_STYLE);
         show(2, &status, row(3), ROW_STYLE);
         show(3, c"LAUNCH", row(4), BUTTON_STYLE);
-        show(4, c"DMG VIEW", row(5), BUTTON_STYLE);
+        show(
+            4,
+            if self.preserve {
+                c"[X] PRESERVE DAMAGE"
+            } else {
+                c"[ ] PRESERVE DAMAGE"
+            },
+            row(5),
+            BUTTON_STYLE,
+        );
+        show(5, c"DMG VIEW", row(6), BUTTON_STYLE);
     }
 }
 
@@ -522,7 +535,7 @@ fn click_control(name: &str) -> Option<&'static CStr> {
     ROUND_CONTROLS
         .iter()
         .map(|(id, _)| *id)
-        .chain([LAUNCH, VIEW, PREV, NEXT])
+        .chain([LAUNCH, PRESERVE, VIEW, PREV, NEXT])
         .find(|id| id.to_bytes() == name.as_bytes())
 }
 
@@ -534,7 +547,7 @@ unsafe fn hide_setup(listed: &[usize]) {
     for ((name, _), gui) in ROUND_CONTROLS.iter().zip(&ROUND_GUIS) {
         hide_control(name.to_bytes_with_nul(), gui, listed);
     }
-    for index in [0, 1, 2, 3] {
+    for index in [0, 1, 2, 3, 4] {
         hide_control(
             PANEL_CONTROLS[index].to_bytes_with_nul(),
             &PANEL_GUIS[index],
@@ -544,7 +557,7 @@ unsafe fn hide_setup(listed: &[usize]) {
 }
 
 unsafe fn hide_viewer(listed: &[usize]) {
-    for index in [5, 6, 7] {
+    for index in [6, 7, 8] {
         hide_control(
             PANEL_CONTROLS[index].to_bytes_with_nul(),
             &PANEL_GUIS[index],
@@ -556,7 +569,7 @@ unsafe fn hide_viewer(listed: &[usize]) {
 pub(super) unsafe fn hide(listed: &[usize]) {
     hide_setup(listed);
     hide_viewer(listed);
-    hide_control(VIEW.to_bytes_with_nul(), &PANEL_GUIS[4], listed);
+    hide_control(VIEW.to_bytes_with_nul(), &PANEL_GUIS[5], listed);
     damage::preview(Scenario::Shelling, None);
 }
 
@@ -591,7 +604,6 @@ pub(super) fn active() -> bool {
 /// `Editor.seria` is loaded.
 pub(super) unsafe fn leave() {
     cancel_request();
-    clear_staged();
     if let Ok(mut battle) = BATTLE.try_lock() {
         *battle = None;
     }
@@ -615,21 +627,29 @@ type LoadLevel = unsafe extern "C" fn(*const i8, u8, u8);
 /// # Safety
 /// Called synchronously with FIGHT's live level-load arguments on the game thread.
 pub(super) unsafe fn load_fight(resume: u8, flag: u8) {
-    let request = REQUEST
+    let load: LoadLevel = std::mem::transmute(LOAD_LEVEL);
+    let Some(request) = REQUEST
         .try_lock()
         .ok()
-        .and_then(|mut request| request.take());
-    let load: LoadLevel = std::mem::transmute(LOAD_LEVEL);
-    let Some(request) = request else {
+        .and_then(|mut request| request.take())
+    else {
         load(EDITOR_LEVEL.as_ptr(), 0, 0);
         return;
     };
+    let Request {
+        rounds,
+        distance_km,
+        target,
+        seed,
+        preserve,
+        replay,
+    } = request;
     let Some(api) = api() else {
         log::warn!("ACES: Shipworks SHELLING started without CCU");
         load(EDITOR_LEVEL.as_ptr(), 0, 0);
         return;
     };
-    let list = match request.target {
+    let list = match target {
         Target::Player => FRIENDLY_LIST,
         Target::Enemy => ENEMY_LIST,
     };
@@ -638,47 +658,53 @@ pub(super) unsafe fn load_fight(resume: u8, flag: u8) {
         load(EDITOR_LEVEL.as_ptr(), 0, 0);
         return;
     };
-    let mut staged = STAGED
-        .try_lock()
-        .ok()
-        .map(|mut staged| {
-            let selected: Vec<_> = staged
-                .iter()
-                .copied()
-                .filter(|(_, slot)| match request.target {
-                    Target::Player => matches!(slot, Slot::Editor | Slot::Ally(_)),
-                    Target::Enemy => matches!(slot, Slot::Enemy(_)),
-                })
-                .collect();
-            staged.clear();
-            selected
-        })
-        .unwrap_or_default();
-    if request.target == Target::Player && !staged.iter().any(|(_, slot)| *slot == Slot::Editor) {
-        let Some((_, editor)) = design::editor_defender(fleet) else {
-            log::warn!("ACES: Shipworks SHELLING found no editor ship");
-            load(EDITOR_LEVEL.as_ptr(), 0, 0);
-            return;
-        };
-        staged.insert(0, (editor, Slot::Editor));
+    let Ok(state) = SESSION.try_lock() else {
+        log::warn!("ACES: Shipworks SHELLING roster is busy");
+        load(EDITOR_LEVEL.as_ptr(), 0, 0);
+        return;
+    };
+    let (allies, enemies) = (state.allies.entries.clone(), state.enemies.entries.clone());
+    drop(state);
+    let mut staged = Vec::new();
+    match target {
+        Target::Player => {
+            if let Ok(Some(ship)) = damage::stage_editor(fleet, &replay) {
+                staged.push((ship, Slot::Editor));
+            }
+            damage::stage_entries(fleet, SIDE_ALLY, &allies, Slot::Ally, &replay, &mut staged);
+        }
+        Target::Enemy => {
+            damage::stage_entries(
+                fleet,
+                SIDE_ENEMY,
+                &enemies,
+                Slot::Enemy,
+                &replay,
+                &mut staged,
+            );
+        }
     }
     if staged.is_empty() {
-        log::warn!("ACES: Shipworks SHELLING has no ships for the damage view");
+        log::warn!("ACES: Shipworks SHELLING has no surviving ships to stage");
         load(EDITOR_LEVEL.as_ptr(), 0, 0);
         return;
     }
     if let Ok(mut battle) = BATTLE.try_lock() {
-        *battle = Some(Battle { staged });
+        *battle = Some(Battle {
+            staged,
+            preserve,
+            replay,
+        });
     }
     ACTIVE.store(true, Ordering::Relaxed);
     let started = (api.start)(
         &fleet as *const usize,
         1,
-        request.rounds,
-        request.distance_km,
-        request.seed,
+        rounds,
+        distance_km,
+        seed,
         TEST_INCOMING_DIRECTION,
-        request.target.side(),
+        target.side(),
     );
     if started == 0 {
         ACTIVE.store(false, Ordering::Relaxed);
@@ -697,22 +723,23 @@ pub(super) unsafe fn after_spawn() {
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-    let Some(staged) = BATTLE
-        .try_lock()
-        .ok()
-        .and_then(|mut battle| battle.take())
-        .map(|battle| battle.staged)
-    else {
+    let Some(battle) = BATTLE.try_lock().ok().and_then(|mut battle| battle.take()) else {
         return;
     };
-    if staged.is_empty() {
+    if battle.staged.is_empty() {
         return;
     }
     let Some(roster) = Scenario::Shelling.combat_roster() else {
         log::warn!("ACES: Shipworks SHELLING could not read the spawned roster");
         return;
     };
-    damage::begin(Scenario::Shelling, &roster, &staged, false, Vec::new());
+    damage::begin(
+        Scenario::Shelling,
+        &roster,
+        &battle.staged,
+        battle.preserve,
+        battle.replay,
+    );
 }
 
 unsafe fn fleet(list: usize) -> Option<usize> {

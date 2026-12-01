@@ -20,9 +20,11 @@ const FRAME_HEIGHT: usize = 0x1_43a1_3e5c;
 const GROUND_HEIGHT_AT: usize = 0x1_402e_e0c0;
 const GROUND_POINT_COUNT: usize = 0x1_4800_ee1c;
 const SPAWN_EXPLOSION_FX: usize = 0x1_401c_7270;
-const MAX_ZOOM: f32 = 1.8;
-const FRAME_SIDE_PADDING: f32 = 90.0;
-const SKY_HEADROOM: f32 = 130.0;
+// Cap zoom-in for small test barrages so the whole staged ship and its CEP
+// remain visible instead of filling the frame with one hull.
+const MAX_ZOOM: f32 = 0.85;
+const FRAME_SIDE_PADDING: f32 = 140.0;
+const SKY_HEADROOM: f32 = 220.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.93;
 const SHAKE_SCALE: f32 = 0.65;
 // Fraction of a hull's width beyond the near band that walking shots may reach.

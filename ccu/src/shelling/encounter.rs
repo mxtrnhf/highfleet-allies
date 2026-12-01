@@ -551,10 +551,12 @@ unsafe fn defenders(target_side: f32) -> Vec<usize> {
     roster()
         .into_iter()
         .take(MAX_DEFENDERS)
+        // `prepare_garrisons` has already validated the assembled design and
+        // part count. Do not re-check `is_expanded` here: Shipworks ships keep
+        // a negative campaign load time even though they are fully assembled.
         .filter(|&ship| {
             is_ship(ship)
                 && crate::native::live_ship(ship)
-                && strike::is_expanded(ship)
                 && read::<f32>(ship + offset_of!(Creature, side)) * target_side > 0.0
         })
         .collect()

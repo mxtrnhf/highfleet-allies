@@ -1,3 +1,21 @@
+# 0.2.3
+
+- Add **PRESERVE DAMAGE** to the Shipworks SHELLING panel. Surviving ships and
+  their module damage carry into the next barrage, destroyed ships stay out,
+  and adding or clearing roster entries invalidates the saved run. This uses
+  the same staging and DMG VIEW path as Missile Defense and Airstrike.
+
+# 0.2.2
+
+- Select the unwarped `ps_mainNoFishEye` battle technique during the Shipworks
+  shelling raid, matching the Missile Defense nuke fix. SCR_MISSILE arms the
+  strategic-map post-processing pass in this scene, which otherwise pulls the
+  whole battle frame through the map CRT fish-eye.
+- Allow shelling to resolve against assembled Shipworks ships that carry a
+  negative campaign load time. The combat roster no longer reuses that
+  campaign-only compact flag, so shells now find the target and the replay
+  shows hull and ground impacts.
+
 # 0.2.1
 
 - Use the campaign's `-100 / -10 / +10 / +100` shell-amount buttons in the

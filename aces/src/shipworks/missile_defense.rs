@@ -1775,7 +1775,10 @@ unsafe fn log_last_explosion_mark(profile: usize, before: Option<usize>) {
 /// warped `ps_main`, which pulls the whole frame through the map CRT trapezoid.
 /// Keep the pass, but select the stock `ps_mainNoFishEye` technique instead.
 unsafe extern "C" fn battle_screen_technique(shader: usize) -> usize {
-    let technique = if active() {
+    // SCR_MISSILE arms this late post-processing pass in both a nuclear
+    // Missile Defense and CCU's Shipworks shelling scene. Keep the pass, but
+    // never apply the strategic-map CRT warp to either custom scene.
+    let technique = if active() || super::shelling::active() {
         SHADER_UNWARPED_TECHNIQUE
     } else {
         SHADER_MAP_TECHNIQUE

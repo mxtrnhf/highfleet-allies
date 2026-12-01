@@ -1,3 +1,18 @@
+# 0.2.3
+
+- Zoom the spectator shelling camera out for small barrages. Single-ship
+  Shipworks tests no longer fill the frame with one hull; the staged ship, its
+  near misses and the surrounding terrain stay visible. Multi-ship campaign
+  barrages still use their span-based framing.
+
+# 0.2.2
+
+- Stop filtering the shelling combat roster by the campaign compact flag.
+  Shipworks ships keep a negative campaign load time while fully assembled, so
+  the old check produced an empty raid roster: no hull hits, no ground bursts
+  and an unresolved barrage. Campaign preparation still validates the stock
+  compact-record path before staging.
+
 # 0.2.1
 
 - Do not reject Shipworks test fleets whose owners carry a negative campaign
