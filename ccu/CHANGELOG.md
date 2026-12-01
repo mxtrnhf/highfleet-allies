@@ -1,3 +1,11 @@
+# 0.2.6
+
+- Scale the shelling explosion particles' RGB and alpha to 1%, because additive
+  sprites ignore alpha and stayed bright once the dark smoke became transparent.
+  Stop scaling body opacity (which amplified the flash), keep the stage-0x29
+  flash body's light power at 1%, and log the first impact's effect/body counts.
+  Ordinary combat explosions keep stock values.
+
 # 0.2.5
 
 - Drop shelling burst opacity to 1% for the on-screen test, and include the

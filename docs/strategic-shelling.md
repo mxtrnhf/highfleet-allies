@@ -201,10 +201,11 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
 - `FX_SpawnExplosionDebris` registers each particle effect in the global FX
   list (`0x1439e5fd8`, count `0x1439e5fe0`) and links it to the stage-`0x29`
   flash body. After the synchronous shelling spawn, the replay scales the
-  new FX objects' base, target and effect alpha fields
-  (`+0x1e8`/`+0x1f8`/`+0x168`) and that body's opacity and light power
-  (`+0x8f8`/`+0x92c`) to 1%; the list delta bounds the walk, so no effect from
-  another scene is touched.
+  new FX objects' base and target RGB/alpha fields
+  (`+0x1dc..+0x1e8`/`+0x1ec..+0x1f8`) and that body's light power (`+0x92c`)
+  to 1%; the list delta bounds the walk, so no effect from another scene is
+  touched. Body opacity is deliberately left stock: scaling it amplified the
+  flash instead of dimming it.
 - The raid's HE approximation uses the rule documented in
   `hf_notes/docs/findings/combat/explosion-damage-1151-vs-1163.md` and
   `hf_notes/docs/findings/combat/blast-and-penetration.md`: stock 180 mm

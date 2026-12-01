@@ -35,7 +35,7 @@ fresh designs; adding or clearing roster ships invalidates saved damage too.
 Airstrike and Missile Defense keep separate damage reports and save only
 temporary copies, never the original designs.
 
-**ACES v0.2.3 — Shelling (requires CCU v0.2.5):** **A.C.E. → SHELLING**
+**ACES v0.2.3 — Shelling (requires CCU v0.2.6):** **A.C.E. → SHELLING**
 appears only when CCU is loaded and enabled. The panel shells the current
 roster: the editor design and added allies by default, or the enemy roster when
 only enemies are added. Set the shell count with the campaign's

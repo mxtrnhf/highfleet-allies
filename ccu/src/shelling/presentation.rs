@@ -1,7 +1,10 @@
 //! Spectator raid framing, tracers and native impact effects. See docs/strategic-shelling.md.
 //! Presentation takes copied world coordinates, never a ship or a damage packet.
 
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use patchy_host::Condition;
 
@@ -69,18 +72,24 @@ const FX_LIST_FIRST: usize = 0x08;
 const FX_NODE_NEXT: usize = 0x08;
 const FX_NODE_OBJECT: usize = 0x10;
 const FX_OBJECT_BYTES: usize = 0x270;
-// Link target written by SetLink for the owning Body, plus particle/effect alpha.
+// Link target written by SetLink for the owning Body, plus particle colour channels.
 const FX_OWNER_BODY: usize = 0x58;
-const FX_COLOR_ALPHA: usize = 0x1e8;
-const FX_DELTA_ALPHA: usize = 0x1f8;
-const FX_EFFECT_ALPHA: usize = 0x168;
-const BODY_OPACITY: usize = 0x8f8;
+const FX_COLOR_R: usize = 0x1dc;
+const FX_COLOR_G: usize = 0x1e0;
+const FX_COLOR_B: usize = 0x1e4;
+const FX_COLOR_A: usize = 0x1e8;
+const FX_DELTA_R: usize = 0x1ec;
+const FX_DELTA_G: usize = 0x1f0;
+const FX_DELTA_B: usize = 0x1f4;
+const FX_DELTA_A: usize = 0x1f8;
 const BODY_LIGHT_POWER: usize = 0x92c;
 const BODY_STAGE: usize = 0x8d8;
 const EXPLOSION_STAGE: i32 = 0x29;
 const MAX_SHELLING_FX_OBJECTS: usize = 32;
-// Shelling-only transparency. Ordinary explosions keep full stock opacity.
+// Shelling-only opacity/brightness. Ordinary explosions keep full stock values.
 const SHELLING_FX_OPACITY: f32 = 0.01;
+
+static FX_OPACITY_LOGGED: AtomicBool = AtomicBool::new(false);
 
 thread_local! {
     // Scope audio suppression to our synchronous FX invocation, not all explosions in a raid.
@@ -444,7 +453,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
     sound::shelling_impact(ground, intensity, cue);
 }
 
-/// Reduce the alpha of the stock explosion particles created by one shelling impact.
+/// Reduce the opacity and brightness of the stock explosion created by one shelling impact.
 ///
 /// `FX_SpawnExplosionDebris` registers every new particle effect in the global FX list and
 /// attaches them to one stage-0x29 flash body. The call is synchronous and creates no other
@@ -454,7 +463,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
 /// # Safety
 /// Call on the game thread immediately after the synchronous stock spawn. The global FX list
 /// must be initialized and every new node/FX still alive; each pointer is readability-checked
-/// before the transient alpha and light fields are borrowed and scaled. The objects stay game-owned.
+/// before the transient colour and light fields are borrowed and scaled. The objects stay game-owned.
 unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
     let Some(count_after) = rd::<usize>(FX_LIST_COUNT) else {
         return;
@@ -479,19 +488,22 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
         };
         let next = rd::<usize>(node + FX_NODE_NEXT);
         if fx != 0 && readable_span(fx, FX_OBJECT_BYTES) {
-            // FX_SetupParticleEmission copies these base/target alphas into every
-            // emitted particle; the effect colour alpha covers the cloud sprites.
-            for offset in [FX_COLOR_ALPHA, FX_DELTA_ALPHA, FX_EFFECT_ALPHA] {
+            // FX_SetupParticleEmission copies these base/target colours into every
+            // emitted particle. Additive sprites ignore alpha, so scale RGB as well.
+            for offset in [
+                FX_COLOR_R, FX_COLOR_G, FX_COLOR_B, FX_COLOR_A, FX_DELTA_R, FX_DELTA_G, FX_DELTA_B,
+                FX_DELTA_A,
+            ] {
                 let address = fx + offset;
-                if let Some(alpha) = rd::<f32>(address) {
-                    if alpha.is_finite() && alpha > 0.0 {
-                        (address as *mut f32).write_unaligned(alpha * SHELLING_FX_OPACITY);
+                if let Some(value) = rd::<f32>(address) {
+                    if value.is_finite() && value > 0.0 {
+                        (address as *mut f32).write_unaligned(value * SHELLING_FX_OPACITY);
                     }
                 }
             }
             if let Some(body) = rd::<usize>(fx + FX_OWNER_BODY) {
                 if body != 0
-                    && readable_span(body, BODY_OPACITY + 4)
+                    && readable_span(body, BODY_LIGHT_POWER + 4)
                     && read::<i32>(body + BODY_STAGE) == EXPLOSION_STAGE
                     && !bodies[..body_count].contains(&body)
                 {
@@ -499,12 +511,10 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
                         bodies[body_count] = body;
                         body_count += 1;
                     }
-                    for offset in [BODY_OPACITY, BODY_LIGHT_POWER] {
-                        let address = body + offset;
-                        if let Some(value) = rd::<f32>(address) {
-                            if value.is_finite() && value > 0.0 {
-                                (address as *mut f32).write_unaligned(value * SHELLING_FX_OPACITY);
-                            }
+                    let address = body + BODY_LIGHT_POWER;
+                    if let Some(value) = rd::<f32>(address) {
+                        if value.is_finite() && value > 0.0 {
+                            (address as *mut f32).write_unaligned(value * SHELLING_FX_OPACITY);
                         }
                     }
                 }
@@ -514,6 +524,11 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
             break;
         };
         node = next;
+    }
+    if !FX_OPACITY_LOGGED.swap(true, Ordering::Relaxed) {
+        log::info!(
+            "CCU: shelling FX opacity {SHELLING_FX_OPACITY}: {created} new effects, {body_count} flash bodies"
+        );
     }
 }
 
