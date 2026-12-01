@@ -1,3 +1,11 @@
+# 0.2.11
+
+- Raise the shelling particle opacity/brightness range to 0.70-1.00 and bias the
+  roll toward the low end (squared unit value). Most bursts settle around
+  0.70-0.85, so the near-full flashes read as distinct events.
+- Randomize ground-burst visual size at equal odds: 0.5x, 1x or 2x. Hull-hit
+  size is unchanged.
+
 # 0.2.10
 
 - Keep the flash body's light power vanilla so the scene-wide 30x20 light grid

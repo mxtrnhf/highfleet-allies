@@ -86,14 +86,18 @@ const FX_DELTA_A: usize = 0x1f8;
 const BODY_STAGE: usize = 0x8d8;
 const EXPLOSION_STAGE: i32 = 0x29;
 const MAX_SHELLING_FX_OBJECTS: usize = 32;
-// Shelling-only opacity/brightness. Ordinary explosions keep full stock values.
-const SHELLING_FX_OPACITY_MIN: f32 = 0.3;
-const SHELLING_FX_OPACITY_MAX: f32 = 0.6;
+// Shelling-only particle opacity/brightness. Ordinary explosions keep full stock values.
+const SHELLING_FX_OPACITY_MIN: f32 = 0.7;
+const SHELLING_FX_OPACITY_MAX: f32 = 1.0;
+// Ground bursts pick one of these at equal odds.
+const GROUND_SIZE_SCALES: [f32; 3] = [0.5, 1.0, 2.0];
 
 static FX_OPACITY_ROLL: AtomicU32 = AtomicU32::new(0);
+static GROUND_SIZE_ROLL: AtomicU32 = AtomicU32::new(0);
 static FX_OPACITY_LOGGED: AtomicBool = AtomicBool::new(false);
 
-/// Per-impact opacity/brightness scale in the configured range.
+/// Per-impact particle opacity/brightness scale. Squaring the unit roll biases the
+/// result toward the low end, leaving the near-1.0 flashes rare and distinct.
 fn shelling_fx_opacity(cue: u32) -> f32 {
     let mut value = cue
         ^ FX_OPACITY_ROLL
@@ -103,7 +107,20 @@ fn shelling_fx_opacity(cue: u32) -> f32 {
     value = value.wrapping_mul(0x7feb_352d);
     value ^= value >> 15;
     let unit = (value & 0xffff) as f32 / 65535.0;
-    SHELLING_FX_OPACITY_MIN + unit * (SHELLING_FX_OPACITY_MAX - SHELLING_FX_OPACITY_MIN)
+    let biased = unit * unit;
+    SHELLING_FX_OPACITY_MIN + biased * (SHELLING_FX_OPACITY_MAX - SHELLING_FX_OPACITY_MIN)
+}
+
+/// Equal-odds ground-burst size multiplier: 0.5x, 1x or 2x.
+fn ground_size_scale(cue: u32) -> f32 {
+    let mut value = cue
+        ^ GROUND_SIZE_ROLL
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x85eb_ca6b);
+    value ^= value >> 13;
+    value = value.wrapping_mul(0xc2b2_ae35);
+    value ^= value >> 16;
+    GROUND_SIZE_SCALES[(value % GROUND_SIZE_SCALES.len() as u32) as usize]
 }
 
 thread_local! {
@@ -440,11 +457,14 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
     let variation = (cue & 0xff) as f32 / 255.0;
     // Keep cosmetic misses small and earthy; make real hull hits larger so the
     // damage that actually landed is the thing that reads as heavy.
-    let size = if ground {
+    let mut size = if ground {
         9.0 + 4.0 * variation + 5.0 * intensity
     } else {
         26.0 + 10.0 * variation + 4.0 * intensity
     };
+    if ground {
+        size *= ground_size_scale(cue);
+    }
     let fx_count = rd::<usize>(FX_LIST_COUNT).unwrap_or(0);
     let opacity = shelling_fx_opacity(cue);
     let _ = QUIET_IMPACT.try_with(|quiet| {
