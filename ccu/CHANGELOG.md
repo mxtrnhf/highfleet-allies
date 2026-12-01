@@ -1,3 +1,15 @@
+# 0.2.12
+
+- Open every barrage with one heavy cannon report, pause 1.5 s, then play the
+  existing `shell_out_big_far` report once for every 180 mm barrel before the
+  normal burst cadence resumes.
+- Add an early warning round to the tactical replay: one cosmetic ranging shot
+  enters the viewport around 1.4 s and lands exactly as the new
+  `incoming_whistle_1.ogg` cue ends (3.44 s). The normal barrage follows.
+- Ship `Media/Snd/ARTILLERY/incoming_whistle_1.ogg`. The replay loads it by
+  file path, so no vanilla `sound.res` edit is required; the local install also
+  registers the `incoming_whistle_1` name.
+
 # 0.2.11
 
 - Raise the shelling particle opacity/brightness range to 0.70-1.00 and bias the

@@ -23,6 +23,7 @@ CONTENTS
 - Allies_Manual_V2.pdf: updated player manual. Co-op is optional and separate.
 - NOTES.md and docs/: release notes and settings references.
 - Media/Snd/RADIO/radio_stall_01.wav: custom Russian voice line.
+- Media/Snd/ARTILLERY/incoming_whistle_1.ogg: CCU warning-round whistle.
 - manifest.json: source commit, component versions, validation and file hashes.
 - Built without optional Cargo features.
 

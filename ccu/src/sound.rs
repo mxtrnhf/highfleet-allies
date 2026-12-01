@@ -14,6 +14,12 @@ const SND_SHELL: [&[u8]; 4] = [
     b"shell_out_big_far_03\0",
     b"shell_out_big_far_04\0",
 ];
+/// One heavy report that opens every barrage before the per-barrel volley.
+const SND_SHELL_LOUD: &[u8] = b"shell_out_big_far_01\0";
+/// The warning round's incoming whistle. The loose file lives below the game
+/// folder; passing the path needs no vanilla `sound.res` edit (see
+/// `hf_notes/docs/sound.md`).
+const SND_INCOMING_WHISTLE: &[u8] = b"Media\\Snd\\ARTILLERY\\incoming_whistle_1.ogg\0";
 const SND_SHELL_RUMBLE: [&[u8]; 4] = [
     b"explosion_big_far_01\0",
     b"explosion_big_far_02\0",
@@ -29,7 +35,9 @@ const SND_SHELL_RADIO_FIRE: [&[u8]; 4] = [
 ];
 const SND_INTERCOM_OUT: &[u8] = b"intercom_out\0";
 const SHELL_VOLUME: f32 = 56.0;
+const SHELL_LOUD_VOLUME: f32 = 104.0;
 const SHELL_WINDUP_VOLUME: f32 = 52.0;
+const INCOMING_WHISTLE_VOLUME: f32 = 62.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
 const RAID_WIND_VOLUME: f32 = 38.0;
 const SND_RAID_DISTANT: [&[u8]; 4] = [
@@ -81,11 +89,32 @@ pub(crate) unsafe fn shelling_windup() {
     }
 }
 
+/// One heavy report that always opens the barrage, before the 1.5 s pause and
+/// the per-barrel volley.
+pub(crate) unsafe fn shelling_loud_shot(weight: u32) {
+    if SHELLING_SOUNDS.load(Ordering::Relaxed) {
+        let volume = SHELL_LOUD_VOLUME + 10.0 * (weight.min(48) as f32 / 48.0);
+        play_sfx(SND_SHELL_LOUD, volume, "shelling opening report");
+    }
+}
+
 /// Play one randomly selected distant shot for one barrel in the opening salvo.
 pub(crate) unsafe fn shelling_opening_shot(weight: u32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
         let volume = SHELL_VOLUME + 12.0 * (weight.min(48) as f32 / 48.0);
         play_sfx(SND_SHELL[pick(SND_SHELL.len())], volume, "shelling opening");
+    }
+}
+
+/// Early warning round's incoming whistle. Started when the tactical replay
+/// opens; its 3.44 s length is timed to the warning shell's impact.
+pub(crate) unsafe fn shelling_incoming_whistle() {
+    if SHELLING_SOUNDS.load(Ordering::Relaxed) {
+        play_sfx(
+            SND_INCOMING_WHISTLE,
+            INCOMING_WHISTLE_VOLUME,
+            "shelling incoming whistle",
+        );
     }
 }
 

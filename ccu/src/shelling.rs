@@ -109,6 +109,8 @@ const NOTICE_MS: u64 = 2_500;
 const SOUND_GAP_MS: usize = 6_800;
 const SOUND_JITTER_MS: usize = 1_000;
 const OPENING_SHOT_GAP_MS: u64 = 85;
+/// Pause between the single loud opening report and the per-barrel volley.
+const LOUD_SHOT_DELAY_MS: u64 = 1_500;
 // Center-origin 1920×1080 cockpit coordinates. The label stays right-aligned
 // above the map's coordinate readout; FIRE and CANCEL sit to its left.
 const BUTTON_RIGHT: f32 = 407.0;
@@ -192,6 +194,7 @@ struct Barrage {
     hit_chance: f64,
     effective_hits: u32,
     next_report: Instant,
+    loud_report_pending: bool,
     opening_reports_left: u32,
     burst_reports_left: usize,
     seed: u64,
@@ -199,6 +202,7 @@ struct Barrage {
 }
 
 enum BarrageReport {
+    Loud(u32),
     Opening(u32),
     Burst(u32),
 }
@@ -822,6 +826,11 @@ pub(crate) unsafe fn tick() {
             return None;
         }
         let weight = barrage.battery.sound_weight;
+        if barrage.loud_report_pending {
+            barrage.loud_report_pending = false;
+            barrage.next_report = wall_now + WallDuration::from_millis(LOUD_SHOT_DELAY_MS);
+            return Some(BarrageReport::Loud(weight));
+        }
         if barrage.opening_reports_left > 0 {
             barrage.opening_reports_left -= 1;
             let gap = if barrage.opening_reports_left > 0 {
@@ -853,6 +862,7 @@ pub(crate) unsafe fn tick() {
         drop(menu);
         // SAFETY: live map GUI; no MENU lock is held across the native sound call.
         match report {
+            BarrageReport::Loud(weight) => sound::shelling_loud_shot(weight),
             BarrageReport::Opening(weight) => sound::shelling_opening_shot(weight),
             BarrageReport::Burst(weight) => sound::shelling_burst_shot(weight),
         }
@@ -1270,6 +1280,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             hit_chance,
             effective_hits: 0,
             next_report: Instant::now() + WallDuration::from_millis(sound::shelling_prelude_ms()),
+            loud_report_pending: true,
             opening_reports_left,
             burst_reports_left: 0,
             seed,

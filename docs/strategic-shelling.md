@@ -69,7 +69,10 @@ wide walking correction farther out. All tracers
 use the original approach angle. The raid log counts ground bursts near the
 ships. The replay opens with a few wide ranging rounds, holds the first real
 hits for the middle of the barrage, and groups them into short brackets before
-a quiet aftermath. The replay samples up to 180 ground strikes. Misses are
+a quiet aftermath. Before the first ranging cluster, one warning round enters
+the viewport about 1.4 s after the replay opens and lands exactly as its
+3.44-second `incoming_whistle_1.ogg` cue ends; the ordinary barrage then
+resumes. The replay samples up to 180 ground strikes. Misses are
 cosmetic and do not consume an effective strategic hit. Cosmetic misses use
 smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
 with an uneven human-paced pause between groups. The replay uses a sample
@@ -114,11 +117,12 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
   compression advances the countdown. Leaving the map early or aborting discards
   the barrage; no delayed normal-combat hit remains.
 - FIRE starts the turret servo and localized crew acknowledgement together.
-  Once both enabled cues finish, one random `shell_out_big_far_01..04` report
-  plays per working barrel (one for the 1-180, two for the Sarmat, and six for
-  the Squall) in quick succession. Bursts of two to five big-far cannon reports
-  with stock clipped transients follow every 6.8–7.8 seconds while the firing
-  fleet is selected. CCU uses its own stock sound cues independently of
+  Once both enabled cues finish, one heavy `shell_out_big_far` report opens the
+  barrage. After a 1.5-second pause, one random `shell_out_big_far_01..04`
+  report plays per working barrel (one for the 1-180, two for the Sarmat, and
+  six for the Squall) in quick succession. Bursts of two to five big-far cannon
+  reports with stock clipped transients follow every 6.8–7.8 seconds while the
+  firing fleet is selected. CCU uses its own stock sound cues independently of
   the Allies `ally_sounds` setting.
 - Map visualization uses the native `Gfx_DrawWorldLine` primitive on the M11
   seam, not text glyphs. Each visible shell is a bright short tracer with a

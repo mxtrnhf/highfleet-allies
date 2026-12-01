@@ -95,7 +95,10 @@ const WIDE_MISS_INTERVAL: u32 = 10;
 // Opening ranging rounds: wide, hesitant misses before the battery finds the range.
 const RANGING_GROUND_ROUNDS: u32 = 4;
 const MAX_IN_FLIGHT: usize = 48;
-const WIND_ONLY_SECONDS: f64 = 1.4;
+/// `Media/Snd/ARTILLERY/incoming_whistle_1.ogg` is 3.44 s long. The warning round
+/// enters the viewport around 1.4 s and lands exactly as the cue ends.
+const INCOMING_WHISTLE_SECONDS: f64 = 3.44;
+const WARNING_SHELL_ENTRY_SECONDS: f64 = 1.4;
 const AFTERMATH_SECONDS: f64 = 1.8;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
@@ -992,7 +995,21 @@ unsafe fn replay_tick(now: f64) -> u8 {
     let play_wind = !raid.opening_started;
     if play_wind {
         raid.opening_started = true;
-        raid.next_at = now + WIND_ONLY_SECONDS;
+        // One cosmetic ranging round arrives before the barrage. It enters the
+        // viewport during the whistle and lands when the cue ends; the normal
+        // cadence then resumes.
+        let cue = raid.roll();
+        if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
+            raid.flights.push(Flight {
+                ground: true,
+                near_miss,
+                point,
+                fired_at: now + WARNING_SHELL_ENTRY_SECONDS,
+                lands_at: now + INCOMING_WHISTLE_SECONDS,
+                cue,
+            });
+        }
+        raid.next_at = now + INCOMING_WHISTLE_SECONDS;
     }
     let visible_total = raid
         .contacts
@@ -1027,8 +1044,10 @@ unsafe fn replay_tick(now: f64) -> u8 {
     drop(state);
 
     if play_wind {
-        // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI root.
+        // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI
+        // root; the whistle is timed to the warning round's flight so both end together.
         log::info!("CCU: shelling replay started: {visible_total} sampled hull impacts");
+        sound::shelling_incoming_whistle();
         sound::shelling_wind();
         fade_blackout_out(0.7);
     }
