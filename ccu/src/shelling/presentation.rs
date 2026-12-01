@@ -63,10 +63,11 @@ const TRACER_BODY_COLOR: u32 = 0x68_ff_6a_2e;
 const TRACER_HOT_COLOR: u32 = 0xa8_ff_b4_5a;
 const TRACER_CORE_COLOR: u32 = 0xe0_ff_f0_c8;
 
-// Global effect list (`DAT_1439e5fd8`/`DAT_1439e5fe0`) filled by FX_LoadParticle,
-// FX_CreateRegisteredWithFrameSets and FX_CreateFromMediaFile. Each node stores
-// previous/next links and the FX object at +0x10.
-const FX_LIST: usize = 0x1_439e_5fd8;
+// Global effect list filled by FX_LoadParticle, FX_CreateRegisteredWithFrameSets
+// and FX_CreateFromMediaFile. `DAT_1439e5fd8` holds the sentinel-node pointer and
+// `DAT_1439e5fe0` the element count. Each node stores previous/next links and the
+// FX object at +0x10.
+const FX_LIST_HEAD: usize = 0x1_439e_5fd8;
 const FX_LIST_COUNT: usize = 0x1_439e_5fe0;
 const FX_LIST_FIRST: usize = 0x08;
 const FX_NODE_NEXT: usize = 0x08;
@@ -474,7 +475,10 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
     if created == 0 {
         return;
     }
-    let Some(mut node) = rd::<usize>(FX_LIST + FX_LIST_FIRST) else {
+    let Some(head) = rd::<usize>(FX_LIST_HEAD) else {
+        return;
+    };
+    let Some(mut node) = rd::<usize>(head + FX_LIST_FIRST) else {
         return;
     };
     let mut bodies = [0usize; 8];
@@ -482,7 +486,7 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
     let mut first_owner = 0usize;
     let mut first_stage = i32::MIN;
     for _ in 0..created {
-        if node == 0 || node == FX_LIST {
+        if node == 0 || node == head {
             break;
         }
         let Some(fx) = rd::<usize>(node + FX_NODE_OBJECT) else {

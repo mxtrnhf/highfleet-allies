@@ -1,3 +1,11 @@
+# 0.2.8
+
+- Fix the global FX-list walk: `0x1439e5fd8` holds a pointer to the sentinel
+  node, not the sentinel itself. The old code read the list count as a node and
+  broke before scaling anything, which is why 0.2.6/0.2.7 changed no explosion
+  pixels and reported zero flash bodies. The 1% particle RGB/alpha and flash
+  light scale now reaches the effects created by each shelling impact.
+
 # 0.2.7
 
 - Log the first shelling impact's first FX owner and stage to diagnose why the
