@@ -1,3 +1,10 @@
+# 0.2.9
+
+- Randomize the shelling burst opacity/brightness per impact in the 0.30-0.60
+  range instead of using one fixed scale. The roll affects particle RGB/alpha
+  and the flash body light together, so consecutive impacts vary without
+  dropping to the diagnostic 1% value.
+
 # 0.2.8
 
 - Fix the global FX-list walk: `0x1439e5fd8` holds a pointer to the sentinel

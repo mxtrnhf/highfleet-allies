@@ -3,7 +3,7 @@
 
 use std::{
     cell::Cell,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
 use patchy_host::Condition;
@@ -88,9 +88,24 @@ const BODY_STAGE: usize = 0x8d8;
 const EXPLOSION_STAGE: i32 = 0x29;
 const MAX_SHELLING_FX_OBJECTS: usize = 32;
 // Shelling-only opacity/brightness. Ordinary explosions keep full stock values.
-const SHELLING_FX_OPACITY: f32 = 0.01;
+const SHELLING_FX_OPACITY_MIN: f32 = 0.3;
+const SHELLING_FX_OPACITY_MAX: f32 = 0.6;
 
+static FX_OPACITY_ROLL: AtomicU32 = AtomicU32::new(0);
 static FX_OPACITY_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Per-impact opacity/brightness scale in the configured range.
+fn shelling_fx_opacity(cue: u32) -> f32 {
+    let mut value = cue
+        ^ FX_OPACITY_ROLL
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_mul(0x9e37_79b1);
+    value ^= value >> 16;
+    value = value.wrapping_mul(0x7feb_352d);
+    value ^= value >> 15;
+    let unit = (value & 0xffff) as f32 / 65535.0;
+    SHELLING_FX_OPACITY_MIN + unit * (SHELLING_FX_OPACITY_MAX - SHELLING_FX_OPACITY_MIN)
+}
 
 thread_local! {
     // Scope audio suppression to our synchronous FX invocation, not all explosions in a raid.
@@ -432,6 +447,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
         26.0 + 10.0 * variation + 4.0 * intensity
     };
     let fx_count = rd::<usize>(FX_LIST_COUNT).unwrap_or(0);
+    let opacity = shelling_fx_opacity(cue);
     let _ = QUIET_IMPACT.try_with(|quiet| {
         let previous = quiet.replace(true);
         spawn(&point, 0.0, 0, size, 0.0, 0.0, 0, 41, 1.0);
@@ -450,11 +466,12 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
         }
         quiet.set(previous);
     });
-    reduce_shelling_fx_opacity(fx_count);
+    reduce_shelling_fx_opacity(fx_count, opacity);
     sound::shelling_impact(ground, intensity, cue);
 }
 
 /// Reduce the opacity and brightness of the stock explosion created by one shelling impact.
+/// `opacity` is the per-impact scale in `SHELLING_FX_OPACITY_MIN..=SHELLING_FX_OPACITY_MAX`.
 ///
 /// `FX_SpawnExplosionDebris` registers every new particle effect in the global FX list and
 /// attaches them to one stage-0x29 flash body. The call is synchronous and creates no other
@@ -465,7 +482,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
 /// Call on the game thread immediately after the synchronous stock spawn. The global FX list
 /// must be initialized and every new node/FX still alive; each pointer is readability-checked
 /// before the transient colour and light fields are borrowed and scaled. The objects stay game-owned.
-unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
+unsafe fn reduce_shelling_fx_opacity(count_before: usize, opacity: f32) {
     let Some(count_after) = rd::<usize>(FX_LIST_COUNT) else {
         return;
     };
@@ -503,7 +520,7 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
                 let address = fx + offset;
                 if let Some(value) = rd::<f32>(address) {
                     if value.is_finite() && value > 0.0 {
-                        (address as *mut f32).write_unaligned(value * SHELLING_FX_OPACITY);
+                        (address as *mut f32).write_unaligned(value * opacity);
                     }
                 }
             }
@@ -528,7 +545,7 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
                     let address = body + BODY_LIGHT_POWER;
                     if let Some(value) = rd::<f32>(address) {
                         if value.is_finite() && value > 0.0 {
-                            (address as *mut f32).write_unaligned(value * SHELLING_FX_OPACITY);
+                            (address as *mut f32).write_unaligned(value * opacity);
                         }
                     }
                 }
@@ -541,7 +558,7 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize) {
     }
     if !FX_OPACITY_LOGGED.swap(true, Ordering::Relaxed) {
         log::info!(
-            "CCU: shelling FX opacity {SHELLING_FX_OPACITY}: {created} new effects, {body_count} flash bodies, first owner={first_owner:#x}, stage={first_stage}"
+            "CCU: shelling FX opacity {opacity:.3}: {created} new effects, {body_count} flash bodies, first owner={first_owner:#x}, stage={first_stage}"
         );
     }
 }
