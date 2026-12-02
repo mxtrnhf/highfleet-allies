@@ -1,3 +1,14 @@
+# 0.2.56
+
+- Anchor the crate to the shelf instead of a hand-tuned room point: walk the
+  room's children for a native shell panel (`130MM_AP`, `180MM_AP`, `100MM_AP`,
+  `130MM_LG`, `180MM_LG`) and place the crate just right of its drawn width.
+  `supplyRoom` computes those panel positions itself, so the crate follows the
+  room art in every city.
+- Drop the inline `{animation=HGBB_ICON}` text cell: the shelf sprite already
+  draws the icon, so the tooltip showed two rings. The third line stays empty
+  and the icon fills it.
+
 # 0.2.55
 
 - Use the native tooltip box: a fixed 140x85 quad (20x12.14 room units) with

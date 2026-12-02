@@ -38,7 +38,19 @@ const _: () = {
 // before applying panel scale and offset. The native shell panels use the
 // same 1/7 conversion; the crate icon is drawn at natural size (scale 1.0).
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
-// Room (45, 33): the shell cluster and "14" crate on the supplies-room shelf.
+// Native shelf panels to borrow a shelf anchor from, best match first. Their
+// own positions come from `supplyRoom`, so the crate follows the room art in
+// every city instead of a hand-tuned anchor.
+const SHELF_PANELS: [&str; 5] = [
+    "ITEM_AMMO_130MM_AP",
+    "ITEM_AMMO_180MM_AP",
+    "ITEM_AMMO_100MM_AP",
+    "ITEM_AMMO_130MM_LG",
+    "ITEM_AMMO_180MM_LG",
+];
+// Gap between the native panel's right edge and our crate icon.
+const SHELF_GAP_UNITS: f32 = 3.0;
+// Fallback anchor used when no native panel is on the shelf.
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
 // The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
 // natural size: 1 unit per pixel, no upscaling.
@@ -156,7 +168,8 @@ unsafe extern "C" fn add_crate(room: usize) {
     if find(PURCHASE).is_some() {
         close_purchase();
     }
-    let position = CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
+    let position = shelf_anchor(room)
+        .unwrap_or_else(|| CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT));
     let [width, height] = CRATE_ICON_SIZE_UNITS;
     let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
     // Native shape: SUPPLIES_AMMO carries the always-visible shelf icon;
@@ -835,10 +848,77 @@ unsafe fn gui_position(element: usize) -> [f32; 2] {
     ]
 }
 
+/// Anchor for the HGBB crate: just right of a native shell panel on the shelf.
+///
+/// `supplyRoom` places each native ammo panel from the room's own screen
+/// coordinates, so borrowing a panel anchor keeps the crate on the shelf in
+/// every city. The offset clears the panel's drawn width plus our icon.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI being built on the game thread.
+unsafe fn shelf_anchor(room: usize) -> Option<[f32; 2]> {
+    let head = read::<usize>(room + offset_of!(Node, children));
+    if head == 0 || !plausible(head) {
+        return None;
+    }
+    let mut node = read::<usize>(head);
+    let mut best: Option<(usize, [f32; 2], f32)> = None;
+    let mut visited = 0;
+    while node != 0 && node != head && visited < 64 {
+        visited += 1;
+        let panel = read::<usize>(node + 0x10);
+        node = read::<usize>(node);
+        if !plausible(panel) || !gui::cstr_is(panel + gui::GUI_NAME, CRATE.to_bytes()) {
+            continue;
+        }
+        let kind = gui_string(panel, offset_of!(Gui, gui_s1));
+        let Some(rank) = SHELF_PANELS
+            .iter()
+            .position(|name| name.as_bytes() == kind.as_bytes())
+        else {
+            continue;
+        };
+        if best.is_none_or(|(kept, _, _)| rank < kept) {
+            let half_width = panel_half_width(panel);
+            best = Some((rank, gui_position(panel), half_width));
+        }
+    }
+    let (_, [x, y], half_width) = best?;
+    let half_icon = CRATE_ICON_SIZE_UNITS[0] / 2.0;
+    log::info!(
+        "CCU: HGBB shelf anchor {x:.2},{y:.2} + {:.2} units right of a native panel",
+        half_width + half_icon + SHELF_GAP_UNITS,
+    );
+    Some([x + half_width + half_icon + SHELF_GAP_UNITS, y])
+}
+
+/// Half the drawn width of a native panel's first background sprite, in room units.
+///
+/// # Safety
+/// `panel` is a live native GUI with a loaded background on the game thread.
+unsafe fn panel_half_width(panel: usize) -> f32 {
+    let begin = read::<usize>(panel + offset_of!(Body, sprites));
+    let end = read::<usize>(panel + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return 0.0;
+    }
+    let sprite = read::<usize>(begin);
+    if sprite == 0 {
+        return 0.0;
+    }
+    let natural = read::<f32>(sprite + 0x188);
+    let scale = read::<f32>(panel + offset_of!(Body, z)).max(1.0);
+    if !natural.is_finite() || natural <= 0.0 {
+        return 0.0;
+    }
+    natural * scale / 2.0 / SHOP_PIXELS_PER_UNIT
+}
+
 /// Build the native-style tooltip markup for the current stock.
 ///
 /// `Gui_BuildBuyAmmoPanel` builds name, calibre, an inline `{animation=}`
-/// icon cell and the count; the icon is a text cell, not a separate sprite.
+/// icon cell and the count. Our shelf icon is the sprite, so the third line is
+/// left empty and the icon fills it instead of drawing a second copy.
 fn offer_markup(crates_left: Option<u32>) -> String {
     let (price_line, count_line) = match crates_left {
         Some(0) => ("SOLD OUT".to_string(), "0 ".to_string()),
@@ -849,7 +929,7 @@ fn offer_markup(crates_left: Option<u32>) -> String {
         None => ("SHOP UNAVAILABLE".to_string(), String::new()),
     };
     format!(
-        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@5 {{animation=HGBB_ICON}} @ {count_line}",
+        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@5 @ {count_line}",
         hgbb_stock::CRATE_ROUNDS,
     )
 }
