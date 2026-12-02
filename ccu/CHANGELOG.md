@@ -1,3 +1,14 @@
+# 0.2.49
+
+- Clear `Body.gui` on the `SUPPLIES_AMMO` parent. `Body_PickAtPoint` only
+  converts the cursor into room space when `gui == 0` and `scalable == 0`;
+  leaving `gui = 1` is why hover never fired.
+- Clone a native `SUPPLIES_AMMO_ICON` child for the tooltip, keeping its native
+  translucent mesh box, font and text grid. The clone starts at opacity 0.0;
+  `mainMap` raises it on hover enter and lowers it on leave.
+- Rebuild the plain HGBB text grid with `Gui_LayoutText` after setting the
+  label.
+
 # 0.2.48
 
 - Move the custom icon to `Media/Tex_Extra` as a plain 64x64 texture

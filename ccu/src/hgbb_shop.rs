@@ -51,6 +51,8 @@ const HGBB_ICON_MARKER: &[u8] = b"Animation HGBB_ICON";
 const COPY_STRING: usize = 0x1_4000_56e0;
 const SET_BACKGROUND: usize = 0x1_4001_be50;
 const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
+const SERIALIZE_GUI: usize = 0x1_4019_0820;
+const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
@@ -164,11 +166,16 @@ unsafe extern "C" fn add_crate(room: usize) {
     ) else {
         return;
     };
+    // Native room items clear `gui`; Body_PickAtPoint only converts the cursor
+    // into room space when gui == 0 and scalable == 0.
+    (offer as *mut u8).add(offset_of!(Body, gui)).write(0);
     set_gui_string(offer, offset_of!(Gui, gui_s1), CRATE_MARKER);
     set_background(offer, c"HGBB_ICON");
     size_background(offer, width, height);
     scale_background_sprites(offer, CRATE_ICON_SCALE);
-    let Some(tooltip) = add_shop_element(
+    let tooltip = if let Some(native) = find_native_ammo_child() {
+        clone_tooltip(offer, native)
+    } else if let Some(manual) = add_shop_element(
         offer,
         CRATE_ICON,
         [0.0, -12.0],
@@ -180,12 +187,17 @@ unsafe extern "C" fn add_crate(room: usize) {
         false,
         5,
         1.0,
-    ) else {
+    ) {
+        set_background(manual, c"gui_std");
+        size_background(manual, 20.0, 10.0);
+        tint_background_sprites(manual, [0.25, 0.25, 0.25, 0.75]);
+        Some(manual)
+    } else {
+        None
+    };
+    let Some(tooltip) = tooltip else {
         return;
     };
-    set_background(tooltip, c"gui_std");
-    size_background(tooltip, 20.0, 10.0);
-    tint_background_sprites(tooltip, [0.25, 0.25, 0.25, 0.75]);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(tooltip, left);
     log::info!("CCU: HGBB crate attached to supplies room");
@@ -393,6 +405,23 @@ unsafe fn size_background(gui: usize, width: f32, height: f32) {
     draw(gui, width, height, -1);
 }
 
+/// Rebuild a GUI's text grid from a plain label.
+///
+/// # Safety
+/// `element` is a live native GUI on the game thread.
+unsafe fn layout_text(element: usize, label: &str) {
+    let mut native_string = [0u8; 0x20];
+    let copy: unsafe extern "C" fn(usize, *const u8, usize) -> usize =
+        std::mem::transmute(COPY_STRING);
+    copy(
+        native_string.as_mut_ptr() as usize,
+        label.as_ptr(),
+        label.len(),
+    );
+    let layout: unsafe extern "C" fn(usize, usize) = std::mem::transmute(GUI_LAYOUT_TEXT);
+    layout(element, native_string.as_mut_ptr() as usize);
+}
+
 /// Read one of the game's `EscadraString` fields for diagnostics.
 ///
 /// # Safety
@@ -463,6 +492,43 @@ unsafe fn tint_background_sprites(gui: usize, color: [f32; 4]) {
         }
         cursor += 8;
     }
+}
+
+/// Clone a native `SUPPLIES_AMMO_ICON` child into our parent.
+///
+/// The native child already has the translucent mesh box, text grid, font and
+/// sprite references. `ISerializable::Serialize` (0x140190820) is the same
+/// copy the native builder uses for its children. The clone starts hidden
+/// (opacity 0.0); `mainMap` raises it on hover and lowers it on leave.
+///
+/// # Safety
+/// `parent` and `native` are live GUIs on the game thread.
+unsafe fn clone_tooltip(parent: usize, native: usize) -> Option<usize> {
+    let control = gui::allocate_gui();
+    if control.is_null() {
+        return None;
+    }
+    let serialize: unsafe extern "C" fn(usize, usize, usize, usize) =
+        std::mem::transmute(SERIALIZE_GUI);
+    serialize(native, control as usize, 0, 0);
+    attach_child(parent, control);
+    let address = control as usize;
+    set_gui_string(address, offset_of!(Gui, identifier), CRATE_ICON);
+    set_gui_string(address, offset_of!(Gui, font), c"flash_large");
+    control
+        .add(offset_of!(Body, stage))
+        .cast::<i32>()
+        .write_unaligned(5);
+    control
+        .add(offset_of!(Body, opacity))
+        .cast::<f32>()
+        .write_unaligned(0.0);
+    control.add(offset_of!(Body, focusable)).write(0);
+    control.add(offset_of!(Gui, clickable)).write(0);
+    gui::move_gui_rect(address, [0.0, -12.0], [20.0, 10.0]);
+    gui::set_gui_active(address, true);
+    gui::load_gui(address);
+    Some(address)
 }
 
 /// Build one shop GUI element without the native shell initializer.
@@ -743,6 +809,27 @@ unsafe fn find_offer() -> Option<usize> {
     None
 }
 
+/// Find a native ammo panel's `SUPPLIES_AMMO_ICON` child to clone.
+///
+/// # Safety
+/// Game thread inside the live shop with no intervening GUI mutation.
+unsafe fn find_native_ammo_child() -> Option<usize> {
+    let scan = gui::scan_gui_list();
+    for &element in &scan.elements {
+        if !gui::cstr_is(element + gui::GUI_NAME, CRATE_ICON.to_bytes()) {
+            continue;
+        }
+        let parent = gui::master_node(element);
+        if parent != 0
+            && gui::cstr_is(parent + gui::GUI_NAME, CRATE.to_bytes())
+            && gui_string(parent, offset_of!(Gui, gui_s1)).as_bytes() != CRATE_MARKER.to_bytes()
+        {
+            return Some(element);
+        }
+    }
+    None
+}
+
 /// # Safety
 /// Game thread inside the live shop; the native lookup owns the registry walk.
 unsafe fn find(name: &CStr) -> Option<usize> {
@@ -771,6 +858,7 @@ unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
         None => "HGBB SHOP UNAVAILABLE".to_string(),
     };
     set_label(text, &label);
+    layout_text(text, &label);
     log::info!(
         "CCU: HGBB text set ({} bytes, active {})",
         label.len(),
