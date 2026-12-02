@@ -189,10 +189,11 @@ unsafe extern "C" fn add_crate(room: usize) {
     // The tooltip sits on the icon's own anchor, one stage lower, and starts
     // hidden at opacity 0.0. `mainMap` raises it on hover enter and the leave
     // branch lowers it again; both walk the children of a hovered SUPPLIES_AMMO.
+    // A child is placed relative to its parent, so (0, 0) is the icon's anchor.
     let Some(tooltip) = add_shop_element(
         offer,
         CRATE_ICON,
-        position,
+        [0.0, 0.0],
         [width, height],
         c"",
         c"",
@@ -221,6 +222,11 @@ unsafe extern "C" fn add_crate(room: usize) {
         .write_unaligned(0.0);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(tooltip, left);
+    log::info!(
+        "CCU: HGBB anchors room {room:x} parent {:?} tooltip {:?}",
+        gui_position(offer),
+        gui_position(tooltip),
+    );
     log::info!("CCU: HGBB crate attached to supplies room");
 }
 
@@ -794,6 +800,17 @@ unsafe fn set_label(element: usize, label: &str) {
     assign(element + offset_of!(Gui, text), label.as_ptr(), label.len());
 }
 
+/// Read a GUI's body position in room units.
+///
+/// # Safety
+/// `element` is a live native GUI on the game thread.
+unsafe fn gui_position(element: usize) -> [f32; 2] {
+    [
+        read::<f32>(element + offset_of!(Body, position_x)),
+        read::<f32>(element + offset_of!(Body, position_y)),
+    ]
+}
+
 /// Build the native-style tooltip markup for the current stock.
 fn offer_markup(crates_left: Option<u32>) -> String {
     let (price_line, count_line) = match crates_left {
@@ -835,5 +852,16 @@ unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
         width,
         height,
         read::<i32>(text + OFF_ACTIVE),
+    );
+    log::info!(
+        "CCU: HGBB box mesh radius {:.2} center {:.2},{:.2} rect {:.2}x{:.2} render {} color {:08x} opacity {:.2}",
+        read::<f32>(text + 0x20c),
+        read::<f32>(text + 0x210),
+        read::<f32>(text + 0x214),
+        read::<f32>(text + 0x218),
+        read::<f32>(text + 0x21c),
+        read::<u8>(text + offset_of!(Body, mesh_render)),
+        read::<u32>(text + offset_of!(Body, mesh_color)),
+        read::<f32>(text + offset_of!(Body, opacity)),
     );
 }

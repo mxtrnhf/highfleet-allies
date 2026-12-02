@@ -1,3 +1,12 @@
+# 0.2.54
+
+- Place the tooltip child at local (0, 0): a child body's position is added to
+  its parent's, so the icon anchor was applied twice and the tooltip landed a
+  full panel offset down and to the right.
+- Log the parent/tooltip anchors and the tooltip mesh (radius, centre, rect,
+  render flag, colour, opacity) so the remaining geometry can be checked from
+  the mod log.
+
 # 0.2.53
 
 - Build the HGBB tooltip as a native-shaped child instead of the failed
