@@ -1,3 +1,10 @@
+# 0.2.45
+
+- Use the custom `HGBB_ICON` animation for the shelf icon instead of the native
+  `sign_ammo_proxy` diagnostic fallback.
+- Keep the tooltip child visible like the native ammo panel. `opacity` at
+  0x8f8 is not the text/mesh alpha; the native child is visible with 0.0.
+
 # 0.2.44
 
 - Move the offer icon from the silver-bottle shelf to the shell cluster and

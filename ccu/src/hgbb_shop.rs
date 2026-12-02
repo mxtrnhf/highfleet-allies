@@ -158,7 +158,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         return;
     };
     set_gui_string(offer, offset_of!(Gui, gui_s1), CRATE_MARKER);
-    set_background(offer, c"sign_ammo_proxy");
+    set_background(offer, c"HGBB_ICON");
     scale_background_sprites(offer, CRATE_ICON_SCALE);
     let Some(tooltip) = add_shop_element(
         offer,
@@ -177,10 +177,6 @@ unsafe extern "C" fn add_crate(room: usize) {
     };
     set_background(tooltip, c"gui_std");
     tint_background_sprites(tooltip, [0.25, 0.25, 0.25, 0.75]);
-    (tooltip as *mut u8)
-        .add(offset_of!(Body, opacity))
-        .cast::<f32>()
-        .write_unaligned(0.0);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(tooltip, left);
     log::info!("CCU: HGBB crate attached to supplies room");
