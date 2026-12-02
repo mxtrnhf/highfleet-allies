@@ -54,12 +54,15 @@ overlay. After the simulation completes, the overlay fades out as the opening
 whistle starts. The replay shows the pre-barrage ships. The fixed shot gives
 most of the frame to the sky: 1,400 world units of headroom above the framed
 landscape, with sampled ground at 95% of the viewport height.
-The native impact effect supplies flash, smoke and flying debris. The replay
-scales each burst's smoke, sparks and fireballs to a random 70-100%
-opacity/brightness, biased toward the low end so near-full flashes are rare and
-distinct. Ground bursts also roll 0.5x, 1x or 2x visual size at equal odds; hull
-hits keep their size. The flash body's light stays stock, keeping the scene
-lighting vanilla; ordinary combat explosions are untouched.
+The native impact effect supplies flash, smoke and flying debris. Per-impact
+opacity/brightness scaling is currently paused
+(`SHELLING_FX_OPACITY_ENABLED = false`), so bursts keep stock FX colours; the
+walker and its `FX+0x1dc..+0x1f8` RGBA scale remain available for re-enabling.
+Ground bursts still roll 0.5x, 1x or 2x visual size at equal odds; hull hits
+keep their size. Foreground bursts promote their flash bodies to stage `0x30`
+so the generated ground sprite cannot hide them. The flash body's light stays
+stock, keeping the scene lighting vanilla; ordinary combat explosions are
+untouched.
 Cosmetic dirt strikes are organised as short salvo clusters that walk across
 the position in an elongated CEP pattern: each cluster lands three rounds at one range bracket,
 and consecutive brackets alternate short and long. A 0.75 hull-width silhouette
@@ -229,14 +232,18 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
   created.
 - `FX_SpawnExplosionDebris` registers each particle effect in the global FX
   list (`0x1439e5fd8`, count `0x1439e5fe0`) and links it to the stage-`0x29`
-  flash body. After the synchronous shelling spawn, the replay scales the
+  flash body. After the synchronous shelling spawn, the replay can scale the
   new FX objects' base and target RGB/alpha fields
   (`+0x1dc..+0x1e8`/`+0x1ec..+0x1f8`) by a per-impact random 0.70-1.00 scale,
   biased low with a squared unit roll; the list delta bounds the walk, so no
-  effect from another scene is touched. Ground hits scale the spawn size by
-  `0.5x/1x/2x` before drawing. The stage-0x29 flash body's light power
-  (`+0x92c`) stays stock so the scene light grid is unchanged. Body opacity is
-  also left stock: scaling it amplified the flash instead of dimming it.
+  effect from another scene is touched. That scaling is gated off in
+  `SHELLING_FX_OPACITY_ENABLED` while the depth read is tuned. Ground hits
+  scale the spawn size by `0.5x/1x/2x` before drawing. Foreground hits promote
+  the stage-`0x29` flash body to `0x30` so the stage-`0x2a` ground bodies draw
+  underneath them; far/mid/near keep the stock ground occlusion. The flash
+  body's light power (`+0x92c`) stays stock so the scene light grid is
+  unchanged. Body opacity is also left stock: scaling it amplified the flash
+  instead of dimming it.
 - The raid's HE approximation uses the rule documented in
   `hf_notes/docs/findings/combat/explosion-damage-1151-vs-1163.md` and
   `hf_notes/docs/findings/combat/blast-and-penetration.md`: stock 180 mm

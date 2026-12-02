@@ -1,3 +1,15 @@
+# 0.2.22
+
+- Pause the per-impact opacity/brightness scaling. `SHELLING_FX_OPACITY_ENABLED`
+  is now `false`, so the shelling burst keeps stock FX colours and alpha. The
+  mechanism is retained: the walker finds exactly the FX objects created by the
+  synchronous spawn from the global FX-list count delta and scales their base
+  and target RGBA at `FX+0x1dc..+0x1f8`; re-enable the gate to restore it.
+- Draw foreground bursts above the generated ground bodies. Foreground impacts
+  promote their flash owner bodies from the stock explosion stage `0x29` to
+  `0x30`, so the terrain sprite no longer hides the low strip explosions.
+  Far/mid/near keep the stock ground occlusion.
+
 # 0.2.21
 
 - Add a fourth, foreground depth band for the low dark strip in front of the

@@ -3,6 +3,7 @@
 
 use std::{
     cell::Cell,
+    mem::size_of,
     sync::atomic::{AtomicBool, AtomicU32, Ordering},
 };
 
@@ -91,12 +92,21 @@ const MAX_SHELLING_FX_OBJECTS: usize = 32;
 // Shelling-only particle opacity/brightness. Ordinary explosions keep full stock values.
 const SHELLING_FX_OPACITY_MIN: f32 = 0.7;
 const SHELLING_FX_OPACITY_MAX: f32 = 1.0;
+/// Paused while the depth read is tuned. Re-enabling this scales the base/target
+/// RGBA of the FX objects created by the synchronous shelling spawn
+/// (`FX+0x1dc..+0x1f8`) by `shelling_fx_opacity(cue) * depth.fx_opacity()`.
+/// The walker identifies those objects from the global FX-list count delta and
+/// only touches effects created by this one impact.
+const SHELLING_FX_OPACITY_ENABLED: bool = false;
+/// Draw foreground bursts above the generated ground bodies (ground is 0x2a).
+const FOREGROUND_STAGE: i32 = 0x30;
 // Ground bursts pick one of these at equal odds.
 const GROUND_SIZE_SCALES: [f32; 3] = [0.5, 1.0, 2.0];
 
 static FX_OPACITY_ROLL: AtomicU32 = AtomicU32::new(0);
 static GROUND_SIZE_ROLL: AtomicU32 = AtomicU32::new(0);
 static FX_OPACITY_LOGGED: AtomicBool = AtomicBool::new(false);
+static FOREGROUND_STAGE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Per-impact particle opacity/brightness scale. Squaring the unit roll biases the
 /// result toward the low end, leaving the near-1.0 flashes rare and distinct.
@@ -619,7 +629,11 @@ pub(super) unsafe fn impact(
         size *= depth.fx_size();
     }
     let fx_count = rd::<usize>(FX_LIST_COUNT).unwrap_or(0);
-    let opacity = shelling_fx_opacity(cue) * depth.fx_opacity();
+    let opacity = if SHELLING_FX_OPACITY_ENABLED {
+        shelling_fx_opacity(cue) * depth.fx_opacity()
+    } else {
+        1.0
+    };
     let _ = QUIET_IMPACT.try_with(|quiet| {
         let previous = quiet.replace(true);
         spawn(&point, 0.0, 0, size, 0.0, 0.0, 0, 41, 1.0);
@@ -638,7 +652,12 @@ pub(super) unsafe fn impact(
         }
         quiet.set(previous);
     });
-    reduce_shelling_fx_opacity(fx_count, opacity);
+    if SHELLING_FX_OPACITY_ENABLED {
+        reduce_shelling_fx_opacity(fx_count, opacity);
+    }
+    if depth == Depth::Foreground {
+        promote_shelling_fx_stage(fx_count, FOREGROUND_STAGE);
+    }
     if opening {
         sound::shelling_opening_impact(cue);
     } else {
@@ -731,6 +750,62 @@ unsafe fn reduce_shelling_fx_opacity(count_before: usize, opacity: f32) {
         log::info!(
             "CCU: shelling particle opacity {opacity:.3}: {created} new effects, {body_count} flash bodies, first owner={first_owner:#x}, stage={first_stage}"
         );
+    }
+}
+
+/// Move the flash bodies created by one synchronous shelling impact to a higher
+/// render stage. Foreground bursts sit below the generated ground bodies, and
+/// the stock explosion stage (`0x29`) draws before the ground stage (`0x2a`), so
+/// without this the terrain sprite hides the burst. The FX-list delta bounds the
+/// walk, so no effect from another scene is touched.
+///
+/// # Safety
+/// Call on the game thread immediately after the synchronous spawn. Every new
+/// node/FX/body is readability-checked before its scalar stage field is written;
+/// the objects remain game-owned.
+unsafe fn promote_shelling_fx_stage(count_before: usize, stage: i32) {
+    let Some(count_after) = rd::<usize>(FX_LIST_COUNT) else {
+        return;
+    };
+    let created = count_after
+        .saturating_sub(count_before)
+        .min(MAX_SHELLING_FX_OBJECTS);
+    if created == 0 {
+        return;
+    }
+    let Some(head) = rd::<usize>(FX_LIST_HEAD) else {
+        return;
+    };
+    let Some(mut node) = rd::<usize>(head + FX_LIST_FIRST) else {
+        return;
+    };
+    let mut promoted = 0;
+    for _ in 0..created {
+        if node == 0 || node == head {
+            break;
+        }
+        let Some(fx) = rd::<usize>(node + FX_NODE_OBJECT) else {
+            break;
+        };
+        let next = rd::<usize>(node + FX_NODE_NEXT);
+        if fx != 0 && readable_span(fx, FX_OBJECT_BYTES) {
+            if let Some(body) = rd::<usize>(fx + FX_OWNER_BODY) {
+                if body != 0
+                    && readable_span(body, BODY_STAGE + size_of::<i32>())
+                    && read::<i32>(body + BODY_STAGE) == EXPLOSION_STAGE
+                {
+                    ((body + BODY_STAGE) as *mut i32).write_unaligned(stage);
+                    promoted += 1;
+                }
+            }
+        }
+        let Some(next) = next else {
+            break;
+        };
+        node = next;
+    }
+    if promoted != 0 && !FOREGROUND_STAGE_LOGGED.swap(true, Ordering::Relaxed) {
+        log::info!("CCU: foreground shelling FX promoted to stage {stage:#x} ({promoted} bodies)");
     }
 }
 
