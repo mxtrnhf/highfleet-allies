@@ -1,3 +1,10 @@
+# 0.2.34
+
+- Revert the initializer ABI experiment that crashed the game at
+  `0x14016a463`. The shop controls use the original 12-argument call again.
+  The single direct-child offer layout and the Midground7 icon asset remain.
+- Restore the v0.2.31 DLL in the test install while this build is validated.
+
 # 0.2.33
 
 - Correct the GUI shell initializer to the 14-slot native frame: four

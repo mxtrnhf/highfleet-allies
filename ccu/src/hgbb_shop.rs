@@ -363,17 +363,15 @@ unsafe fn add_control(
         [c"", c"", c"", c"dinpro_14_bold"]
     };
     attach_child(parent, control);
-    let init: gui::GuiShellInitFn =
+    let init: gui::GuiInitFn =
         std::mem::transmute(read::<usize>(read::<usize>(control as usize) + 0x2c0));
     init(
         control,
         name.as_ptr().cast(),
-        std::ptr::null(),
-        std::ptr::null(),
-        width,
-        height,
         x,
         y,
+        width,
+        height,
         c"".as_ptr().cast(),
         background.as_ptr().cast(),
         focus.as_ptr().cast(),
