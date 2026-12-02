@@ -173,7 +173,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         1.0,
     ) {
         set_background(icon, c"sign_ammo_proxy");
-        scale_background_sprites(icon, CRATE_ICON_SCALE / SHOP_PIXELS_PER_UNIT);
+        scale_background_sprites(icon, CRATE_ICON_SCALE);
     }
     let Some(text) = add_shop_element(
         room,

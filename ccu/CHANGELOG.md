@@ -1,3 +1,9 @@
+# 0.2.42
+
+- Scale the icon sprite by 1.4 instead of 1/7 x 1.4. The native animation is
+  53 x 54 pixels and the control box is 10.6 x 10.8 room units, so the sprite
+  was 7x too small.
+
 # 0.2.41
 
 - Attach the icon with the native `SetBackground_` (0x14001be50), the same call
