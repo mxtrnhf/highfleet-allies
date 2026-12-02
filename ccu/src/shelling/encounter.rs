@@ -96,8 +96,10 @@ const WIDE_MISS_INTERVAL: u32 = 10;
 const RANGING_GROUND_ROUNDS: u32 = 4;
 const MAX_IN_FLIGHT: usize = 48;
 /// `Media/Snd/ARTILLERY/incoming_whistle_1.ogg` is 3.44 s long. The warning round
-/// enters the viewport around 1.4 s and lands exactly as the cue ends.
+/// enters the viewport around 1.4 s and now lands 0.2 s before the cue tail so
+/// the opening blast is not masked by the fade.
 const INCOMING_WHISTLE_SECONDS: f64 = 3.44;
+const WARNING_IMPACT_SECONDS: f64 = INCOMING_WHISTLE_SECONDS - 0.2;
 const WARNING_SHELL_ENTRY_SECONDS: f64 = 1.4;
 const AFTERMATH_SECONDS: f64 = 1.8;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
@@ -1009,11 +1011,11 @@ unsafe fn replay_tick(now: f64) -> u8 {
                 opening: true,
                 point,
                 fired_at: now + WARNING_SHELL_ENTRY_SECONDS,
-                lands_at: now + INCOMING_WHISTLE_SECONDS,
+                lands_at: now + WARNING_IMPACT_SECONDS,
                 cue,
             });
         }
-        raid.next_at = now + INCOMING_WHISTLE_SECONDS;
+        raid.next_at = now + WARNING_IMPACT_SECONDS;
     }
     let visible_total = raid
         .contacts

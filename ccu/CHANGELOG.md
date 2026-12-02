@@ -1,3 +1,9 @@
+# 0.2.14
+
+- Land the warning round 0.2 s earlier, at 3.24 s instead of 3.44 s, so the
+  opening blast is not masked by the whistle's fade. Entry stays around 1.4 s,
+  which shortens the visible descent.
+
 # 0.2.13
 
 - Make tactical barrage impacts bassier and louder: misses and hull hits now

@@ -70,10 +70,10 @@ use the original approach angle. The raid log counts ground bursts near the
 ships. The replay opens with a few wide ranging rounds, holds the first real
 hits for the middle of the barrage, and groups them into short brackets before
 a quiet aftermath. Before the first ranging cluster, one warning round enters
-the viewport about 1.4 s after the replay opens and lands exactly as its
-3.44-second `incoming_whistle_1.ogg` cue ends; that opening blast is visibly
-larger and uses a heavier three-layer bass impact. The ordinary barrage then
-resumes. The replay samples up to 180 ground strikes. Misses are
+the viewport about 1.4 s after the replay opens and lands at 3.24 s, 0.2 s
+before its 3.44-second `incoming_whistle_1.ogg` cue ends. That opening blast is
+visibly larger and uses a heavier three-layer bass impact. The ordinary barrage
+then resumes. The replay samples up to 180 ground strikes. Misses are
 cosmetic and do not consume an effective strategic hit. Cosmetic misses use
 smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
 with an uneven human-paced pause between groups. The replay uses a sample
