@@ -449,7 +449,7 @@ unsafe fn ground_point(x: f32) -> Option<Point> {
 /// # Safety
 /// Game-thread raid tick with the native world and effects manager initialized. `point` is a
 /// finite world coordinate. The stock effect routine owns all objects it creates.
-pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32) {
+pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32, opening: bool) {
     // ABI from World_ThermalPass at 0x140128aee. The +0x10 request field controls
     // visual size; the last float is the light's z. Kind 0 is an ordinary burst.
     let spawn: unsafe extern "C" fn(*const Point, f32, i32, f32, f32, f32, u8, i32, f32) =
@@ -462,8 +462,13 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
     } else {
         26.0 + 10.0 * variation + 4.0 * intensity
     };
-    if ground {
+    if ground && !opening {
         size *= ground_size_scale(cue);
+    }
+    // The warning round is the first thing the scene shows; give it a fixed,
+    // noticeably larger blast so the opening hit lands with the whistle.
+    if opening {
+        size *= 2.5;
     }
     let fx_count = rd::<usize>(FX_LIST_COUNT).unwrap_or(0);
     let opacity = shelling_fx_opacity(cue);
@@ -473,7 +478,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
         // A second plume breaks up identical silhouettes on heavy ground hits and
         // adds weight to real hull impacts.
         let plume = if ground {
-            intensity > 0.7 && (cue & 1) == 0
+            opening || (intensity > 0.7 && (cue & 1) == 0)
         } else {
             (cue & 3) == 0
         };
@@ -486,7 +491,11 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
         quiet.set(previous);
     });
     reduce_shelling_fx_opacity(fx_count, opacity);
-    sound::shelling_impact(ground, intensity, cue);
+    if opening {
+        sound::shelling_opening_impact(cue);
+    } else {
+        sound::shelling_impact(ground, intensity, cue);
+    }
 }
 
 /// Reduce the opacity and brightness of the stock explosion particles created by one shelling

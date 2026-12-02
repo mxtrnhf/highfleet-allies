@@ -103,8 +103,9 @@ const AFTERMATH_SECONDS: f64 = 1.8;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
 // Increase FLIGHT_SECONDS_BASE for slower, more readable descending shells; decrease for faster shells.
-const FLIGHT_SECONDS_BASE: f64 = 0.85;
-const FLIGHT_JITTER_SECONDS: f64 = 0.20;
+// The warning round bypasses these and keeps its own whistle-synced timing.
+const FLIGHT_SECONDS_BASE: f64 = 0.60;
+const FLIGHT_JITTER_SECONDS: f64 = 0.12;
 /// Repeating salvo-size rhythm: single ranging round, followed by heavy overlapping battery volleys.
 const SALVO_PATTERN: [u8; 7] = [1, 4, 6, 3, 7, 5, 6];
 
@@ -137,6 +138,8 @@ impl Bombardment {
 struct Flight {
     ground: bool,
     near_miss: bool,
+    /// The early warning/ranging round; it gets the heavier opening impact.
+    opening: bool,
     point: Point,
     fired_at: f64,
     lands_at: f64,
@@ -1003,6 +1006,7 @@ unsafe fn replay_tick(now: f64) -> u8 {
             raid.flights.push(Flight {
                 ground: true,
                 near_miss,
+                opening: true,
                 point,
                 fired_at: now + WARNING_SHELL_ENTRY_SECONDS,
                 lands_at: now + INCOMING_WHISTLE_SECONDS,
@@ -1053,7 +1057,13 @@ unsafe fn replay_tick(now: f64) -> u8 {
     }
     for flight in landed.into_iter().flatten() {
         if flight.point.iter().all(|coordinate| coordinate.is_finite()) {
-            presentation::impact(flight.point, flight.ground, intensity, flight.cue);
+            presentation::impact(
+                flight.point,
+                flight.ground,
+                intensity,
+                flight.cue,
+                flight.opening,
+            );
         }
     }
     1
@@ -1114,6 +1124,7 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
         raid.flights.push(Flight {
             ground,
             near_miss,
+            opening: false,
             point,
             fired_at: now,
             lands_at,

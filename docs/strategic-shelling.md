@@ -71,7 +71,8 @@ ships. The replay opens with a few wide ranging rounds, holds the first real
 hits for the middle of the barrage, and groups them into short brackets before
 a quiet aftermath. Before the first ranging cluster, one warning round enters
 the viewport about 1.4 s after the replay opens and lands exactly as its
-3.44-second `incoming_whistle_1.ogg` cue ends; the ordinary barrage then
+3.44-second `incoming_whistle_1.ogg` cue ends; that opening blast is visibly
+larger and uses a heavier three-layer bass impact. The ordinary barrage then
 resumes. The replay samples up to 180 ground strikes. Misses are
 cosmetic and do not consume an effective strategic hit. Cosmetic misses use
 smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
@@ -87,6 +88,9 @@ Zero-HP parts use silent native removal; a critical loss can kill a ship.
 No player ship is deployed, and no campaign missile is spawned or consumed.
 The tactical mix is deliberately much louder, with frequent stock samples
 whose transients are already clipped, mixed with metal impacts and cracks.
+The barrage palette is now bass-heavy: ground misses use `explosion_big_far`,
+hull hits layer `explosion_big` with `explosion_med_far`, and both are pitched
+down so the impacts carry weight at the spectator camera distance.
 
 After the replay, the stock BLACK overlay fades the scene to black over one
 second, then the video task presents a fully black frame before the game thread

@@ -1,3 +1,15 @@
+# 0.2.13
+
+- Make tactical barrage impacts bassier and louder: misses and hull hits now
+  draw from the `explosion_big_far` / `explosion_med_far` family at a lowered
+  pitch, and a low echo rolls under every other landing.
+- Give the early warning round a heavier opening blast: a doubled visual size,
+  a guaranteed second plume, and a dedicated three-layer bass impact that sits
+  clearly above the ordinary barrage.
+- Speed up the tactical barrage shells: the normal descent is now 0.60 s
+  (was 0.85 s) with 0.12 s of jitter. The warning round keeps its whistle-synced
+  timing.
+
 # 0.2.12
 
 - Open every barrage with one heavy cannon report, pause 1.5 s, then play the

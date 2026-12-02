@@ -40,17 +40,20 @@ const SHELL_WINDUP_VOLUME: f32 = 52.0;
 const INCOMING_WHISTLE_VOLUME: f32 = 62.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
 const RAID_WIND_VOLUME: f32 = 38.0;
+// Bass-heavy stock palette for the tactical barrage. The old small/medium-far
+// samples read thin at the replay's camera distance, so misses and hull hits now
+// both use the big-far family and a lowered pitch.
 const SND_RAID_DISTANT: [&[u8]; 4] = [
-    b"explosion_small_far_01\0",
-    b"explosion_small_far_02\0",
-    b"explosion_small_far_03\0",
-    b"explosion_small_far_04\0",
+    b"explosion_big_far_01\0",
+    b"explosion_big_far_02\0",
+    b"explosion_big_far_03\0",
+    b"explosion_big_far_04\0",
 ];
 const SND_RAID_CRACK: [&[u8]; 4] = [
-    b"explosion_med_01\0",
-    b"explosion_med_02\0",
-    b"explosion_med_03\0",
-    b"explosion_med_04\0",
+    b"explosion_med_far_01\0",
+    b"explosion_med_far_02\0",
+    b"explosion_med_far_03\0",
+    b"explosion_med_far_04\0",
 ];
 const SND_RAID_METAL: [&[u8]; 2] = [b"metall_hit_01\0", b"metall_hit_02\0"];
 // These stock WAVs contain flat-topped transients at the start. Use the clipped
@@ -157,32 +160,59 @@ pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32) {
     }
     let variant = (cue >> 8) as usize;
     let strength = ((cue >> 16) & 0xff) as f32 / 255.0;
-    let pitch = 0.86 + ((cue >> 24) & 0xff) as f32 * (0.32 / 255.0);
-    // Misses stay muffled and quiet; hull hits keep the full palette and sit clearly
-    // above the ground rumble. New samples can be slotted into these tiers later.
+    // Push the whole palette down so the barrage reads as heavy ordnance. The
+    // stock samples already carry most of their energy below 150 Hz; the lower
+    // pitch lengthens and deepens that body instead of adding a second layer.
+    let pitch = 0.68 + ((cue >> 24) & 0xff) as f32 * (0.20 / 255.0);
+    // Misses stay below hull hits, but both tiers now use bass-heavy samples.
     let (sample, gain) = if ground {
         match cue & 15 {
-            0 => return,
-            1..=7 => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 48.0),
-            8..=12 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 60.0),
-            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 44.0),
+            0..=1 => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 60.0),
+            2..=8 => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 68.0),
+            9..=12 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 78.0),
+            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 64.0),
         }
     } else {
         match cue & 15 {
-            0..=7 => (SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()], 102.0),
-            8..=9 => (SND_RAID_METAL[variant % SND_RAID_METAL.len()], 92.0),
-            10..=13 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 96.0),
-            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 76.0),
+            0..=7 => (SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()], 112.0),
+            8..=9 => (SND_RAID_METAL[variant % SND_RAID_METAL.len()], 104.0),
+            10..=13 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 108.0),
+            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 92.0),
         }
     };
     let _ = play_sfx_silent(sample, gain + 10.0 * strength + 8.0 * intensity, pitch);
-    // Layer a restrained low-end rolling echo on heavier hits so salvos rumble across the basin.
-    if ((cue >> 5) & 3) == 0 && gain >= 90.0 {
-        let rumble_pitch = 0.78 + ((cue >> 19) & 0x3f) as f32 * (0.12 / 63.0);
+    // Roll a low echo under every other landing so salvos keep rumbling across
+    // the basin instead of stopping at the sample tail.
+    if ((cue >> 5) & 1) == 0 {
+        let rumble_pitch = 0.58 + ((cue >> 19) & 0x3f) as f32 * (0.12 / 63.0);
         let _ = play_sfx_silent(
             SND_SHELL_RUMBLE[variant % SND_SHELL_RUMBLE.len()],
-            44.0 + 10.0 * intensity,
+            52.0 + 12.0 * intensity,
             rumble_pitch,
         );
     }
+}
+
+/// The warning round's impact. Two bass layers plus a deep tail make the first
+/// shell clearly heavier than the rounds that follow.
+pub(crate) unsafe fn shelling_opening_impact(cue: u32) {
+    if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
+        return;
+    }
+    let variant = (cue >> 3) as usize;
+    let _ = play_sfx_silent(
+        SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()],
+        116.0,
+        0.66,
+    );
+    let _ = play_sfx_silent(
+        SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()],
+        92.0,
+        0.58,
+    );
+    let _ = play_sfx_silent(
+        SND_SHELL_RUMBLE[(variant + 2) % SND_SHELL_RUMBLE.len()],
+        70.0,
+        0.52,
+    );
 }
