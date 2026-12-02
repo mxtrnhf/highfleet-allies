@@ -1,3 +1,9 @@
+# 0.2.15
+
+- Raise the warning round's literal descent speed by 1.325x. Entry stays at
+  1.4 s and the same 2.04 s descent now takes 1.54 s, so the round lands at
+  2.94 s, another 0.3 s earlier than 0.2.14.
+
 # 0.2.14
 
 - Land the warning round 0.2 s earlier, at 3.24 s instead of 3.44 s, so the

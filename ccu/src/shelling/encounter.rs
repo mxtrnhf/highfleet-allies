@@ -96,11 +96,13 @@ const WIDE_MISS_INTERVAL: u32 = 10;
 const RANGING_GROUND_ROUNDS: u32 = 4;
 const MAX_IN_FLIGHT: usize = 48;
 /// `Media/Snd/ARTILLERY/incoming_whistle_1.ogg` is 3.44 s long. The warning round
-/// enters the viewport around 1.4 s and now lands 0.2 s before the cue tail so
-/// the opening blast is not masked by the fade.
+/// enters the viewport around 1.4 s; its 2.04 s descent is then shortened by this
+/// literal speed multiplier so it lands 0.5 s before the cue tail.
 const INCOMING_WHISTLE_SECONDS: f64 = 3.44;
-const WARNING_IMPACT_SECONDS: f64 = INCOMING_WHISTLE_SECONDS - 0.2;
 const WARNING_SHELL_ENTRY_SECONDS: f64 = 1.4;
+const WARNING_SHELL_SPEED: f64 = 1.325;
+const WARNING_IMPACT_SECONDS: f64 = WARNING_SHELL_ENTRY_SECONDS
+    + (INCOMING_WHISTLE_SECONDS - WARNING_SHELL_ENTRY_SECONDS) / WARNING_SHELL_SPEED;
 const AFTERMATH_SECONDS: f64 = 1.8;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
