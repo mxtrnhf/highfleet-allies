@@ -39,7 +39,6 @@ const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [434.0, 126.0];
 const CRATE_SIZE_PIXELS: [f32; 2] = [154.0, 196.0];
 const CRATE_ICON_SCALE: f32 = 1.4;
-const CRATE_BOX_COLOR: u32 = 0x77000000;
 const CRATE_ICON_ANIMATION: &str = "HGBB_ICON";
 // `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
 // absent, so the icon lives in that free slot and needs no game-file edit.
@@ -139,32 +138,12 @@ unsafe extern "C" fn add_crate(room: usize) {
     }
     let position = CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
     let [width, height] = CRATE_SIZE_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
-    let Some(crate_gui) = add_control(room, CRATE, position, [width, height]) else {
+    // One direct room child, built without the stack-argument initializer.
+    let Some(crate_gui) = add_offer(room, position, [width, height]) else {
         return;
     };
-    // Keep the offer as one direct room child, like Ammo Extended's proven shop
-    // grid. A grandchild label was never drawn by the room pass.
-    crate_gui.add(offset_of!(Body, mesh_render)).write(1);
-    crate_gui
-        .add(offset_of!(Body, mesh_color))
-        .cast::<u32>()
-        .write_unaligned(CRATE_BOX_COLOR);
-    crate_gui
-        .add(offset_of!(Body, stage))
-        .cast::<i32>()
-        .write_unaligned(4);
-    crate_gui
-        .add(offset_of!(Gui, font_scale))
-        .cast::<f32>()
-        .write_unaligned(CRATE_ICON_SCALE);
-    crate_gui
-        .add(offset_of!(Gui, align))
-        .cast::<i32>()
-        .write_unaligned(SHOP_CENTER_ALIGN);
-    gui::move_gui_rect(crate_gui as usize, position, [width, height]);
-    gui::set_gui_active(crate_gui as usize, true);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
-    set_offer_label(crate_gui as usize, left);
+    set_offer_label(crate_gui, left);
     log::info!("CCU: HGBB crate attached to supplies room");
 }
 
@@ -319,6 +298,93 @@ unsafe fn attach_child(parent: usize, control: *mut u8) {
     let attach: unsafe extern "C" fn(usize, *mut u8, usize, usize) =
         std::mem::transmute(read::<usize>(read::<usize>(parent) + 0x50));
     attach(parent, control, 0, 0);
+}
+
+/// Copy a C string into one of the game's `EscadraString` fields.
+///
+/// # Safety
+/// `element + offset` is a live, initialized native string on the game thread.
+unsafe fn set_gui_string(element: usize, offset: usize, value: &CStr) {
+    let assign: unsafe extern "C" fn(usize, *const u8, usize) -> usize =
+        std::mem::transmute(COPY_STRING);
+    assign(
+        element + offset,
+        value.as_ptr().cast(),
+        value.to_bytes().len(),
+    );
+}
+
+/// Build the HGBB offer without the native shell initializer.
+///
+/// The 12/14-slot initializer takes stack arguments, which are unreliable from
+/// a Patchy callback. The GUI constructor already supplies the object and all
+/// string/vector headers; the fields the initializer would write are set
+/// directly here, and `GUI::Load` resolves the `gui_std` background and font.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI on the game thread.
+unsafe fn add_offer(room: usize, position: [f32; 2], [width, height]: [f32; 2]) -> Option<usize> {
+    let control = gui::allocate_gui();
+    if control.is_null() {
+        return None;
+    }
+    attach_child(room, control);
+    let address = control as usize;
+    set_gui_string(address, offset_of!(Gui, identifier), CRATE);
+    set_gui_string(address, offset_of!(Gui, backname), c"gui_std");
+    set_gui_string(address, offset_of!(Gui, backname_focus), c"gui_std_focus");
+    set_gui_string(address, offset_of!(Gui, backname_use), c"gui_std_click");
+    set_gui_string(address, offset_of!(Gui, font), c"flash_large");
+    control
+        .add(offset_of!(Body, meta))
+        .cast::<u64>()
+        .write_unaligned(0x8000000000000);
+    control.add(offset_of!(Body, scalable)).write(0);
+    control.add(offset_of!(Body, gui)).write(1);
+    control
+        .add(offset_of!(Body, ambient))
+        .cast::<f32>()
+        .write_unaligned(1.0);
+    control
+        .add(offset_of!(Body, help_index))
+        .cast::<i32>()
+        .write_unaligned(1);
+    control.add(offset_of!(Body, dragable)).write(0);
+    control.add(offset_of!(Body, selectable)).write(0);
+    control.add(offset_of!(Body, renderlines)).write(0);
+    control
+        .add(offset_of!(Body, shadow))
+        .cast::<f32>()
+        .write_unaligned(0.0);
+    control
+        .add(offset_of!(Body, layer))
+        .cast::<i32>()
+        .write_unaligned(0);
+    control.add(offset_of!(Body, focusable)).write(1);
+    control.add(offset_of!(Gui, clickable)).write(1);
+    control
+        .add(offset_of!(Body, opacity))
+        .cast::<f32>()
+        .write_unaligned(1.0);
+    control
+        .add(offset_of!(Gui, font_scale))
+        .cast::<f32>()
+        .write_unaligned(CRATE_ICON_SCALE);
+    control
+        .add(offset_of!(Gui, align))
+        .cast::<i32>()
+        .write_unaligned(SHOP_CENTER_ALIGN);
+    control
+        .add(offset_of!(Gui, text_color))
+        .cast::<u32>()
+        .write_unaligned(0xffe2d7b3);
+    control
+        .add(offset_of!(Body, stage))
+        .cast::<i32>()
+        .write_unaligned(4);
+    gui::move_gui_rect(address, position, [width, height]);
+    gui::set_gui_active(address, true);
+    Some(address)
 }
 
 /// # Safety

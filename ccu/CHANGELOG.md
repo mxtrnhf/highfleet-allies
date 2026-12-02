@@ -1,3 +1,13 @@
+# 0.2.35
+
+- Build the HGBB offer without the native shell initializer. Patchy callbacks
+  cannot reliably pass stack arguments to game functions, so the offer's
+  identifier, text, `gui_std`/focus/pressed names, font, scale, alignment,
+  flags and stage are written directly into the constructed GUI. `GUI::Load`
+  then resolves the background and font.
+- This keeps the single direct-room-child layout and the Midground7 icon asset
+  while avoiding the stack-argument call that crashed v0.2.33.
+
 # 0.2.34
 
 - Revert the initializer ABI experiment that crashed the game at
