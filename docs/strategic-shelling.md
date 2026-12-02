@@ -226,10 +226,11 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
 - Vanilla 180 mm HE shells (`FireShell` case `0x19`) spawn with
   `lightPower = 10000`, the warm light colour `(1.0, 0.9843, 0.8235)` and a
   fast fade (`Body_InitializeCannonShell`, `0x140052a80`). The spectator
-  tracer draws a short red-orange bloom with a deep halo and a small white-hot
-  core, matching how the stock projectile reads in tactical combat rather than
-  a long glowing streak; there is no wake, and no damaging projectile is
-  created.
+  tracer draws a long red-orange capsule with a deep halo and a small white-hot
+  core. Its length is fixed in screen pixels (58 px before depth scaling) and
+  divided by the live camera zoom, and each colour layer uses tapered end
+  slices, so it stays long and rounded instead of collapsing into a rectangle
+  at replay distances. There is no wake, and no damaging projectile is created.
 - `FX_SpawnExplosionDebris` registers each particle effect in the global FX
   list (`0x1439e5fd8`, count `0x1439e5fe0`) and links it to the stage-`0x29`
   flash body. After the synchronous shelling spawn, the replay can scale the

@@ -57,10 +57,25 @@ const NEAR_BRACKET: [f32; 8] = [0.10, 0.62, 0.28, 0.88, 0.44, 0.74, 0.18, 0.54];
 const WALK_BRACKET: [f32; 6] = [0.35, 0.75, 0.15, 0.95, 0.55, 0.25];
 const MAX_MISS_DROP: f32 = 650.0;
 const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
-// Tactical 180 mm rounds read as a compact red-orange bloom: a deep red halo,
-// an orange-red body and a small white-hot core. Keep the same short motion body
-// rather than a long beam.
-const TRACER_LENGTH_WORLD: f32 = 16.0;
+// Tactical 180 mm rounds read as a long red-orange capsule: a deep red halo,
+// an orange-red body and a small white-hot core.
+/// Screen length of the glowing capsule. The tactical camera zoom is usually
+/// below 1, so a fixed world length collapsed into a rectangle; this is divided
+/// by the live zoom at draw time.
+const TRACER_LENGTH_PX: f32 = 58.0;
+/// Tapered capsule slices per colour layer. The outer slices are narrow enough
+/// to read as rounded ends instead of a cut rectangle.
+const TRACER_CAPSULE_SLICES: [(f32, f32, f32); 9] = [
+    (0.00, 0.02, 0.10),
+    (0.02, 0.05, 0.25),
+    (0.05, 0.09, 0.50),
+    (0.09, 0.14, 0.75),
+    (0.14, 0.86, 1.00),
+    (0.86, 0.91, 0.75),
+    (0.91, 0.95, 0.50),
+    (0.95, 0.98, 0.25),
+    (0.98, 1.00, 0.10),
+];
 const TRACER_HALO_COLOR: u32 = 0x28_ff_3a_1e;
 const TRACER_BODY_COLOR: u32 = 0x68_ff_6a_2e;
 const TRACER_HOT_COLOR: u32 = 0xa8_ff_b4_5a;
@@ -838,6 +853,7 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 
 pub(super) struct SkyEntry {
     above_top: f32,
+    zoom: f32,
 }
 
 impl SkyEntry {
@@ -855,7 +871,7 @@ impl SkyEntry {
         }
         let top = y + fast_y + slow_y - origin_y / zoom;
         let above_top = top - TRACER_ENTRY_MARGIN_PX / zoom;
-        above_top.is_finite().then_some(Self { above_top })
+        above_top.is_finite().then_some(Self { above_top, zoom })
     }
 
     /// Draw a descending shell along the barrage's original straight-line approach.
@@ -871,39 +887,45 @@ impl SkyEntry {
         let drift = dx * (rise / -dy);
         let head = [target[0] + drift * left, target[1] - rise * left];
         let length = drift.hypot(rise).max(1.0);
-        let tail_scale = TRACER_LENGTH_WORLD * depth.tracer_length() / length;
+        // Keep the glow a constant screen length; the projection shrinks world
+        // lines with the zoom. Depth still stretches it a little.
+        let world_length = TRACER_LENGTH_PX * depth.tracer_length() / self.zoom;
+        let tail_scale = world_length / length;
         let tail = [head[0] + drift * tail_scale, head[1] - rise * tail_scale];
         let width = depth.tracer_width();
         let alpha = depth.tracer_alpha();
 
         // Vanilla 180 mm HE (FireShell case 0x19) is a 0.375-unit body with a very bright warm
         // light (lightPower 10000, colour 1.0/0.9843/0.8235) and no particle trail. In tactical
-        // combat the bloom reads red-orange with a small white-hot centre. Layer that palette as
-        // wide translucent quads over a compact core; no wake, no long beam. Depth scales the
-        // line width, alpha and length so far rounds read as smaller and dimmer.
+        // combat the bloom reads as a long red-orange capsule with a white-hot centre. Draw each
+        // colour layer as a tapered capsule so the ends are rounded rather than cut rectangles.
+        let layers = [
+            (12.0, TRACER_HALO_COLOR),
+            (7.0, TRACER_BODY_COLOR),
+            (3.0, TRACER_HOT_COLOR),
+            (1.5, TRACER_CORE_COLOR),
+        ];
+        for (layer_width, color) in layers {
+            draw_capsule(tail, head, layer_width * width, shade_alpha(color, alpha));
+        }
+    }
+}
+
+/// Draw a soft-ended capsule from `tail` to `head` using the native screen-space
+/// line primitive. Each slice has a constant width, but the end slices taper to
+/// 10% so the silhouette reads as rounded at replay scale.
+unsafe fn draw_capsule(tail: Point, head: Point, width: f32, color: u32) {
+    let [dx, dy] = [head[0] - tail[0], head[1] - tail[1]];
+    for (start, end, scale) in TRACER_CAPSULE_SLICES {
+        let slice_width = width * scale;
+        if slice_width < 0.35 {
+            continue;
+        }
         visual::world_line(
-            tail,
-            head,
-            12.0 * width,
-            shade_alpha(TRACER_HALO_COLOR, alpha),
-        );
-        visual::world_line(
-            tail,
-            head,
-            7.0 * width,
-            shade_alpha(TRACER_BODY_COLOR, alpha),
-        );
-        visual::world_line(
-            tail,
-            head,
-            3.0 * width,
-            shade_alpha(TRACER_HOT_COLOR, alpha),
-        );
-        visual::world_line(
-            tail,
-            head,
-            1.5 * width,
-            shade_alpha(TRACER_CORE_COLOR, alpha),
+            [tail[0] + dx * start, tail[1] + dy * start],
+            [tail[0] + dx * end, tail[1] + dy * end],
+            slice_width,
+            color,
         );
     }
 }

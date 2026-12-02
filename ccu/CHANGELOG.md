@@ -1,3 +1,12 @@
+# 0.2.23
+
+- Rebuild the tactical shell tracer as a soft-ended capsule instead of four
+  full-length rectangles. The glow is now a fixed 58 px screen length divided
+  by the live camera zoom, with tapered 2/5/9/14% end slices per colour layer,
+  so it stays long and rounded at replay camera distances.
+- Depth still scales the capsule: far rounds are shorter and dimmer, foreground
+  rounds longer and brighter.
+
 # 0.2.22
 
 - Pause the per-impact opacity/brightness scaling. `SHELLING_FX_OPACITY_ENABLED`
