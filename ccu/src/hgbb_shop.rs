@@ -18,6 +18,8 @@ const SHOP_BUILD_SEAM: usize = 0x1_401f_bc2f;
 const SHOW_CURSOR_TOOLTIP: usize = 0x1_401c_5b40;
 // Match native SUPPLIES_ cleanup and keep the identifier inline for GUI lookups.
 const CRATE: &CStr = c"SUPPLIES_HGBB";
+const CRATE_ICON: &CStr = c"SUPPLIES_HGBB_ICON";
+const CRATE_TEXT: &CStr = c"SUPPLIES_HGBB_TEXT";
 // Native shop exit cleans up BUY_ roots, including this one.
 const PURCHASE: &CStr = c"BUY_HGBB_PANEL";
 const TITLE: &CStr = c"HGBB_TITLE";
@@ -39,7 +41,6 @@ const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [434.0, 126.0];
 const CRATE_SIZE_PIXELS: [f32; 2] = [154.0, 196.0];
 const CRATE_ICON_SCALE: f32 = 1.4;
-const CRATE_ICON_ANIMATION: &str = "HGBB_ICON";
 // `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
 // absent, so the icon lives in that free slot and needs no game-file edit.
 const CRATE_ICON_RES_PATH: &str = "Media/Tex/Midground7.res";
@@ -47,8 +48,6 @@ const CRATE_ICON_PNG_PATH: &str = "Media/Tex/Midground7.png";
 const CRATE_ICON_RES: &[u8] = include_bytes!("../media/Midground7.res");
 const CRATE_ICON_PNG: &[u8] = include_bytes!("../media/Midground7.png");
 const COPY_STRING: usize = 0x1_4000_56e0;
-const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
-const RESET_GUI_STRINGS: usize = 0x1_4015_cc30;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
@@ -138,19 +137,66 @@ unsafe extern "C" fn add_crate(room: usize) {
     }
     let position = CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
     let [width, height] = CRATE_SIZE_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
-    // One direct room child, built without the stack-argument initializer.
-    let Some(crate_gui) = add_offer(room, position, [width, height]) else {
+    // One box/click target plus separate direct icon and text children. The
+    // native shell markup path is not used because Patchy callbacks cannot
+    // safely pass its stack arguments.
+    let Some(_box) = add_shop_element(
+        room,
+        CRATE,
+        position,
+        [width, height],
+        c"gui_std",
+        c"gui_std_focus",
+        c"gui_std_click",
+        c"flash_large",
+        true,
+        4,
+        1.0,
+    ) else {
+        return;
+    };
+    let [icon_width, icon_height] = [53.0 / SHOP_PIXELS_PER_UNIT, 54.0 / SHOP_PIXELS_PER_UNIT]
+        .map(|size| size * CRATE_ICON_SCALE);
+    let _ = add_shop_element(
+        room,
+        CRATE_ICON,
+        [position[0], position[1] - 8.0],
+        [icon_width, icon_height],
+        c"HGBB_ICON",
+        c"",
+        c"",
+        c"",
+        true,
+        5,
+        1.0,
+    );
+    let Some(text) = add_shop_element(
+        room,
+        CRATE_TEXT,
+        [position[0], position[1] + 10.0],
+        [width, 10.0],
+        c"",
+        c"",
+        c"",
+        c"flash_large",
+        true,
+        5,
+        1.0,
+    ) else {
         return;
     };
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
-    set_offer_label(crate_gui, left);
+    set_offer_label(text, left);
     log::info!("CCU: HGBB crate attached to supplies room");
 }
 
 /// # Safety
 /// `element` is the live native GUI from the game-thread click callback.
 pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool {
-    if name.as_bytes() == CRATE.to_bytes() {
+    if name.as_bytes() == CRATE.to_bytes()
+        || name.as_bytes() == CRATE_ICON.to_bytes()
+        || name.as_bytes() == CRATE_TEXT.to_bytes()
+    {
         if button as u32 == 1 && read::<u8>(SUPPLIES_SCREEN) != 0 && find(PURCHASE).is_none() {
             open_purchase(element);
         }
@@ -185,8 +231,8 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
     match hgbb_stock::buy_crates(quantity) {
         Ok(receipt) => {
             close_purchase();
-            if let Some(offer) = find(CRATE) {
-                set_offer_label(offer, Some(receipt.crates_left));
+            if let Some(text) = find(CRATE_TEXT) {
+                set_offer_label(text, Some(receipt.crates_left));
             }
             let rounds = quantity * hgbb_stock::CRATE_ROUNDS;
             let paid = quantity as i32 * hgbb_stock::CRATE_PRICE;
@@ -314,27 +360,40 @@ unsafe fn set_gui_string(element: usize, offset: usize, value: &CStr) {
     );
 }
 
-/// Build the HGBB offer without the native shell initializer.
+/// Build one shop GUI element without the native shell initializer.
 ///
-/// The 12/14-slot initializer takes stack arguments, which are unreliable from
-/// a Patchy callback. The GUI constructor already supplies the object and all
+/// The native initializer takes stack arguments, which are unreliable from a
+/// Patchy callback. The GUI constructor already supplies the object and all
 /// string/vector headers; the fields the initializer would write are set
-/// directly here, and `GUI::Load` resolves the `gui_std` background and font.
+/// directly here, and `GUI::Load` resolves the background and font.
 ///
 /// # Safety
 /// `room` is the live supplies-room GUI on the game thread.
-unsafe fn add_offer(room: usize, position: [f32; 2], [width, height]: [f32; 2]) -> Option<usize> {
+#[allow(clippy::too_many_arguments)]
+unsafe fn add_shop_element(
+    room: usize,
+    name: &CStr,
+    position: [f32; 2],
+    [width, height]: [f32; 2],
+    background: &CStr,
+    focus: &CStr,
+    pressed: &CStr,
+    font: &CStr,
+    clickable: bool,
+    stage: i32,
+    font_scale: f32,
+) -> Option<usize> {
     let control = gui::allocate_gui();
     if control.is_null() {
         return None;
     }
     attach_child(room, control);
     let address = control as usize;
-    set_gui_string(address, offset_of!(Gui, identifier), CRATE);
-    set_gui_string(address, offset_of!(Gui, backname), c"gui_std");
-    set_gui_string(address, offset_of!(Gui, backname_focus), c"gui_std_focus");
-    set_gui_string(address, offset_of!(Gui, backname_use), c"gui_std_click");
-    set_gui_string(address, offset_of!(Gui, font), c"flash_large");
+    set_gui_string(address, offset_of!(Gui, identifier), name);
+    set_gui_string(address, offset_of!(Gui, backname), background);
+    set_gui_string(address, offset_of!(Gui, backname_focus), focus);
+    set_gui_string(address, offset_of!(Gui, backname_use), pressed);
+    set_gui_string(address, offset_of!(Gui, font), font);
     control
         .add(offset_of!(Body, meta))
         .cast::<u64>()
@@ -360,8 +419,12 @@ unsafe fn add_offer(room: usize, position: [f32; 2], [width, height]: [f32; 2]) 
         .add(offset_of!(Body, layer))
         .cast::<i32>()
         .write_unaligned(0);
-    control.add(offset_of!(Body, focusable)).write(1);
-    control.add(offset_of!(Gui, clickable)).write(1);
+    control
+        .add(offset_of!(Body, focusable))
+        .write(u8::from(clickable));
+    control
+        .add(offset_of!(Gui, clickable))
+        .write(u8::from(clickable));
     control
         .add(offset_of!(Body, opacity))
         .cast::<f32>()
@@ -369,7 +432,7 @@ unsafe fn add_offer(room: usize, position: [f32; 2], [width, height]: [f32; 2]) 
     control
         .add(offset_of!(Gui, font_scale))
         .cast::<f32>()
-        .write_unaligned(CRATE_ICON_SCALE);
+        .write_unaligned(font_scale);
     control
         .add(offset_of!(Gui, align))
         .cast::<i32>()
@@ -381,9 +444,10 @@ unsafe fn add_offer(room: usize, position: [f32; 2], [width, height]: [f32; 2]) 
     control
         .add(offset_of!(Body, stage))
         .cast::<i32>()
-        .write_unaligned(4);
+        .write_unaligned(stage);
     gui::move_gui_rect(address, position, [width, height]);
     gui::set_gui_active(address, true);
+    gui::load_gui(address);
     Some(address)
 }
 
@@ -553,62 +617,22 @@ unsafe fn close_purchase() {
 
 /// # Safety
 /// `offer` is the live HGBB parent control owned by the game thread.
-unsafe fn set_offer_label(offer: usize, crates_left: Option<u32>) {
-    let status = match crates_left {
-        Some(0) => "SOLD OUT".to_string(),
-        Some(left) => format!("{left} LEFT"),
-        None => "SHOP UNAVAILABLE".to_string(),
+unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
+    let label = match crates_left {
+        Some(0) => format!("HGBB x{} | SOLD OUT", hgbb_stock::CRATE_ROUNDS),
+        Some(left) => format!(
+            "HGBB x{} | {} GOLD | {left} LEFT",
+            hgbb_stock::CRATE_ROUNDS,
+            hgbb_stock::CRATE_PRICE,
+        ),
+        None => "HGBB SHOP UNAVAILABLE".to_string(),
     };
-    // Same markup recipe as Gui_BuildBuyAmmoPanel (0x1401cc2a0): name,
-    // calibre/price line, the shell icon, then the count line.
-    let label = format!(
-        "{{font=flash_large}}{{color=4293514025}}{{align=2}}HGBB x{}@00 {} GOLD\
-         @5 {{animation={}}} @ {status}",
-        hgbb_stock::CRATE_ROUNDS,
-        hgbb_stock::CRATE_PRICE,
-        CRATE_ICON_ANIMATION,
-    );
-    set_rich_label(offer, &label);
-    // Native Gui_BuildBuyAmmoPanel sets the markup before its final load/reset.
-    // Doing the same lets the text renderer resolve and load HGBB_ICON.
-    gui::load_gui(offer);
-    let reset: unsafe extern "C" fn(usize) = std::mem::transmute(RESET_GUI_STRINGS);
-    reset(offer);
+    set_label(text, &label);
     log::info!(
-        "CCU: HGBB offer label set ({} bytes, active {}, pos {:.2},{:.2}, \
-         size {:.2}x{:.2}, stage {}, mesh {}, opacity {:.2})",
+        "CCU: HGBB text set ({} bytes, active {})",
         label.len(),
-        read::<i32>(offer + OFF_ACTIVE),
-        read::<f32>(offer + offset_of!(Body, position_x)),
-        read::<f32>(offer + offset_of!(Body, position_y)),
-        read::<f32>(offer + 0x218),
-        read::<f32>(offer + 0x21c),
-        read::<i32>(offer + offset_of!(Body, stage)),
-        read::<u8>(offer + offset_of!(Body, mesh_render)),
-        read::<f32>(offer + offset_of!(Body, opacity)),
+        read::<i32>(text + OFF_ACTIVE),
     );
-}
-
-/// Set a GUI label that contains markup such as `{animation=...}`.
-///
-/// `Gui_LayoutText` (0x1401636d0) is the native text-grid builder; it takes
-/// ownership of a native `std::string` and frees its heap buffer. The stack
-/// header itself is not owned by the game, so it can live in this frame.
-///
-/// # Safety
-/// `element` is a live native GUI on the game thread.
-unsafe fn set_rich_label(element: usize, label: &str) {
-    set_label(element, label);
-    let mut native_string = [0u8; 0x20];
-    let copy: unsafe extern "C" fn(usize, *const u8, usize) -> usize =
-        std::mem::transmute(COPY_STRING);
-    copy(
-        native_string.as_mut_ptr() as usize,
-        label.as_ptr(),
-        label.len(),
-    );
-    let layout: unsafe extern "C" fn(usize, usize) = std::mem::transmute(GUI_LAYOUT_TEXT);
-    layout(element, native_string.as_mut_ptr() as usize);
 }
 
 /// # Safety

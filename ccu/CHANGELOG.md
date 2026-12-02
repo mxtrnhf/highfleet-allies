@@ -1,3 +1,12 @@
+# 0.2.36
+
+- Replace the inline `{animation=...}` label with a separate direct icon child
+  using `HGBB_ICON` as its GUI background, plus a plain-text label. The text
+  renderer was drawing the markup tags literally; the icon now uses the same
+  `GUI::Load` background path as the purchase-panel buttons.
+- Keep the box/click target, icon and text as three direct room children, all
+  with `SUPPLIES_` names for native cleanup.
+
 # 0.2.35
 
 - Build the HGBB offer without the native shell initializer. Patchy callbacks
