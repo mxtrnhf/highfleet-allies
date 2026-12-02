@@ -1,3 +1,8 @@
+# 0.2.52
+
+- Draw the HGBB shelf icon at natural size (scale 1.0, control box 53/7 x 54/7
+  room units) instead of upscaling the 53x54 texture by 1.4.
+
 # 0.2.51
 
 - Crop the custom icon to the native 53x54 frame and use the native 1.4 scale.

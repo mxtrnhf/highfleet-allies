@@ -36,14 +36,14 @@ const _: () = {
 };
 // buyAmmoToShip__ (0x1401cc2a0) converts sprite pixels to room units
 // before applying panel scale and offset. The native shell panels use the
-// same 1/7 conversion; the icon label uses the native 1.4 shell scale.
+// same 1/7 conversion; the crate icon is drawn at natural size (scale 1.0).
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Room (45, 33): the shell cluster and "14" crate on the supplies-room shelf.
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
-// The Tex_Extra icon is cropped to the native 53x54 frame, so the native 1.4
-// scale gives the same on-screen size as the game's ammo icons.
-const CRATE_ICON_SCALE: f32 = 1.4;
-const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0 * 1.4, 54.0 / 7.0 * 1.4];
+// The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
+// natural size: 1 unit per pixel, no upscaling.
+const CRATE_ICON_SCALE: f32 = 1.0;
+const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0, 54.0 / 7.0];
 // `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
 // and `Extra.res` is already included from media.res line 1.
 const HGBB_ICON_PNG_PATH: &str = "Media/Tex_Extra/HGBB_ICON.png";
@@ -449,8 +449,8 @@ unsafe fn gui_string(element: usize, offset: usize) -> String {
 /// Scale every background sprite of a GUI by `scale`.
 ///
 /// The animation's native size is in atlas pixels; the GUI background draws it
-/// at 1 unit per pixel, so a 53 x 54 shell icon needs 1/7 * 1.4 to occupy the
-/// same room as a 53/7 x 54/7 control box.
+/// at 1 unit per pixel, so a 53 x 54 icon at scale 1.0 occupies the same room
+/// as a 53/7 x 54/7 control box.
 ///
 /// # Safety
 /// `gui` is a live native GUI whose background sprites are already loaded.
