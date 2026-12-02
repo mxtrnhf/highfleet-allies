@@ -1,3 +1,15 @@
+# 0.2.38
+
+- Tint the `gui_std` box dark and put the text above the icon, closer to the
+  native shell tooltip layout. The icon stays below the name/price line.
+
+# 0.2.37
+
+- Scale the `HGBB_ICON` background sprite by 1/7 x 1.4 so the full yellow-ring
+  icon fits the control box instead of showing a clipped gray center.
+- Move the offer to room (78, 22) so it sits over the ammo crate rather than
+  to its left.
+
 # 0.2.36
 
 - Replace the inline `{animation=...}` label with a separate direct icon child

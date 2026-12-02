@@ -38,7 +38,7 @@ const _: () = {
 // same 1/7 conversion; the icon label uses the native 1.4 shell scale.
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Room (62, 18): the shell cluster on the supplies-room shelf.
-const CRATE_ANCHOR_PIXELS: [f32; 2] = [434.0, 126.0];
+const CRATE_ANCHOR_PIXELS: [f32; 2] = [546.0, 154.0];
 const CRATE_SIZE_PIXELS: [f32; 2] = [154.0, 196.0];
 const CRATE_ICON_SCALE: f32 = 1.4;
 // `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
@@ -140,7 +140,7 @@ unsafe extern "C" fn add_crate(room: usize) {
     // One box/click target plus separate direct icon and text children. The
     // native shell markup path is not used because Patchy callbacks cannot
     // safely pass its stack arguments.
-    let Some(_box) = add_shop_element(
+    let Some(box_gui) = add_shop_element(
         room,
         CRATE,
         position,
@@ -155,12 +155,13 @@ unsafe extern "C" fn add_crate(room: usize) {
     ) else {
         return;
     };
+    tint_background_sprites(box_gui, [0.25, 0.25, 0.25, 0.75]);
     let [icon_width, icon_height] = [53.0 / SHOP_PIXELS_PER_UNIT, 54.0 / SHOP_PIXELS_PER_UNIT]
         .map(|size| size * CRATE_ICON_SCALE);
-    let _ = add_shop_element(
+    if let Some(icon) = add_shop_element(
         room,
         CRATE_ICON,
-        [position[0], position[1] - 8.0],
+        [position[0], position[1] + 4.0],
         [icon_width, icon_height],
         c"HGBB_ICON",
         c"",
@@ -169,11 +170,13 @@ unsafe extern "C" fn add_crate(room: usize) {
         true,
         5,
         1.0,
-    );
+    ) {
+        scale_background_sprites(icon, CRATE_ICON_SCALE / SHOP_PIXELS_PER_UNIT);
+    }
     let Some(text) = add_shop_element(
         room,
         CRATE_TEXT,
-        [position[0], position[1] + 10.0],
+        [position[0], position[1] - 8.0],
         [width, 10.0],
         c"",
         c"",
@@ -358,6 +361,56 @@ unsafe fn set_gui_string(element: usize, offset: usize, value: &CStr) {
         value.as_ptr().cast(),
         value.to_bytes().len(),
     );
+}
+
+/// Scale every background sprite of a GUI by `scale`.
+///
+/// The animation's native size is in atlas pixels; the GUI background draws it
+/// at 1 unit per pixel, so a 53 x 54 shell icon needs 1/7 * 1.4 to occupy the
+/// same room as a 53/7 x 54/7 control box.
+///
+/// # Safety
+/// `gui` is a live native GUI whose background sprites are already loaded.
+unsafe fn scale_background_sprites(gui: usize, scale: f32) {
+    let begin = read::<usize>(gui + offset_of!(Body, sprites));
+    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return;
+    }
+    let mut cursor = begin;
+    while cursor + 8 <= end {
+        let sprite = read::<usize>(cursor);
+        if sprite != 0 {
+            (sprite as *mut f32).byte_add(0x68).write_unaligned(scale);
+            (sprite as *mut f32).byte_add(0x6c).write_unaligned(scale);
+        }
+        cursor += 8;
+    }
+}
+
+/// Tint every background sprite of a GUI. The native `gui_std` distortion and
+/// the shell icon both read their RGBA from the sprite, not from `mesh_color`.
+///
+/// # Safety
+/// `gui` is a live native GUI whose background sprites are already loaded.
+unsafe fn tint_background_sprites(gui: usize, color: [f32; 4]) {
+    let begin = read::<usize>(gui + offset_of!(Body, sprites));
+    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return;
+    }
+    let mut cursor = begin;
+    while cursor + 8 <= end {
+        let sprite = read::<usize>(cursor);
+        if sprite != 0 {
+            for (index, channel) in color.iter().enumerate() {
+                (sprite as *mut f32)
+                    .byte_add(0x118 + index * 4)
+                    .write_unaligned(*channel);
+            }
+        }
+        cursor += 8;
+    }
 }
 
 /// Build one shop GUI element without the native shell initializer.
