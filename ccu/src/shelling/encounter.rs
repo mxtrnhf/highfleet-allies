@@ -1218,12 +1218,23 @@ extern "C" fn after_teardown() {
 }
 
 unsafe extern "C" fn render_battle(first: usize, second: usize, third: usize) {
-    let frame = RAID.lock().ok().and_then(|state| match &*state {
-        State::Active(raid) => raid.frame,
-        _ => None,
-    });
+    let (frame, active) = RAID
+        .lock()
+        .ok()
+        .and_then(|state| match &*state {
+            State::Active(raid) => Some((raid.frame, true)),
+            _ => None,
+        })
+        .unwrap_or((None, false));
     let stock: unsafe extern "C" fn(usize, usize, usize) = std::mem::transmute(BATTLE_RENDER);
-    let draw = || stock(first, second, third);
+    let draw = || {
+        if active {
+            // SAFETY: the battle renderer is live; the band is a screen-space quad
+            // submitted behind the scene bodies.
+            presentation::draw_foreground_band();
+        }
+        stock(first, second, third);
+    };
     if let Some(frame) = frame {
         frame.render(draw);
     } else {

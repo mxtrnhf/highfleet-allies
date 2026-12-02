@@ -34,8 +34,14 @@ const MAX_ZOOM: f32 = 0.85;
 const FRAME_SIDE_PADDING: f32 = 140.0;
 // Leave most of the frame to sky. The vertical fit includes this much terrain
 // above the framed ground, pushing the landscape and ships far down the screen.
-const SKY_HEADROOM: f32 = 1_400.0;
-const GROUND_SCREEN_FRACTION: f32 = 0.95;
+const SKY_HEADROOM: f32 = 3_000.0;
+const GROUND_SCREEN_FRACTION: f32 = 0.78;
+/// Dark foreground silhouette across the bottom of the shelling replay. It is
+/// drawn before the battle bodies, so terrain and foreground bursts stay on
+/// top while the empty lower field becomes a distant-observer foreground.
+const FOREGROUND_BAND_TOP: f32 = 0.80;
+const FOREGROUND_BAND_COLOR: u32 = 0xD0_00_00_00;
+const FOREGROUND_BAND_EDGE_COLOR: u32 = 0x50_00_00_00;
 const SHAKE_SCALE: f32 = 0.65;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;
@@ -62,7 +68,7 @@ const TRACER_ENTRY_MARGIN_PX: f32 = 56.0;
 /// Screen length of the glowing capsule. The tactical camera zoom is usually
 /// below 1, so a fixed world length collapsed into a rectangle; this is divided
 /// by the live zoom at draw time.
-const TRACER_LENGTH_PX: f32 = 58.0;
+const TRACER_LENGTH_PX: f32 = 46.0;
 /// Tapered capsule slices per colour layer. The outer slices are narrow enough
 /// to read as rounded ends instead of a cut rectangle.
 const TRACER_CAPSULE_SLICES: [(f32, f32, f32); 9] = [
@@ -122,6 +128,9 @@ static FX_OPACITY_ROLL: AtomicU32 = AtomicU32::new(0);
 static GROUND_SIZE_ROLL: AtomicU32 = AtomicU32::new(0);
 static FX_OPACITY_LOGGED: AtomicBool = AtomicBool::new(false);
 static FOREGROUND_STAGE_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Last zoom applied by the shelling camera. Depth offsets need the same value
+/// when a flight is scheduled outside the render callback.
+static FRAME_ZOOM_BITS: AtomicU32 = AtomicU32::new(0);
 
 /// Per-impact particle opacity/brightness scale. Squaring the unit roll biases the
 /// result toward the low end, leaving the near-1.0 flashes rare and distinct.
@@ -193,10 +202,10 @@ impl Depth {
 
     fn tracer_width(self) -> f32 {
         match self {
-            Self::Far => 0.50,
-            Self::Mid => 0.85,
-            Self::Near => 1.50,
-            Self::Foreground => 1.80,
+            Self::Far => 0.60,
+            Self::Mid => 0.90,
+            Self::Near => 1.20,
+            Self::Foreground => 1.40,
         }
     }
 
@@ -212,9 +221,9 @@ impl Depth {
     fn tracer_length(self) -> f32 {
         match self {
             Self::Far => 0.60,
-            Self::Mid => 0.90,
-            Self::Near => 1.30,
-            Self::Foreground => 1.60,
+            Self::Mid => 0.80,
+            Self::Near => 1.00,
+            Self::Foreground => 1.15,
         }
     }
 }
@@ -248,7 +257,6 @@ impl Hull {
 pub(super) struct Frame {
     ground_x: Point,
     ground_y: Point,
-    zoom: f32,
 }
 
 /// One salvo-sized group of landings at the same range bracket.
@@ -440,30 +448,13 @@ impl Frame {
             ground_y[1] = ground_y[1].max(y);
         }
         let widths: Vec<f32> = hulls.iter().map(|hull| hull.width).collect();
-        let width = read::<i32>(FRAME_WIDTH) as f32;
-        let height = read::<i32>(FRAME_HEIGHT) as f32;
-        let zoom = (width / (ground_x[1] - ground_x[0] + FRAME_SIDE_PADDING * 2.0))
-            .min((height * GROUND_SCREEN_FRACTION) / (ground_y[1] - ground_y[0] + SKY_HEADROOM))
-            .min(MAX_ZOOM);
-        let zoom = if zoom.is_finite() && zoom > 0.0 {
-            zoom
-        } else {
-            0.0
-        };
         log::info!(
-            "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls, widths={widths:?}, zoom={zoom:.3}",
+            "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls, widths={widths:?}",
             misses.near.len(),
             misses.walk.len(),
             hulls.len()
         );
-        Some((
-            Self {
-                ground_x,
-                ground_y,
-                zoom,
-            },
-            misses,
-        ))
+        Some((Self { ground_x, ground_y }, misses))
     }
 
     /// Offset an impact vertically to fake depth. The return point is in world
@@ -481,12 +472,13 @@ impl Frame {
                 return point;
             }
         }
-        if !self.zoom.is_finite() || self.zoom <= 0.0 {
+        let zoom = f32::from_bits(FRAME_ZOOM_BITS.load(Ordering::Relaxed));
+        if !zoom.is_finite() || zoom <= 0.0 {
             return base;
         }
         let height = read::<i32>(FRAME_HEIGHT) as f32;
         let mut point = base;
-        point[1] += depth.screen_offset() * height / self.zoom;
+        point[1] += depth.screen_offset() * height / zoom;
         point
     }
 
@@ -532,9 +524,15 @@ impl Frame {
         let height = read::<i32>(FRAME_HEIGHT) as f32;
         let [origin_x, origin_y]: Point = read(PROJECTION_ORIGIN);
         let [left, right] = self.ground_x;
-        let [_, ground] = self.ground_y;
+        let [top, ground] = self.ground_y;
         let ground_pixels = height * GROUND_SCREEN_FRACTION;
-        let zoom = self.zoom;
+        let zoom = (width / (right - left + FRAME_SIDE_PADDING * 2.0))
+            .min(ground_pixels / (ground - top + SKY_HEADROOM))
+            .min(MAX_ZOOM);
+        FRAME_ZOOM_BITS.store(
+            if zoom.is_finite() { zoom.to_bits() } else { 0 },
+            Ordering::Relaxed,
+        );
         if zoom <= 0.0 || ![zoom, origin_x, origin_y].iter().all(|n| n.is_finite()) {
             draw();
             return;
@@ -851,6 +849,41 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     Ok(())
 }
 
+/// Paint the dark foreground silhouette across the bottom of the replay. The
+/// band is submitted in screen space before the battle bodies, so the terrain
+/// ridge and any foreground bursts draw on top of it while the empty lower
+/// field becomes a dark near-foreground.
+///
+/// # Safety
+/// Call on the game thread inside the battle renderer with the live viewport
+/// size globals. The native line primitive owns the submitted quad.
+pub(super) unsafe fn draw_foreground_band() {
+    let width = read::<i32>(FRAME_WIDTH) as f32;
+    let height = read::<i32>(FRAME_HEIGHT) as f32;
+    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+        return;
+    }
+    let top = height * FOREGROUND_BAND_TOP;
+    let band_height = height - top;
+    if band_height <= 0.0 {
+        return;
+    }
+    let center = top + band_height * 0.5;
+    visual::screen_line(
+        [0.0, center],
+        [width, center],
+        band_height,
+        FOREGROUND_BAND_COLOR,
+    );
+    let edge = (band_height * 0.12).max(2.0);
+    visual::screen_line(
+        [0.0, top - edge * 0.25],
+        [width, top - edge * 0.25],
+        edge,
+        FOREGROUND_BAND_EDGE_COLOR,
+    );
+}
+
 pub(super) struct SkyEntry {
     above_top: f32,
     zoom: f32,
@@ -900,10 +933,10 @@ impl SkyEntry {
         // combat the bloom reads as a long red-orange capsule with a white-hot centre. Draw each
         // colour layer as a tapered capsule so the ends are rounded rather than cut rectangles.
         let layers = [
-            (12.0, TRACER_HALO_COLOR),
-            (7.0, TRACER_BODY_COLOR),
-            (3.0, TRACER_HOT_COLOR),
-            (1.5, TRACER_CORE_COLOR),
+            (13.0, TRACER_HALO_COLOR),
+            (8.0, TRACER_BODY_COLOR),
+            (3.5, TRACER_HOT_COLOR),
+            (1.8, TRACER_CORE_COLOR),
         ];
         for (layer_width, color) in layers {
             draw_capsule(tail, head, layer_width * width, shade_alpha(color, alpha));

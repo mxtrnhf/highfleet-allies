@@ -52,8 +52,11 @@ garrison, the tactical scene copies the defenders' starting module positions
 and health and resolves effective rounds against those copies under the BLACK
 overlay. After the simulation completes, the overlay fades out as the opening
 whistle starts. The replay shows the pre-barrage ships. The fixed shot gives
-most of the frame to the sky: 1,400 world units of headroom above the framed
-landscape, with sampled ground at 95% of the viewport height.
+most of the frame to the sky: 3,000 world units of headroom above the framed
+landscape, with sampled ground at 78% of the viewport height. A dark
+foreground silhouette fills the bottom 20% of the screen. It is submitted
+before the scene bodies, so the terrain ridge, foreground bursts and tracers
+draw on top while the empty lower field reads as a dark near foreground.
 The native impact effect supplies flash, smoke and flying debris. Per-impact
 opacity/brightness scaling is currently paused
 (`SHELLING_FX_OPACITY_ENABLED = false`), so bursts keep stock FX colours; the
@@ -227,10 +230,11 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
   `lightPower = 10000`, the warm light colour `(1.0, 0.9843, 0.8235)` and a
   fast fade (`Body_InitializeCannonShell`, `0x140052a80`). The spectator
   tracer draws a long red-orange capsule with a deep halo and a small white-hot
-  core. Its length is fixed in screen pixels (58 px before depth scaling) and
+  core. Its length is fixed in screen pixels (46 px before depth scaling) and
   divided by the live camera zoom, and each colour layer uses tapered end
-  slices, so it stays long and rounded instead of collapsing into a rectangle
-  at replay distances. There is no wake, and no damaging projectile is created.
+  slices, so it stays compact and rounded instead of collapsing into a
+  rectangle or stretching into a thin streak at replay distances. There is no
+  wake, and no damaging projectile is created.
 - `FX_SpawnExplosionDebris` registers each particle effect in the global FX
   list (`0x1439e5fd8`, count `0x1439e5fe0`) and links it to the stage-`0x29`
   flash body. After the synchronous shelling spawn, the replay can scale the

@@ -1,3 +1,37 @@
+# 0.2.27
+
+- Keep the foreground silhouette behind the scene bodies again, so the
+  low-strip bursts and the tracers stay visible on top of the dark near-field.
+  The 0.2.26 overlay pass darkened the terrain but also hid the foreground
+  impacts.
+
+# 0.2.26
+
+- Move the foreground silhouette into the battle overlay pass, after the scene
+  bodies and before the tracers. It now darkens the lower terrain and the
+  foreground bursts too, so the whole bottom reads as one near-foreground
+  silhouette instead of a band behind the scenery. Tracers still draw on top.
+- Keep the hard 20% band plus a softer 12%-height edge strip above it.
+
+# 0.2.25
+
+- Fix the shelling camera override. The frame zoom is computed at render time
+  again and stored for the depth offsets, instead of being captured when the
+  viewport globals may still be empty. This is why the 3,000-unit headroom and
+  78% ground line from 0.2.24 could fall back to the stock camera.
+
+# 0.2.24
+
+- Push the replay further toward the distant-observer framing: sky headroom
+  rises from 1,400 to 3,000 world units and the sampled ground sits at 78% of
+  the viewport height instead of 95%.
+- Add a dark foreground silhouette across the bottom 20% of the replay. It is
+  submitted in screen space before the battle bodies, so the terrain ridge and
+  foreground bursts draw on top while the empty lower field reads as a near
+  foreground. A softer 12% edge strip sits above the hard band.
+- Shorten and thicken the tracers: 46 px screen length (was 58) with 13/8/3.5/1.8
+  px layers, and tighter depth length/width scales, so they read less stretched.
+
 # 0.2.23
 
 - Rebuild the tactical shell tracer as a soft-ended capsule instead of four
