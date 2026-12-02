@@ -1,3 +1,17 @@
+# 0.2.55
+
+- Use the native tooltip box: a fixed 140x85 quad (20x12.14 room units) with
+  `meshRender = 1` and `meshColor = 0x77000000`, instead of fitting the box to
+  the measured text.
+- Put the ammo icon in the text itself, as the native builder does:
+  `@5 {animation=HGBB_ICON} @ ` between the price and the count.
+- Refresh the tooltip after a purchase through the offer's first child
+  (`Node.children` at `+0x100`); the name lookup could return a native ammo
+  child with the same `SUPPLIES_AMMO_ICON` name.
+- Guard the click path against a zero parent and route the "shop unavailable"
+  message into the tooltip markup instead of writing `Gui.text` on the icon.
+- Demote the per-element GUI diagnostics to debug.
+
 # 0.2.54
 
 - Place the tooltip child at local (0, 0): a child body's position is added to

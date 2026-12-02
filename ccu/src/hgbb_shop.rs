@@ -5,7 +5,7 @@ use std::{ffi::CStr, mem::offset_of};
 use crate::{
     gui, hgbb_stock,
     native::{plausible, read, GUI_ROOT, OFF_ACTIVE},
-    native_layout::{Body, Gui},
+    native_layout::{Body, Gui, Node},
     patchy::{PatchSession, ReturnType, Trampoline},
 };
 
@@ -49,11 +49,10 @@ const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0, 54.0 / 7.0];
 const CRATE_STAGE: i32 = 5;
 const TOOLTIP_STAGE: i32 = 4;
 // Gui_BuildBuyAmmoPanel prefixes its tooltip markup with font, colour and
-// centre alignment, then the mesh box is `0x77000000`.
+// centre alignment, then draws a fixed 140x85 box in `0x77000000`.
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
 const TOOLTIP_MESH_COLOR: u32 = 0x7700_0000;
-// Vertical gap that leaves room for the 53px icon between the text lines.
-const TOOLTIP_ICON_GAP: u32 = 30;
+const TOOLTIP_BOX_PIXELS: [f32; 2] = [140.0, 85.0];
 // `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
 // and `Extra.res` is already included from media.res line 1.
 const HGBB_ICON_PNG_PATH: &str = "Media/Tex_Extra/HGBB_ICON.png";
@@ -65,8 +64,6 @@ const COPY_STRING: usize = 0x1_4000_56e0;
 const SET_BACKGROUND: usize = 0x1_4001_be50;
 const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
 const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
-const GUI_TEXT_WIDTH: usize = 0xd70;
-const GUI_TEXT_HEIGHT: usize = 0xd74;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
@@ -161,6 +158,7 @@ unsafe extern "C" fn add_crate(room: usize) {
     }
     let position = CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
     let [width, height] = CRATE_ICON_SIZE_UNITS;
+    let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
     // Native shape: SUPPLIES_AMMO carries the always-visible shelf icon;
     // SUPPLIES_AMMO_ICON is its hidden child tooltip. mainMap (0x1401432a0)
     // sets every child of a hovered SUPPLIES_AMMO to opacity 1.0.
@@ -194,7 +192,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         offer,
         CRATE_ICON,
         [0.0, 0.0],
-        [width, height],
+        [box_width, box_height],
         c"",
         c"",
         c"",
@@ -220,6 +218,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         .add(offset_of!(Body, opacity))
         .cast::<f32>()
         .write_unaligned(0.0);
+    size_background(tooltip, box_width, box_height);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(tooltip, left);
     log::info!(
@@ -239,6 +238,9 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
         } else {
             gui::master_node(element)
         };
+        if owner == 0 {
+            return false;
+        }
         if gui_string(owner, offset_of!(Gui, gui_s1)).as_bytes() != CRATE_MARKER.to_bytes() {
             // A native ammo panel with the same name family; let the game handle it.
             return false;
@@ -278,7 +280,7 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
         Ok(receipt) => {
             close_purchase();
             if let Some(offer) = find_offer() {
-                if let Some(tooltip) = find_child(offer, CRATE_ICON) {
+                if let Some(tooltip) = first_child(offer) {
                     set_offer_label(tooltip, Some(receipt.crates_left));
                 }
             }
@@ -305,12 +307,17 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
 /// Game thread; the offer and the native shop scene are live.
 unsafe fn open_purchase(offer: usize) {
     let Some(quote) = hgbb_stock::shop_quote() else {
-        set_label(offer, "HGBB SHOP UNAVAILABLE");
+        if let Some(tooltip) = first_child(offer) {
+            set_offer_label(tooltip, None);
+        }
         return;
     };
     let limit = quote.limit();
     if limit == 0 {
-        set_label(offer, quote.unavailable_reason());
+        log::debug!("CCU: HGBB shop unavailable: {}", quote.unavailable_reason());
+        if let Some(tooltip) = first_child(offer) {
+            set_offer_label(tooltip, None);
+        }
         return;
     }
     let root: usize = read(GUI_ROOT);
@@ -586,7 +593,7 @@ unsafe fn add_shop_element(
     gui::load_gui(address);
     let begin = read::<usize>(address + offset_of!(Body, sprites));
     let end = read::<usize>(address + offset_of!(Body, sprites) + 8);
-    log::info!(
+    log::debug!(
         "CCU: GUI {:?} background {:?} actual_backname {:?} font {:?} media {:x} sprites {begin:x}..{end:x}",
         name,
         background,
@@ -597,7 +604,7 @@ unsafe fn add_shop_element(
     if begin != 0 && begin + 8 <= end {
         let sprite = read::<usize>(begin);
         if sprite != 0 {
-            log::info!(
+            log::debug!(
                 "CCU:   sprite {sprite:x} size {}x{} scale {}x{}",
                 read::<f32>(sprite + 0x188),
                 read::<f32>(sprite + 0x18c),
@@ -751,6 +758,23 @@ unsafe fn add_slider(panel: usize, limit: u32) -> bool {
     true
 }
 
+/// First child of a native GUI from its `Node.children` list (`+0x100`).
+///
+/// # Safety
+/// `parent` is a live native GUI on the game thread.
+unsafe fn first_child(parent: usize) -> Option<usize> {
+    let head = read::<usize>(parent + offset_of!(Node, children));
+    if head == 0 || !plausible(head) {
+        return None;
+    }
+    let node = read::<usize>(head);
+    if node == 0 || node == head || !plausible(node) {
+        return None;
+    }
+    let child = read::<usize>(node + 0x10);
+    plausible(child).then_some(child)
+}
+
 /// # Safety
 /// `panel` is a live GUI parent on the game thread; no mutation may intervene
 /// before using the returned child.
@@ -812,45 +836,37 @@ unsafe fn gui_position(element: usize) -> [f32; 2] {
 }
 
 /// Build the native-style tooltip markup for the current stock.
+///
+/// `Gui_BuildBuyAmmoPanel` builds name, calibre, an inline `{animation=}`
+/// icon cell and the count; the icon is a text cell, not a separate sprite.
 fn offer_markup(crates_left: Option<u32>) -> String {
     let (price_line, count_line) = match crates_left {
-        Some(0) => ("SOLD OUT".to_string(), "0 LEFT".to_string()),
+        Some(0) => ("SOLD OUT".to_string(), "0 ".to_string()),
         Some(left) => (
             format!("{} GOLD", hgbb_stock::CRATE_PRICE),
-            format!("{left} LEFT"),
+            format!("{left} "),
         ),
         None => ("SHOP UNAVAILABLE".to_string(), String::new()),
     };
-    // `@00` is a plain line break; `@NN` is a line break plus NN units of
-    // vertical space, which leaves the icon's own area free in the middle.
     format!(
-        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@{gap}{count_line}",
+        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@5 {{animation=HGBB_ICON}} @ {count_line}",
         hgbb_stock::CRATE_ROUNDS,
-        gap = TOOLTIP_ICON_GAP,
     )
 }
 
-/// Lay out the tooltip markup and fit its mesh box to the measured text.
+/// Lay out the tooltip markup into the child's text grid.
+///
+/// The rich grid is the only renderer here: `Gui.text` must stay empty or the
+/// label is drawn twice.
 ///
 /// # Safety
 /// `text` is a live native GUI on the game thread.
 unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
     let markup = offer_markup(crates_left);
     layout_text(text, &markup);
-    let width = read::<i32>(text + GUI_TEXT_WIDTH).max(0) as f32;
-    let height = read::<i32>(text + GUI_TEXT_HEIGHT).max(0) as f32;
-    if width > 0.0 && height > 0.0 {
-        size_background(
-            text,
-            width / SHOP_PIXELS_PER_UNIT,
-            height / SHOP_PIXELS_PER_UNIT,
-        );
-    }
     log::info!(
-        "CCU: HGBB text set ({} bytes, {}x{} px, active {})",
+        "CCU: HGBB text set ({} bytes, active {})",
         markup.len(),
-        width,
-        height,
         read::<i32>(text + OFF_ACTIVE),
     );
     log::info!(
