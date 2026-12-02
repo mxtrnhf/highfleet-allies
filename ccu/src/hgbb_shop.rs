@@ -42,6 +42,10 @@ const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Measured in game from the 85,23.5 anchor: the crate sits 95 px left and
 // 63 px lower, which is 13.6 x 9.0 units at 7 px per unit.
 const CRATE_ROOM_ANCHOR: [f32; 2] = [71.0, 32.5];
+// Sprite parallax (`+0x64`) of the layer the ammo crate is painted on:
+// `supplies_mid` in `SUPPLIES_ROOM_BACK`. The front layer (1.0) is the beam,
+// which is why the icon tracked the beam instead of the crate.
+const SHELF_PARALLAX: f32 = 1.4;
 // The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
@@ -199,17 +203,16 @@ unsafe extern "C" fn add_crate(room: usize) {
     size_background(offer, width, height);
     scale_background_sprites(offer, CRATE_ICON_SCALE);
     // Parallax: a sprite's +0x64 decides how far it shifts with the room
-    // camera. Copy the shelf panels' value so the crate tracks the hall art
-    // instead of sliding across it when the view pans.
-    let native_parallax = native_panel_parallax(room);
-    if let Some(parallax) = native_parallax {
-        set_sprite_parallax(offer, parallax);
-    }
+    // camera. The ammo crate is painted on the mid layer, so the icon takes
+    // that layer's value instead of the front one it inherits by default.
+    set_sprite_parallax(offer, SHELF_PARALLAX);
     log::info!(
-        "CCU: HGBB parallax native {native_parallax:?} ours {:?} body z {:.2} native z {:?}",
+        "CCU: HGBB parallax native {:?} ours {:?} body z {:.2} native z {:?} room back {:?}",
+        native_panel_parallax(room),
         sprite_parallax(offer),
         read::<f32>(offer + offset_of!(Body, z)),
         native_panel_body_z(room),
+        room_back_parallax(),
     );
     // The tooltip sits on the icon's own anchor, one stage lower, and starts
     // hidden at opacity 0.0. `mainMap` raises it on hover enter and the leave
@@ -930,6 +933,31 @@ unsafe fn native_panel_child(room: usize) -> Option<usize> {
         }
     }
     None
+}
+
+/// Parallax values of the room painting's layers, for diagnostics.
+///
+/// # Safety
+/// Game thread inside the live shop.
+unsafe fn room_back_parallax() -> Vec<f32> {
+    let mut values = Vec::new();
+    let Some(back) = find(c"SUPPLIES_ROOM_BACK") else {
+        return values;
+    };
+    let begin = read::<usize>(back + offset_of!(Body, sprites));
+    let end = read::<usize>(back + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return values;
+    }
+    let mut cursor = begin;
+    while cursor + 8 <= end && values.len() < 8 {
+        let sprite = read::<usize>(cursor);
+        cursor += 8;
+        if sprite != 0 {
+            values.push(read::<f32>(sprite + 0x64));
+        }
+    }
+    values
 }
 
 /// Parallax (`+0x64`) of a GUI's first background sprite.

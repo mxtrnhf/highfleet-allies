@@ -1,3 +1,10 @@
+# 0.2.63
+
+- Push the icon onto the hall art's mid layer: sprite parallax `1.4`
+  (`supplies_mid`) instead of the front layer `1.0` it inherited, which is the
+  beam's layer and why the icon tracked the beam instead of the crate.
+- Log the room painting's layer parallax values for the next check.
+
 # 0.2.62
 
 - Move the crate onto the ammo crate in the hall art: room `71.0, 32.5`,
