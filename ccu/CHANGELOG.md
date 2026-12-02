@@ -1,3 +1,9 @@
+# 0.2.50
+
+- Scale the 64x64 `Tex_Extra` icon by `53/64 x 1.4` so it matches the native
+  53px icon's on-screen size, while the control box stays at the native
+  10.6 x 10.8 room units.
+
 # 0.2.49
 
 - Clear `Body.gui` on the `SUPPLIES_AMMO` parent. `Body_PickAtPoint` only

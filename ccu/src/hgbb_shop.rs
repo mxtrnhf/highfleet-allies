@@ -40,7 +40,10 @@ const _: () = {
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Room (45, 33): the shell cluster and "14" crate on the supplies-room shelf.
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
-const CRATE_ICON_SCALE: f32 = 1.4;
+// The 64x64 Tex_Extra animation is drawn at its texture size; 53/64 * 1.4
+// matches the native 53px icon's on-screen size.
+const CRATE_ICON_SCALE: f32 = 1.4 * 53.0 / 64.0;
+const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0 * 1.4, 54.0 / 7.0 * 1.4];
 // `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
 // and `Extra.res` is already included from media.res line 1.
 const HGBB_ICON_PNG_PATH: &str = "Media/Tex_Extra/HGBB_ICON.png";
@@ -146,8 +149,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         close_purchase();
     }
     let position = CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
-    let [width, height] = [53.0 / SHOP_PIXELS_PER_UNIT, 54.0 / SHOP_PIXELS_PER_UNIT]
-        .map(|size| size * CRATE_ICON_SCALE);
+    let [width, height] = CRATE_ICON_SIZE_UNITS;
     // Native shape: SUPPLIES_AMMO carries the always-visible shelf icon;
     // SUPPLIES_AMMO_ICON is its hidden child tooltip. mainMap (0x1401432a0)
     // sets every child of a hovered SUPPLIES_AMMO to opacity 1.0.
