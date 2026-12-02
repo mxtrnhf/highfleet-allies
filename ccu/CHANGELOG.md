@@ -1,3 +1,10 @@
+# 0.2.41
+
+- Attach the icon with the native `SetBackground_` (0x14001be50), the same call
+  `Gui_BuildBuyAmmoPanel` uses for ammo shelf art. Unlike `GUI::Load`'s name
+  resolution, it adds the sprite to `Body.sprites`, so the icon can be scaled
+  and drawn by the normal body pass.
+
 # 0.2.40
 
 - Extend the diagnostic log with the actual `Gui.backname`, `Gui.font`, and

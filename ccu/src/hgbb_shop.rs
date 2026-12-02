@@ -48,6 +48,7 @@ const CRATE_ICON_PNG_PATH: &str = "Media/Tex/Midground7.png";
 const CRATE_ICON_RES: &[u8] = include_bytes!("../media/Midground7.res");
 const CRATE_ICON_PNG: &[u8] = include_bytes!("../media/Midground7.png");
 const COPY_STRING: usize = 0x1_4000_56e0;
+const SET_BACKGROUND: usize = 0x1_4001_be50;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
@@ -163,7 +164,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         CRATE_ICON,
         [position[0], position[1] + 4.0],
         [icon_width, icon_height],
-        c"sign_ammo_proxy",
+        c"",
         c"",
         c"",
         c"",
@@ -171,6 +172,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         5,
         1.0,
     ) {
+        set_background(icon, c"sign_ammo_proxy");
         scale_background_sprites(icon, CRATE_ICON_SCALE / SHOP_PIXELS_PER_UNIT);
     }
     let Some(text) = add_shop_element(
@@ -361,6 +363,21 @@ unsafe fn set_gui_string(element: usize, offset: usize, value: &CStr) {
         value.as_ptr().cast(),
         value.to_bytes().len(),
     );
+}
+
+/// Attach a native sprite to a GUI with `SetBackground_` (0x14001be50).
+///
+/// This is the path `Gui_BuildBuyAmmoPanel` uses for the ammo shelf art. Unlike
+/// `GUI::Load`'s name resolution, it adds the sprite to `Body.sprites`, so it
+/// can be scaled and drawn by the normal body pass.
+///
+/// # Safety
+/// `gui` is a live native GUI on the game thread.
+unsafe fn set_background(gui: usize, name: &CStr) {
+    let set: unsafe extern "C" fn(usize, i32, *const u8, f32, bool, i32) -> usize =
+        std::mem::transmute(SET_BACKGROUND);
+    set(gui, 0, name.as_ptr().cast(), -1.0, false, -1);
+    gui::load_gui(gui);
 }
 
 /// Read one of the game's `EscadraString` fields for diagnostics.
