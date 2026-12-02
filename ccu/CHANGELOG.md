@@ -1,3 +1,10 @@
+# 0.2.48
+
+- Move the custom icon to `Media/Tex_Extra` as a plain 64x64 texture
+  (`HGBB_TEX` / `HGBB_ICON`) and append the blocks to `Extra.res`. The
+  4096 Midground7 atlas path produced a black square at the screen edge.
+- Stop installing the Midground7 files.
+
 # 0.2.47
 
 - Switch the shelf icon back to the custom `HGBB_ICON` now that

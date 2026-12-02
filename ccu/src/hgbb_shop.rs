@@ -41,12 +41,13 @@ const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Room (45, 33): the shell cluster and "14" crate on the supplies-room shelf.
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
 const CRATE_ICON_SCALE: f32 = 1.4;
-// `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
-// absent, so the icon lives in that free slot and needs no game-file edit.
-const CRATE_ICON_RES_PATH: &str = "Media/Tex/Midground7.res";
-const CRATE_ICON_PNG_PATH: &str = "Media/Tex/Midground7.png";
-const CRATE_ICON_RES: &[u8] = include_bytes!("../media/Midground7.res");
-const CRATE_ICON_PNG: &[u8] = include_bytes!("../media/Midground7.png");
+// `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
+// and `Extra.res` is already included from media.res line 1.
+const HGBB_ICON_PNG_PATH: &str = "Media/Tex_Extra/HGBB_ICON.png";
+const HGBB_EXTRA_RES_PATH: &str = "Media/Tex_Extra/Extra.res";
+const HGBB_ICON_RES: &[u8] = include_bytes!("../media/HGBB.res");
+const HGBB_ICON_PNG: &[u8] = include_bytes!("../media/HGBB_ICON.png");
+const HGBB_ICON_MARKER: &[u8] = b"Animation HGBB_ICON";
 const COPY_STRING: usize = 0x1_4000_56e0;
 const SET_BACKGROUND: usize = 0x1_4001_be50;
 const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
@@ -72,28 +73,33 @@ const GUI_HANDLE_SLIDER_CHANGE: usize = 0x1_4015_74b0;
 /// keeps a DLL-only install self-contained. A failed write only costs the icon,
 /// not the shop, so it is logged and ignored.
 pub(crate) fn install_media() {
-    for (path, bytes) in [
-        (CRATE_ICON_RES_PATH, CRATE_ICON_RES),
-        (CRATE_ICON_PNG_PATH, CRATE_ICON_PNG),
-    ] {
-        match std::fs::read(path) {
-            Ok(existing) if existing == bytes => continue,
-            Ok(_) => {
-                // Another mod may already own this free include slot. Never
-                // overwrite it; the icon stays missing rather than breaking it.
-                log::warn!("CCU: {path} exists with different content; leaving it untouched");
-                continue;
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                log::warn!("CCU: could not read {path}: {error}");
-                continue;
+    match std::fs::read(HGBB_ICON_PNG_PATH) {
+        Ok(existing) if existing == HGBB_ICON_PNG => {}
+        Ok(_) => log::warn!("CCU: {HGBB_ICON_PNG_PATH} exists with different content"),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::write(HGBB_ICON_PNG_PATH, HGBB_ICON_PNG) {
+                Ok(()) => log::info!("CCU: installed {HGBB_ICON_PNG_PATH}"),
+                Err(error) => log::warn!("CCU: could not install {HGBB_ICON_PNG_PATH}: {error}"),
             }
         }
-        match std::fs::write(path, bytes) {
-            Ok(()) => log::info!("CCU: installed {path}"),
-            Err(error) => log::warn!("CCU: could not install {path}: {error}"),
-        }
+        Err(error) => log::warn!("CCU: could not read {HGBB_ICON_PNG_PATH}: {error}"),
+    }
+
+    let existing = std::fs::read(HGBB_EXTRA_RES_PATH).unwrap_or_default();
+    if existing
+        .windows(HGBB_ICON_MARKER.len())
+        .any(|window| window == HGBB_ICON_MARKER)
+    {
+        return;
+    }
+    let mut merged = existing;
+    if !merged.is_empty() && !merged.ends_with(b"\n") {
+        merged.push(b'\n');
+    }
+    merged.extend_from_slice(HGBB_ICON_RES);
+    match std::fs::write(HGBB_EXTRA_RES_PATH, &merged) {
+        Ok(()) => log::info!("CCU: appended HGBB_ICON to {HGBB_EXTRA_RES_PATH}"),
+        Err(error) => log::warn!("CCU: could not append HGBB_ICON: {error}"),
     }
 }
 

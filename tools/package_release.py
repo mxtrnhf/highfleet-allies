@@ -79,9 +79,9 @@ def populate(stage, version, versions, commit, validation):
         if source.read_bytes()[:2] != b"MZ":
             raise RuntimeError(f"Not a Windows DLL: {source}")
         shutil.copy2(source, mods / destination)
-    media = stage / "Media/Tex"
+    media = stage / "Media/Tex_Extra"
     media.mkdir(parents=True, exist_ok=True)
-    for name in ("Midground7.png", "Midground7.res"):
+    for name in ("HGBB_ICON.png", "HGBB.res"):
         shutil.copy2(REPO / "ccu" / "media" / name, media / name)
     for crate, name in (("ally", "ally.json"), ("ai", "hf_ai.json"), ("aces", "aces.json"), ("ccu", "ccu.json")):
         preset = REPO / crate / "config" / name

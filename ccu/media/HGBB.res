@@ -1,12 +1,12 @@
-Texture Midground7
+Texture HGBB_TEX
 {
- filename = Media/Tex/Midground7.png
+ filename = Media/Tex_Extra/HGBB_ICON.png
  resgroup = 0
 }
 
 Animation HGBB_ICON
 {
- texture = Midground7
+ texture = HGBB_TEX
  rect = 1,1,53,54
  hotspot = 26,27
  zorder = 0.000000
