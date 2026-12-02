@@ -56,10 +56,6 @@ const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
 const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0, 54.0 / 7.0];
-// Native shelf item (stage 5) with its tooltip child one stage below, so the
-// tooltip's dark box and text draw behind the always-visible icon.
-const CRATE_STAGE: i32 = 5;
-const TOOLTIP_STAGE: i32 = 4;
 // Gui_BuildBuyAmmoPanel prefixes its tooltip markup with font, colour and
 // centre alignment, then draws a fixed 140x85 box in `0x77000000`.
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
@@ -172,6 +168,17 @@ unsafe extern "C" fn add_crate(room: usize) {
         .unwrap_or_else(|| CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT));
     let [width, height] = CRATE_ICON_SIZE_UNITS;
     let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
+    // The room body draws its own parallax art at its stage; a child only
+    // draws on top of that art when its stage is above the room's. Native
+    // panels use room + 0/1, so the crate takes room + 2 and its tooltip
+    // room + 1.
+    let room_stage = read::<i32>(room + offset_of!(Body, stage));
+    let crate_stage = room_stage.max(deepest_child_stage(room)).saturating_add(2);
+    let tooltip_stage = crate_stage.saturating_sub(1);
+    log::info!(
+        "CCU: HGBB room stage {room_stage} (children up to {}) -> crate {crate_stage}, tooltip {tooltip_stage}",
+        deepest_child_stage(room),
+    );
     // Native shape: SUPPLIES_AMMO carries the always-visible shelf icon;
     // SUPPLIES_AMMO_ICON is its hidden child tooltip. mainMap (0x1401432a0)
     // sets every child of a hovered SUPPLIES_AMMO to opacity 1.0.
@@ -185,7 +192,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         c"",
         c"",
         true,
-        CRATE_STAGE,
+        crate_stage,
         1.0,
     ) else {
         return;
@@ -211,7 +218,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         c"",
         c"flash_large",
         false,
-        TOOLTIP_STAGE,
+        tooltip_stage,
         1.0,
     ) else {
         return;
@@ -846,6 +853,29 @@ unsafe fn gui_position(element: usize) -> [f32; 2] {
         read::<f32>(element + offset_of!(Body, position_x)),
         read::<f32>(element + offset_of!(Body, position_y)),
     ]
+}
+
+/// Deepest stage used by any child of the room.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI on the game thread.
+unsafe fn deepest_child_stage(room: usize) -> i32 {
+    let head = read::<usize>(room + offset_of!(Node, children));
+    if head == 0 || !plausible(head) {
+        return 0;
+    }
+    let mut node = read::<usize>(head);
+    let mut deepest = 0;
+    let mut visited = 0;
+    while node != 0 && node != head && visited < 64 {
+        visited += 1;
+        let child = read::<usize>(node + 0x10);
+        node = read::<usize>(node);
+        if plausible(child) {
+            deepest = deepest.max(read::<i32>(child + offset_of!(Body, stage)));
+        }
+    }
+    deepest
 }
 
 /// Anchor for the HGBB crate: just right of a native shell panel on the shelf.

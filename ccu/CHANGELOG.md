@@ -1,3 +1,12 @@
+# 0.2.57
+
+- Draw the crate above the room art. The room body paints its own parallax
+  layers, and a child only covers them when its stage is above the room's;
+  stage 5 was below them, so the crate and its tooltip box were hidden behind
+  the shelves and crates painted in `Hall3`.
+- Take the stage from the room: `max(room stage, deepest child stage) + 2` for
+  the crate and one less for its tooltip, and log both numbers.
+
 # 0.2.56
 
 - Anchor the crate to the shelf instead of a hand-tuned room point: walk the
