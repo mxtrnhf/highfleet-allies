@@ -42,10 +42,10 @@ const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Measured in game from the 85,23.5 anchor: the crate sits 95 px left and
 // 63 px lower, which is 13.6 x 9.0 units at 7 px per unit.
 const CRATE_ROOM_ANCHOR: [f32; 2] = [88.0, 44.0];
-// Sprite parallax (`+0x64`) of the layer the ammo crate is painted on:
-// `supplies_mid` in `SUPPLIES_ROOM_BACK`. The front layer (1.0) is the beam,
-// which is why the icon tracked the beam instead of the crate.
-const SHELF_PARALLAX: f32 = 1.4;
+// Sprite parallax (`+0x64`) of a native ammo panel, which is what the 130mm
+// incendiary panel uses. Any other value moves the drawing without moving the
+// pick box, so hover and click stop lining up with the icon.
+const SHELF_PARALLAX: f32 = 1.0;
 // The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
@@ -55,6 +55,9 @@ const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0, 54.0 / 7.0];
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
 const TOOLTIP_MESH_COLOR: u32 = 0x7700_0000;
 const TOOLTIP_BOX_PIXELS: [f32; 2] = [140.0, 85.0];
+// Extra vertical gap before the count so it lands under the 53 px icon instead
+// of across it: the native four-line grid fills the 85 px box.
+const TOOLTIP_ICON_GAP: u32 = 35;
 // `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
 // and `Extra.res` is already included from media.res line 1.
 const HGBB_ICON_PNG_PATH: &str = "Media/Tex_Extra/HGBB_ICON.png";
@@ -237,6 +240,12 @@ unsafe extern "C" fn add_crate(room: usize) {
     (tooltip as *mut u8)
         .add(offset_of!(Body, focusable))
         .write(0);
+    // The native tooltip centres its text grid on the box; without this the
+    // lines start at the box edge and sit off the icon.
+    (tooltip as *mut u8)
+        .add(offset_of!(Gui, centered))
+        .cast::<i32>()
+        .write_unaligned(1);
     (tooltip as *mut u8)
         .add(offset_of!(Body, mesh_render))
         .write(1);
@@ -1011,8 +1020,9 @@ fn offer_markup(crates_left: Option<u32>) -> String {
         None => ("SHOP UNAVAILABLE".to_string(), String::new()),
     };
     format!(
-        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@5 @ {count_line}",
+        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@{gap} @ {count_line}",
         hgbb_stock::CRATE_ROUNDS,
+        gap = TOOLTIP_ICON_GAP,
     )
 }
 

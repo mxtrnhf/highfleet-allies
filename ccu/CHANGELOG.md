@@ -1,3 +1,14 @@
+# 0.2.65
+
+- Put the icon back on the native panel layer (`parallax = 1.0`, the 130mm
+  incendiary panel's value). Setting `1.4` moved the sprite drawing but not the
+  pick box, which is why hover showed no tooltip and clicking no longer opened
+  the purchase panel.
+- Centre the tooltip text grid (`Gui.centered = 1`) so the label sits on the
+  icon instead of starting at the box edge.
+- Widen the icon gap to 35 px so the count lands under the icon, filling the
+  native 140x85 box.
+
 # 0.2.64
 
 - Move the crate further down to room `88.0, 44.0`, onto the crate in the hall
