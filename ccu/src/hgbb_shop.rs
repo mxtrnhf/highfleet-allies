@@ -38,8 +38,8 @@ const _: () = {
 // before applying panel scale and offset. The native shell panels use the
 // same 1/7 conversion; the icon label uses the native 1.4 shell scale.
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
-// Room (57, 39): the shell cluster and "14" crate on the supplies-room shelf.
-const CRATE_ANCHOR_PIXELS: [f32; 2] = [399.0, 273.0];
+// Room (45, 33): the shell cluster and "14" crate on the supplies-room shelf.
+const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
 const CRATE_ICON_SCALE: f32 = 1.4;
 // `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
 // absent, so the icon lives in that free slot and needs no game-file edit.
@@ -159,7 +159,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         return;
     };
     set_gui_string(offer, offset_of!(Gui, gui_s1), CRATE_MARKER);
-    set_background(offer, c"sign_ammo_proxy");
+    set_background(offer, c"HGBB_ICON");
     size_background(offer, width, height);
     scale_background_sprites(offer, CRATE_ICON_SCALE);
     let Some(tooltip) = add_shop_element(

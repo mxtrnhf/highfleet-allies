@@ -1,3 +1,9 @@
+# 0.2.47
+
+- Switch the shelf icon back to the custom `HGBB_ICON` now that
+  `DrawScaledShape` positions the background sprite correctly.
+- Move the offer to room (45, 33), closer to the "14" crate.
+
 # 0.2.46
 
 - Call `DrawScaledShape` (0x140052070) after `SetBackground_` so the icon and
