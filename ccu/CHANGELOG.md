@@ -1,3 +1,16 @@
+# 0.2.20
+
+- Make far-depth impacts prefer a real terrain point on a nearby rise instead
+  of a free-air offset. The search looks up to roughly 2.4 hull widths away,
+  accepts terrain up to a sky-height band above the framed hulls, and still
+  rejects points under a hull. Far bursts therefore read as ground hits on the
+  distant ridge; flat ground falls back to the screen offset.
+- `Missile.seria` has no separate background ground bodies: the only background
+  asset is the fullscreen `background_mid_01` sprite, and the visible ridges are
+  generated terrain. True occlusion behind the backdrop is not available
+  without a render-order patch, so the replay places distant hits on the
+  generated terrain silhouette instead.
+
 # 0.2.19
 
 - Give tactical ground impacts three faked depth layers. Roughly 40% are far,

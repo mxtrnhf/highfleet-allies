@@ -441,13 +441,54 @@ impl Frame {
     /// # Safety
     /// Reads fixed 1.163 frame-size scalars on the game thread. The frame was
     /// captured from the live battle viewport.
-    pub(super) unsafe fn depth_point(&self, mut point: Point, depth: Depth) -> Point {
+    pub(super) unsafe fn depth_point(&self, base: Point, depth: Depth, hulls: &[Hull]) -> Point {
+        // Far rounds prefer a real terrain point on a nearby rise. That makes
+        // the burst a ground hit on the distant ridge instead of a free-air
+        // explosion. If the ground is flat, fall back to the screen offset.
+        if depth == Depth::Far {
+            if let Some(point) = self.far_ground_point(base, hulls) {
+                return point;
+            }
+        }
         if !self.zoom.is_finite() || self.zoom <= 0.0 {
-            return point;
+            return base;
         }
         let height = read::<i32>(FRAME_HEIGHT) as f32;
+        let mut point = base;
         point[1] += depth.screen_offset() * height / self.zoom;
         point
+    }
+
+    /// Highest clear terrain point within roughly 2.4 hull widths. The search
+    /// allows a sky-height band above the framed hulls so background peaks are
+    /// eligible, but still rejects points under a hull.
+    ///
+    /// # Safety
+    /// Same landscape contract as [`ground_point`]: the tactical terrain is
+    /// loaded and the frame was captured from this battle.
+    unsafe fn far_ground_point(&self, base: Point, hulls: &[Hull]) -> Option<Point> {
+        let vertical_limits = [
+            self.ground_y[0] - MAX_MISS_DROP,
+            self.ground_y[1] + MAX_MISS_DROP,
+        ];
+        let width = hulls
+            .iter()
+            .map(|hull| hull.width.max(hull.radius * 2.0))
+            .fold(0.0, f32::max)
+            .max(80.0);
+        let mut best: Option<Point> = None;
+        for step in 1..=4 {
+            let dx = width * 0.6 * step as f32;
+            for x in [base[0] - dx, base[0] + dx] {
+                if let Some(point) = clear_ground_point(x, vertical_limits, hulls) {
+                    if point[1] < base[1] - 10.0 && best.is_none_or(|current| point[1] < current[1])
+                    {
+                        best = Some(point);
+                    }
+                }
+            }
+        }
+        best
     }
 
     /// Apply the same camera to the entire battle draw, then put stock state back.

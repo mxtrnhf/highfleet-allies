@@ -1013,10 +1013,9 @@ unsafe fn replay_tick(now: f64) -> u8 {
         let impact_at = now + WARNING_IMPACT_SECONDS;
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
             let depth = Depth::Near;
-            let point = raid
-                .frame
-                .as_ref()
-                .map_or(point, |frame| frame.depth_point(point, depth));
+            let point = raid.frame.as_ref().map_or(point, |frame| {
+                frame.depth_point(point, depth, &raid.opening_hulls)
+            });
             raid.flights.push(Flight {
                 ground: true,
                 near_miss,
@@ -1156,9 +1155,10 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) -> Option<Dept
             Depth::Near
         };
         let point = if ground {
+            let hulls = &raid.opening_hulls;
             raid.frame
                 .as_ref()
-                .map_or(point, |frame| frame.depth_point(point, depth))
+                .map_or(point, |frame| frame.depth_point(point, depth, hulls))
         } else {
             point
         };
