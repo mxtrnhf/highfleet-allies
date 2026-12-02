@@ -1,3 +1,10 @@
+# 0.2.18
+
+- Push the spectator shelling framing down into the sky: sky headroom rises
+  from 220 to 1,400 world units and the sampled ground sits at 95% of the
+  viewport height instead of 93%. The landscape and defenders now occupy the
+  lower part of the frame with a large sky field above them.
+
 # 0.2.17
 
 - Give the warning round the standard 0.60 s visible descent. It still lands at

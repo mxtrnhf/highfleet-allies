@@ -31,8 +31,10 @@ const SPAWN_EXPLOSION_FX: usize = 0x1_401c_7270;
 // remain visible instead of filling the frame with one hull.
 const MAX_ZOOM: f32 = 0.85;
 const FRAME_SIDE_PADDING: f32 = 140.0;
-const SKY_HEADROOM: f32 = 220.0;
-const GROUND_SCREEN_FRACTION: f32 = 0.93;
+// Leave most of the frame to sky. The vertical fit includes this much terrain
+// above the framed ground, pushing the landscape and ships far down the screen.
+const SKY_HEADROOM: f32 = 1_400.0;
+const GROUND_SCREEN_FRACTION: f32 = 0.95;
 const SHAKE_SCALE: f32 = 0.65;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;

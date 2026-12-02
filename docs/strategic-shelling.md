@@ -50,9 +50,10 @@ when the firing window ends. The map shows **LANDING** until they arrive.
 At the end of an uninterrupted barrage with effective hits and a hostile
 garrison, the tactical scene copies the defenders' starting module positions
 and health and resolves effective rounds against those copies under the BLACK
-overlay. After the simulation completes, the overlay fades out during a
-1.4-second wind-only opening. The replay shows the pre-barrage ships. The fixed shot gives most of
-the frame to the sky and places sampled ground near 93% of the viewport height.
+overlay. After the simulation completes, the overlay fades out as the opening
+whistle starts. The replay shows the pre-barrage ships. The fixed shot gives
+most of the frame to the sky: 1,400 world units of headroom above the framed
+landscape, with sampled ground at 95% of the viewport height.
 The native impact effect supplies flash, smoke and flying debris. The replay
 scales each burst's smoke, sparks and fireballs to a random 70-100%
 opacity/brightness, biased toward the low end so near-full flashes are rare and
