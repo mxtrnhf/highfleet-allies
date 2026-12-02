@@ -363,6 +363,28 @@ unsafe fn set_gui_string(element: usize, offset: usize, value: &CStr) {
     );
 }
 
+/// Read one of the game's `EscadraString` fields for diagnostics.
+///
+/// # Safety
+/// `element + offset` is a live native string on the game thread.
+unsafe fn gui_string(element: usize, offset: usize) -> String {
+    let length = read::<u64>(element + offset + 0x10) as usize;
+    if length > 64 {
+        return "<long>".to_string();
+    }
+    let max_length = read::<u64>(element + offset + 0x18);
+    let pointer = if max_length > 15 {
+        read::<usize>(element + offset)
+    } else {
+        element + offset
+    };
+    let mut bytes = Vec::with_capacity(length);
+    for index in 0..length {
+        bytes.push(read::<u8>(pointer + index));
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
 /// Scale every background sprite of a GUI by `scale`.
 ///
 /// The animation's native size is in atlas pixels; the GUI background draws it
@@ -504,9 +526,12 @@ unsafe fn add_shop_element(
     let begin = read::<usize>(address + offset_of!(Body, sprites));
     let end = read::<usize>(address + offset_of!(Body, sprites) + 8);
     log::info!(
-        "CCU: GUI {:?} background {:?} sprites {begin:x}..{end:x}",
+        "CCU: GUI {:?} background {:?} actual_backname {:?} font {:?} media {:x} sprites {begin:x}..{end:x}",
         name,
         background,
+        gui_string(address, offset_of!(Gui, backname)),
+        gui_string(address, offset_of!(Gui, font)),
+        read::<usize>(address + 0xb90),
     );
     if begin != 0 && begin + 8 <= end {
         let sprite = read::<usize>(begin);

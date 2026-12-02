@@ -1,3 +1,10 @@
+# 0.2.40
+
+- Extend the diagnostic log with the actual `Gui.backname`, `Gui.font`, and
+  resolved media handle. The v0.2.39 log showed an empty sprite vector for
+  every element, so this checks whether the string fields are being written
+  and whether `GUI::Load` resolved them.
+
 # 0.2.39
 
 - Diagnostic build: use the native `sign_ammo_proxy` animation for the icon and
