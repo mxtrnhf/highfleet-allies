@@ -1,3 +1,9 @@
+# 0.2.67
+
+- Move the anchor onto the crate at the 1.8 depth: the icon sat 420 px right
+  and 148 px low of it, which at 7/1.8 px per unit is 108 x 38 room units, so
+  the anchor is now `110.4, 41.2`.
+
 # 0.2.66
 
 - Glue the icon to the painted crate layer with `Body.z` instead of the sprite

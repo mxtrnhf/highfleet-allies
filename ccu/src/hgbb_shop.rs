@@ -43,10 +43,10 @@ const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // element to a painted layer; the sprite parallax (`+0x64`) only moves the
 // sprite quad and would desync the pick box.
 const CRATE_LAYER_DEPTH: f32 = 1.8;
-// Anchor at `CRATE_LAYER_DEPTH`. Derived from the depth-1 anchor (88, 44) that
-// sat on the crate: `P * pos + pan * (P - 1)` with the entry pan of (75, 0)
-// from `City_EnterSuppliesScreen` (TARGET_SCREEN_X = -75, Y = 0).
-const CRATE_ROOM_ANCHOR: [f32; 2] = [218.4, 79.2];
+// Anchor at `CRATE_LAYER_DEPTH`, corrected in game from the 218.4,79.2 build:
+// the icon sat 420 px right and 148 px low of the crate, which at 7/1.8 px per
+// unit is 108 x 38 room units.
+const CRATE_ROOM_ANCHOR: [f32; 2] = [110.4, 41.2];
 // The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
