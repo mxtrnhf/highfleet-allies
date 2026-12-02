@@ -1,3 +1,11 @@
+# 0.2.43
+
+- Use the native `SUPPLIES_AMMO` / `SUPPLIES_AMMO_ICON` names so `mainMap`'s
+  hover pass (0x1401432a0) raises the tooltip child opacity. The parent carries
+  the always-visible shell icon; the child is the hidden dark tooltip with the
+  plain name/price/count text. A `gui_s1` marker distinguishes our panel from
+  the native ammo panels.
+
 # 0.2.42
 
 - Scale the icon sprite by 1.4 instead of 1/7 x 1.4. The native animation is

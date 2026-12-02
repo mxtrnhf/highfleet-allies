@@ -16,10 +16,11 @@ const SUPPLIES_SCREEN: usize = 0x1_47fc_6fc9;
 // before the native finish calls. RDI holds SUPPLIES_ROOM_BACK at this site.
 const SHOP_BUILD_SEAM: usize = 0x1_401f_bc2f;
 const SHOW_CURSOR_TOOLTIP: usize = 0x1_401c_5b40;
-// Match native SUPPLIES_ cleanup and keep the identifier inline for GUI lookups.
-const CRATE: &CStr = c"SUPPLIES_HGBB";
-const CRATE_ICON: &CStr = c"SUPPLIES_HGBB_ICON";
-const CRATE_TEXT: &CStr = c"SUPPLIES_HGBB_TEXT";
+// Use the native ammo names so mainMap's hover pass shows the tooltip child.
+const CRATE: &CStr = c"SUPPLIES_AMMO";
+const CRATE_ICON: &CStr = c"SUPPLIES_AMMO_ICON";
+// Distinguish our offer from the native ammo panels in the same name family.
+const CRATE_MARKER: &CStr = c"CCU_HGBB";
 // Native shop exit cleans up BUY_ roots, including this one.
 const PURCHASE: &CStr = c"BUY_HGBB_PANEL";
 const TITLE: &CStr = c"HGBB_TITLE";
@@ -37,9 +38,8 @@ const _: () = {
 // before applying panel scale and offset. The native shell panels use the
 // same 1/7 conversion; the icon label uses the native 1.4 shell scale.
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
-// Room (62, 18): the shell cluster on the supplies-room shelf.
+// Room (78, 22): the shell cluster on the supplies-room shelf.
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [546.0, 154.0];
-const CRATE_SIZE_PIXELS: [f32; 2] = [154.0, 196.0];
 const CRATE_ICON_SCALE: f32 = 1.4;
 // `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
 // absent, so the icon lives in that free slot and needs no game-file edit.
@@ -137,71 +137,68 @@ unsafe extern "C" fn add_crate(room: usize) {
         close_purchase();
     }
     let position = CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
-    let [width, height] = CRATE_SIZE_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
-    // One box/click target plus separate direct icon and text children. The
-    // native shell markup path is not used because Patchy callbacks cannot
-    // safely pass its stack arguments.
-    let Some(box_gui) = add_shop_element(
+    let [width, height] = [53.0 / SHOP_PIXELS_PER_UNIT, 54.0 / SHOP_PIXELS_PER_UNIT]
+        .map(|size| size * CRATE_ICON_SCALE);
+    // Native shape: SUPPLIES_AMMO carries the always-visible shelf icon;
+    // SUPPLIES_AMMO_ICON is its hidden child tooltip. mainMap (0x1401432a0)
+    // sets every child of a hovered SUPPLIES_AMMO to opacity 1.0.
+    let Some(offer) = add_shop_element(
         room,
         CRATE,
         position,
         [width, height],
-        c"gui_std",
-        c"gui_std_focus",
-        c"gui_std_click",
-        c"flash_large",
+        c"",
+        c"",
+        c"",
+        c"",
         true,
         4,
         1.0,
     ) else {
         return;
     };
-    tint_background_sprites(box_gui, [0.25, 0.25, 0.25, 0.75]);
-    let [icon_width, icon_height] = [53.0 / SHOP_PIXELS_PER_UNIT, 54.0 / SHOP_PIXELS_PER_UNIT]
-        .map(|size| size * CRATE_ICON_SCALE);
-    if let Some(icon) = add_shop_element(
-        room,
+    set_gui_string(offer, offset_of!(Gui, gui_s1), CRATE_MARKER);
+    set_background(offer, c"sign_ammo_proxy");
+    scale_background_sprites(offer, CRATE_ICON_SCALE);
+    let Some(tooltip) = add_shop_element(
+        offer,
         CRATE_ICON,
-        [position[0], position[1] + 4.0],
-        [icon_width, icon_height],
-        c"",
-        c"",
-        c"",
-        c"",
-        true,
-        5,
-        1.0,
-    ) {
-        set_background(icon, c"sign_ammo_proxy");
-        scale_background_sprites(icon, CRATE_ICON_SCALE);
-    }
-    let Some(text) = add_shop_element(
-        room,
-        CRATE_TEXT,
-        [position[0], position[1] - 8.0],
-        [width, 10.0],
+        [0.0, -12.0],
+        [20.0, 10.0],
         c"",
         c"",
         c"",
         c"flash_large",
-        true,
+        false,
         5,
         1.0,
     ) else {
         return;
     };
+    set_background(tooltip, c"gui_std");
+    tint_background_sprites(tooltip, [0.25, 0.25, 0.25, 0.75]);
+    (tooltip as *mut u8)
+        .add(offset_of!(Body, opacity))
+        .cast::<f32>()
+        .write_unaligned(0.0);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
-    set_offer_label(text, left);
+    set_offer_label(tooltip, left);
     log::info!("CCU: HGBB crate attached to supplies room");
 }
 
 /// # Safety
 /// `element` is the live native GUI from the game-thread click callback.
 pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool {
-    if name.as_bytes() == CRATE.to_bytes()
-        || name.as_bytes() == CRATE_ICON.to_bytes()
-        || name.as_bytes() == CRATE_TEXT.to_bytes()
-    {
+    if name.as_bytes() == CRATE.to_bytes() || name.as_bytes() == CRATE_ICON.to_bytes() {
+        let owner = if name.as_bytes() == CRATE.to_bytes() {
+            element
+        } else {
+            gui::master_node(element)
+        };
+        if gui_string(owner, offset_of!(Gui, gui_s1)).as_bytes() != CRATE_MARKER.to_bytes() {
+            // A native ammo panel with the same name family; let the game handle it.
+            return false;
+        }
         if button as u32 == 1 && read::<u8>(SUPPLIES_SCREEN) != 0 && find(PURCHASE).is_none() {
             open_purchase(element);
         }
@@ -236,8 +233,10 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
     match hgbb_stock::buy_crates(quantity) {
         Ok(receipt) => {
             close_purchase();
-            if let Some(text) = find(CRATE_TEXT) {
-                set_offer_label(text, Some(receipt.crates_left));
+            if let Some(offer) = find_offer() {
+                if let Some(tooltip) = find_child(offer, CRATE_ICON) {
+                    set_offer_label(tooltip, Some(receipt.crates_left));
+                }
             }
             let rounds = quantity * hgbb_stock::CRATE_ROUNDS;
             let paid = quantity as i32 * hgbb_stock::CRATE_PRICE;
@@ -712,6 +711,22 @@ unsafe fn add_slider(panel: usize, limit: u32) -> bool {
 /// before using the returned child.
 unsafe fn find_child(panel: usize, name: &CStr) -> Option<usize> {
     find(name).filter(|&child| gui::master_node(child) == panel)
+}
+
+/// Find our `SUPPLIES_AMMO` panel by its marker, skipping the native ammo panels.
+///
+/// # Safety
+/// Game thread inside the live shop with no intervening GUI mutation.
+unsafe fn find_offer() -> Option<usize> {
+    let scan = gui::scan_gui_list();
+    for &element in &scan.elements {
+        if gui::cstr_is(element + gui::GUI_NAME, CRATE.to_bytes())
+            && gui_string(element, offset_of!(Gui, gui_s1)).as_bytes() == CRATE_MARKER.to_bytes()
+        {
+            return Some(element);
+        }
+    }
+    None
 }
 
 /// # Safety
