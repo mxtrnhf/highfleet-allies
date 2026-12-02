@@ -7,7 +7,7 @@ Texture HGBB_TEX
 Animation HGBB_ICON
 {
  texture = HGBB_TEX
- rect = 1,1,53,54
+ rect = 0,0,53,54
  hotspot = 26,27
  zorder = 0.000000
  resgroup = 0

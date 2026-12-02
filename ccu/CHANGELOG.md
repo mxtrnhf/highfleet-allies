@@ -1,3 +1,12 @@
+# 0.2.51
+
+- Crop the custom icon to the native 53x54 frame and use the native 1.4 scale.
+  The 64x64 padded texture made the icon smaller and softer than the native
+  ammo icon.
+- Draw the tooltip label once: a cloned native ammo child renders its text grid
+  (`Gui_LayoutText`), a manual child renders `Gui.text`. Setting both duplicated
+  the line.
+
 # 0.2.50
 
 - Scale the 64x64 `Tex_Extra` icon by `53/64 x 1.4` so it matches the native

@@ -40,9 +40,9 @@ const _: () = {
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Room (45, 33): the shell cluster and "14" crate on the supplies-room shelf.
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
-// The 64x64 Tex_Extra animation is drawn at its texture size; 53/64 * 1.4
-// matches the native 53px icon's on-screen size.
-const CRATE_ICON_SCALE: f32 = 1.4 * 53.0 / 64.0;
+// The Tex_Extra icon is cropped to the native 53x54 frame, so the native 1.4
+// scale gives the same on-screen size as the game's ammo icons.
+const CRATE_ICON_SCALE: f32 = 1.4;
 const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0 * 1.4, 54.0 / 7.0 * 1.4];
 // `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
 // and `Extra.res` is already included from media.res line 1.
@@ -859,8 +859,13 @@ unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
         ),
         None => "HGBB SHOP UNAVAILABLE".to_string(),
     };
-    set_label(text, &label);
-    layout_text(text, &label);
+    // A cloned native ammo child renders its text grid; a manual child renders
+    // Gui.text. Setting both draws the label twice.
+    if read::<u8>(text + offset_of!(Body, mesh_render)) != 0 {
+        layout_text(text, &label);
+    } else {
+        set_label(text, &label);
+    }
     log::info!(
         "CCU: HGBB text set ({} bytes, active {})",
         label.len(),
