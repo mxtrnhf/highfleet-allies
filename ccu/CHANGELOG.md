@@ -1,3 +1,8 @@
+# 0.2.44
+
+- Move the offer icon from the silver-bottle shelf to the shell cluster and
+  "14" crate (room 57, 39).
+
 # 0.2.43
 
 - Use the native `SUPPLIES_AMMO` / `SUPPLIES_AMMO_ICON` names so `mainMap`'s
