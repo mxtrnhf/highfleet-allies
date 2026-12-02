@@ -38,11 +38,10 @@ const _: () = {
 // before applying panel scale and offset. The native shell panels use the
 // same 1/7 conversion; the crate icon is drawn at natural size (scale 1.0).
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
-// The crate painted in the middle of the current hall art, in room units.
-// Calibrated from the shelf anchor and the painted crate in the supplies room
-// (the 100MM_AP panel sits at 116,47, which is 6.79 units left of this crate's
-// cluster at 85,23.5 with the room drawn at 7 px per unit).
-const CRATE_ROOM_ANCHOR: [f32; 2] = [85.0, 23.5];
+// Slightly above the ammo crate painted in the hall art, in room units.
+// Measured in game from the 85,23.5 anchor: the crate sits 95 px left and
+// 63 px lower, which is 13.6 x 9.0 units at 7 px per unit.
+const CRATE_ROOM_ANCHOR: [f32; 2] = [71.0, 32.5];
 // The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
@@ -169,8 +168,8 @@ unsafe extern "C" fn add_crate(room: usize) {
     // the parent's stage.
     let room_stage = read::<i32>(room + offset_of!(Body, stage));
     let native_stage = native_panel_stage(room);
-    let crate_stage = native_stage.unwrap_or_else(|| room_stage.saturating_add(1));
-    let tooltip_stage = crate_stage.saturating_sub(1);
+    let tooltip_stage = native_stage.unwrap_or(room_stage);
+    let crate_stage = tooltip_stage.saturating_add(1);
     log::info!(
         "CCU: HGBB room stage {room_stage}, native panel stage {native_stage:?} -> crate {crate_stage}, tooltip {tooltip_stage}",
     );

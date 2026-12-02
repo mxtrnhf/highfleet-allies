@@ -1,3 +1,11 @@
+# 0.2.62
+
+- Move the crate onto the ammo crate in the hall art: room `71.0, 32.5`,
+  measured from the previous anchor (95 px left, 63 px lower at 7 px per unit).
+- Draw the tooltip at the native panel stage and the crate one above it, so the
+  tooltip is above the room painting but still behind the icon. Copying the
+  native stage and subtracting one put the tooltip below the painting.
+
 # 0.2.61
 
 - Match the shelf parallax: copy the background sprite's parallax (`+0x64`)
