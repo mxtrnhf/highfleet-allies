@@ -1,3 +1,16 @@
+# 0.2.53
+
+- Build the HGBB tooltip as a native-shaped child instead of the failed
+  native clone: same anchor as the icon, one stage below it, `meshRender = 1`
+  with `meshColor = 0x77000000`, and `opacity = 0.0` so `mainMap` shows it on
+  hover and the leave branch hides it again.
+- Lay out the native markup (`{font=flash_large}{color=4293514025}{align=2}`,
+  name, price, an icon-height gap, count) and size the mesh box from the
+  measured text grid, so the translucent box hugs the text.
+- Drop the native-child clone attempt: it never found a child at the shop seam,
+  so every build silently used the old manual element at room (0,-12) with
+  opacity 1.0.
+
 # 0.2.52
 
 - Draw the HGBB shelf icon at natural size (scale 1.0, control box 53/7 x 54/7

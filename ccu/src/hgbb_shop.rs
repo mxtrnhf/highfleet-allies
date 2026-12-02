@@ -44,6 +44,16 @@ const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
 const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0, 54.0 / 7.0];
+// Native shelf item (stage 5) with its tooltip child one stage below, so the
+// tooltip's dark box and text draw behind the always-visible icon.
+const CRATE_STAGE: i32 = 5;
+const TOOLTIP_STAGE: i32 = 4;
+// Gui_BuildBuyAmmoPanel prefixes its tooltip markup with font, colour and
+// centre alignment, then the mesh box is `0x77000000`.
+const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
+const TOOLTIP_MESH_COLOR: u32 = 0x7700_0000;
+// Vertical gap that leaves room for the 53px icon between the text lines.
+const TOOLTIP_ICON_GAP: u32 = 30;
 // `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
 // and `Extra.res` is already included from media.res line 1.
 const HGBB_ICON_PNG_PATH: &str = "Media/Tex_Extra/HGBB_ICON.png";
@@ -54,8 +64,9 @@ const HGBB_ICON_MARKER: &[u8] = b"Animation HGBB_ICON";
 const COPY_STRING: usize = 0x1_4000_56e0;
 const SET_BACKGROUND: usize = 0x1_4001_be50;
 const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
-const SERIALIZE_GUI: usize = 0x1_4019_0820;
 const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
+const GUI_TEXT_WIDTH: usize = 0xd70;
+const GUI_TEXT_HEIGHT: usize = 0xd74;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
@@ -163,7 +174,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         c"",
         c"",
         true,
-        4,
+        CRATE_STAGE,
         1.0,
     ) else {
         return;
@@ -175,31 +186,39 @@ unsafe extern "C" fn add_crate(room: usize) {
     set_background(offer, c"HGBB_ICON");
     size_background(offer, width, height);
     scale_background_sprites(offer, CRATE_ICON_SCALE);
-    let tooltip = if let Some(native) = find_native_ammo_child() {
-        clone_tooltip(offer, native)
-    } else if let Some(manual) = add_shop_element(
+    // The tooltip sits on the icon's own anchor, one stage lower, and starts
+    // hidden at opacity 0.0. `mainMap` raises it on hover enter and the leave
+    // branch lowers it again; both walk the children of a hovered SUPPLIES_AMMO.
+    let Some(tooltip) = add_shop_element(
         offer,
         CRATE_ICON,
-        [0.0, -12.0],
-        [20.0, 10.0],
+        position,
+        [width, height],
         c"",
         c"",
         c"",
         c"flash_large",
         false,
-        5,
+        TOOLTIP_STAGE,
         1.0,
-    ) {
-        set_background(manual, c"gui_std");
-        size_background(manual, 20.0, 10.0);
-        tint_background_sprites(manual, [0.25, 0.25, 0.25, 0.75]);
-        Some(manual)
-    } else {
-        None
-    };
-    let Some(tooltip) = tooltip else {
+    ) else {
         return;
     };
+    (tooltip as *mut u8).add(offset_of!(Body, gui)).write(0);
+    (tooltip as *mut u8)
+        .add(offset_of!(Body, focusable))
+        .write(0);
+    (tooltip as *mut u8)
+        .add(offset_of!(Body, mesh_render))
+        .write(1);
+    (tooltip as *mut u8)
+        .add(offset_of!(Body, mesh_color))
+        .cast::<u32>()
+        .write_unaligned(TOOLTIP_MESH_COLOR);
+    (tooltip as *mut u8)
+        .add(offset_of!(Body, opacity))
+        .cast::<f32>()
+        .write_unaligned(0.0);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(tooltip, left);
     log::info!("CCU: HGBB crate attached to supplies room");
@@ -469,68 +488,6 @@ unsafe fn scale_background_sprites(gui: usize, scale: f32) {
         }
         cursor += 8;
     }
-}
-
-/// Tint every background sprite of a GUI. The native `gui_std` distortion and
-/// the shell icon both read their RGBA from the sprite, not from `mesh_color`.
-///
-/// # Safety
-/// `gui` is a live native GUI whose background sprites are already loaded.
-unsafe fn tint_background_sprites(gui: usize, color: [f32; 4]) {
-    let begin = read::<usize>(gui + offset_of!(Body, sprites));
-    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return;
-    }
-    let mut cursor = begin;
-    while cursor + 8 <= end {
-        let sprite = read::<usize>(cursor);
-        if sprite != 0 {
-            for (index, channel) in color.iter().enumerate() {
-                (sprite as *mut f32)
-                    .byte_add(0x118 + index * 4)
-                    .write_unaligned(*channel);
-            }
-        }
-        cursor += 8;
-    }
-}
-
-/// Clone a native `SUPPLIES_AMMO_ICON` child into our parent.
-///
-/// The native child already has the translucent mesh box, text grid, font and
-/// sprite references. `ISerializable::Serialize` (0x140190820) is the same
-/// copy the native builder uses for its children. The clone starts hidden
-/// (opacity 0.0); `mainMap` raises it on hover and lowers it on leave.
-///
-/// # Safety
-/// `parent` and `native` are live GUIs on the game thread.
-unsafe fn clone_tooltip(parent: usize, native: usize) -> Option<usize> {
-    let control = gui::allocate_gui();
-    if control.is_null() {
-        return None;
-    }
-    let serialize: unsafe extern "C" fn(usize, usize, usize, usize) =
-        std::mem::transmute(SERIALIZE_GUI);
-    serialize(native, control as usize, 0, 0);
-    attach_child(parent, control);
-    let address = control as usize;
-    set_gui_string(address, offset_of!(Gui, identifier), CRATE_ICON);
-    set_gui_string(address, offset_of!(Gui, font), c"flash_large");
-    control
-        .add(offset_of!(Body, stage))
-        .cast::<i32>()
-        .write_unaligned(5);
-    control
-        .add(offset_of!(Body, opacity))
-        .cast::<f32>()
-        .write_unaligned(0.0);
-    control.add(offset_of!(Body, focusable)).write(0);
-    control.add(offset_of!(Gui, clickable)).write(0);
-    gui::move_gui_rect(address, [0.0, -12.0], [20.0, 10.0]);
-    gui::set_gui_active(address, true);
-    gui::load_gui(address);
-    Some(address)
 }
 
 /// Build one shop GUI element without the native shell initializer.
@@ -811,27 +768,6 @@ unsafe fn find_offer() -> Option<usize> {
     None
 }
 
-/// Find a native ammo panel's `SUPPLIES_AMMO_ICON` child to clone.
-///
-/// # Safety
-/// Game thread inside the live shop with no intervening GUI mutation.
-unsafe fn find_native_ammo_child() -> Option<usize> {
-    let scan = gui::scan_gui_list();
-    for &element in &scan.elements {
-        if !gui::cstr_is(element + gui::GUI_NAME, CRATE_ICON.to_bytes()) {
-            continue;
-        }
-        let parent = gui::master_node(element);
-        if parent != 0
-            && gui::cstr_is(parent + gui::GUI_NAME, CRATE.to_bytes())
-            && gui_string(parent, offset_of!(Gui, gui_s1)).as_bytes() != CRATE_MARKER.to_bytes()
-        {
-            return Some(element);
-        }
-    }
-    None
-}
-
 /// # Safety
 /// Game thread inside the live shop; the native lookup owns the registry walk.
 unsafe fn find(name: &CStr) -> Option<usize> {
@@ -847,32 +783,8 @@ unsafe fn close_purchase() {
     destroy(PURCHASE.as_ptr());
 }
 
-/// # Safety
-/// `offer` is the live HGBB parent control owned by the game thread.
-unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
-    let label = match crates_left {
-        Some(0) => format!("HGBB x{} | SOLD OUT", hgbb_stock::CRATE_ROUNDS),
-        Some(left) => format!(
-            "HGBB x{} | {} GOLD | {left} LEFT",
-            hgbb_stock::CRATE_ROUNDS,
-            hgbb_stock::CRATE_PRICE,
-        ),
-        None => "HGBB SHOP UNAVAILABLE".to_string(),
-    };
-    // A cloned native ammo child renders its text grid; a manual child renders
-    // Gui.text. Setting both draws the label twice.
-    if read::<u8>(text + offset_of!(Body, mesh_render)) != 0 {
-        layout_text(text, &label);
-    } else {
-        set_label(text, &label);
-    }
-    log::info!(
-        "CCU: HGBB text set ({} bytes, active {})",
-        label.len(),
-        read::<i32>(text + OFF_ACTIVE),
-    );
-}
-
+/// Copy a plain label into `Gui.text`, which renders without a text grid.
+///
 /// # Safety
 /// `element` is a live or freshly constructed native GUI on the game thread.
 unsafe fn set_label(element: usize, label: &str) {
@@ -880,4 +792,48 @@ unsafe fn set_label(element: usize, label: &str) {
     let assign: unsafe extern "C" fn(usize, *const u8, usize) -> usize =
         std::mem::transmute(COPY_STRING);
     assign(element + offset_of!(Gui, text), label.as_ptr(), label.len());
+}
+
+/// Build the native-style tooltip markup for the current stock.
+fn offer_markup(crates_left: Option<u32>) -> String {
+    let (price_line, count_line) = match crates_left {
+        Some(0) => ("SOLD OUT".to_string(), "0 LEFT".to_string()),
+        Some(left) => (
+            format!("{} GOLD", hgbb_stock::CRATE_PRICE),
+            format!("{left} LEFT"),
+        ),
+        None => ("SHOP UNAVAILABLE".to_string(), String::new()),
+    };
+    // `@00` is a plain line break; `@NN` is a line break plus NN units of
+    // vertical space, which leaves the icon's own area free in the middle.
+    format!(
+        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@{gap}{count_line}",
+        hgbb_stock::CRATE_ROUNDS,
+        gap = TOOLTIP_ICON_GAP,
+    )
+}
+
+/// Lay out the tooltip markup and fit its mesh box to the measured text.
+///
+/// # Safety
+/// `text` is a live native GUI on the game thread.
+unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
+    let markup = offer_markup(crates_left);
+    layout_text(text, &markup);
+    let width = read::<i32>(text + GUI_TEXT_WIDTH).max(0) as f32;
+    let height = read::<i32>(text + GUI_TEXT_HEIGHT).max(0) as f32;
+    if width > 0.0 && height > 0.0 {
+        size_background(
+            text,
+            width / SHOP_PIXELS_PER_UNIT,
+            height / SHOP_PIXELS_PER_UNIT,
+        );
+    }
+    log::info!(
+        "CCU: HGBB text set ({} bytes, {}x{} px, active {})",
+        markup.len(),
+        width,
+        height,
+        read::<i32>(text + OFF_ACTIVE),
+    );
 }
