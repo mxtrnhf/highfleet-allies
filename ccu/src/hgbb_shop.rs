@@ -45,13 +45,15 @@ const CRATE_ICON_SCALE: f32 = 1.4;
 const CRATE_BOX_COLOR: u32 = 0x77000000;
 const CRATE_TEXT_COLOR: u32 = 0xffe2d7b3;
 const CRATE_ICON_ANIMATION: &str = "HGBB_ICON";
-// `media.res` already includes `Media/Tex/Midground6.res`; the vanilla file is
+// `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
 // absent, so the icon lives in that free slot and needs no game-file edit.
-const CRATE_ICON_RES_PATH: &str = "Media/Tex/Midground6.res";
-const CRATE_ICON_PNG_PATH: &str = "Media/Tex/Midground6.png";
-const CRATE_ICON_RES: &[u8] = include_bytes!("../media/Midground6.res");
-const CRATE_ICON_PNG: &[u8] = include_bytes!("../media/Midground6.png");
+const CRATE_ICON_RES_PATH: &str = "Media/Tex/Midground7.res";
+const CRATE_ICON_PNG_PATH: &str = "Media/Tex/Midground7.png";
+const CRATE_ICON_RES: &[u8] = include_bytes!("../media/Midground7.res");
+const CRATE_ICON_PNG: &[u8] = include_bytes!("../media/Midground7.png");
 const COPY_STRING: usize = 0x1_4000_56e0;
+const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
+const RESET_GUI_STRINGS: usize = 0x1_4015_cc30;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
@@ -157,6 +159,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         .cast::<i32>()
         .write_unaligned(1);
     gui::move_gui_rect(crate_gui as usize, position, [width, height]);
+    gui::set_gui_active(crate_gui as usize, true);
     if add_icon_label(crate_gui as usize).is_none() {
         log::warn!("CCU: HGBB icon label could not be created");
     }
@@ -368,7 +371,12 @@ unsafe fn add_icon_label(parent: usize) -> Option<usize> {
         .add(offset_of!(Body, stage))
         .cast::<i32>()
         .write_unaligned(1);
-    gui::load_gui(control as usize);
+    // Keep the label centered on the parent regardless of the init's
+    // sprite-pixel arguments. 140 x 85 / 7 matches the native ammo label.
+    gui::move_gui_rect(control as usize, [0.0, 0.0], [20.0, 85.0 / 7.0]);
+    gui::set_gui_active(control as usize, true);
+    // The label text must exist before load_gui so the {animation=HGBB_ICON}
+    // markup resolves and loads its resource, like the native ammo panel.
     Some(control as usize)
 }
 
@@ -551,7 +559,47 @@ unsafe fn set_offer_label(offer: usize, crates_left: Option<u32>) {
         hgbb_stock::CRATE_PRICE,
         CRATE_ICON_ANIMATION,
     );
-    set_label(icon, &label);
+    set_rich_label(icon, &label);
+    // Native Gui_BuildBuyAmmoPanel sets the markup before its final load/reset.
+    // Doing the same lets the text renderer resolve and load HGBB_ICON.
+    gui::load_gui(icon);
+    let reset: unsafe extern "C" fn(usize) = std::mem::transmute(RESET_GUI_STRINGS);
+    reset(icon);
+    log::info!(
+        "CCU: HGBB icon label set ({} bytes, active {}, pos {:.2},{:.2}, \
+         size {:.2}x{:.2}, stage {}, mesh {}, opacity {:.2})",
+        label.len(),
+        read::<i32>(icon + OFF_ACTIVE),
+        read::<f32>(icon + offset_of!(Body, position_x)),
+        read::<f32>(icon + offset_of!(Body, position_y)),
+        read::<f32>(icon + 0x218),
+        read::<f32>(icon + 0x21c),
+        read::<i32>(icon + offset_of!(Body, stage)),
+        read::<u8>(icon + offset_of!(Body, mesh_render)),
+        read::<f32>(icon + offset_of!(Body, opacity)),
+    );
+}
+
+/// Set a GUI label that contains markup such as `{animation=...}`.
+///
+/// `Gui_LayoutText` (0x1401636d0) is the native text-grid builder; it takes
+/// ownership of a native `std::string` and frees its heap buffer. The stack
+/// header itself is not owned by the game, so it can live in this frame.
+///
+/// # Safety
+/// `element` is a live native GUI on the game thread.
+unsafe fn set_rich_label(element: usize, label: &str) {
+    set_label(element, label);
+    let mut native_string = [0u8; 0x20];
+    let copy: unsafe extern "C" fn(usize, *const u8, usize) -> usize =
+        std::mem::transmute(COPY_STRING);
+    copy(
+        native_string.as_mut_ptr() as usize,
+        label.as_ptr(),
+        label.len(),
+    );
+    let layout: unsafe extern "C" fn(usize, usize) = std::mem::transmute(GUI_LAYOUT_TEXT);
+    layout(element, native_string.as_mut_ptr() as usize);
 }
 
 /// # Safety

@@ -1,3 +1,17 @@
+# 0.2.31
+
+- Move the HGBB icon to the free `Media/Tex/Midground7.res` slot; Midground6
+  is claimed by another mod. Existing Midground7 files are still never
+  overwritten.
+- Build the icon label through the native `Gui_LayoutText`
+  (`0x1401636d0`) text-grid path, the same call `Gui_BuildBuyAmmoPanel` uses
+  for `{animation=...}` markup. The previous build only assigned `Gui.text`,
+  so the shell-icon cell was never laid out and the icon stayed invisible even
+  though the click target worked.
+- Set the markup before the GUI load/reset and activate the label explicitly.
+- Log the label's active state, position, size, stage, mesh and opacity to make
+  any further placement issue diagnosable from the Modloader log.
+
 # 0.2.30
 
 - Replace the gray HGBB placeholder box with the native shell-panel treatment:

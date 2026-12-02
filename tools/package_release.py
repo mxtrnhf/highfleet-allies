@@ -81,7 +81,7 @@ def populate(stage, version, versions, commit, validation):
         shutil.copy2(source, mods / destination)
     media = stage / "Media/Tex"
     media.mkdir(parents=True, exist_ok=True)
-    for name in ("Midground6.png", "Midground6.res"):
+    for name in ("Midground7.png", "Midground7.res"):
         shutil.copy2(REPO / "ccu" / "media" / name, media / name)
     for crate, name in (("ally", "ally.json"), ("ai", "hf_ai.json"), ("aces", "aces.json"), ("ccu", "ccu.json")):
         preset = REPO / crate / "config" / name
