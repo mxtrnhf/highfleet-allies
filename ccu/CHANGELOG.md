@@ -1,3 +1,11 @@
+# 0.2.33
+
+- Correct the GUI shell initializer to the 14-slot native frame: four
+  pointers (this, identifier, two ignored), then mesh width/height and the
+  shell position in XMM0-3, then text, background, focus, pressed, font and
+  font scale on the stack. The 0.2.32 16-slot attempt still shifted the text
+  by two slots.
+
 # 0.2.32
 
 - Use the verified 16-slot native GUI shell initializer for the shop controls.
