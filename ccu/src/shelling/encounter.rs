@@ -26,7 +26,7 @@ use super::{
     estimate::round_roll,
     is_ship,
     presentation::{self, Frame, GroundMisses, Hull, Point},
-    strike,
+    strike, Depth,
 };
 
 const SIDE_A: usize = 0x1_43a1_58e0;
@@ -108,7 +108,7 @@ const AFTERMATH_SECONDS: f64 = 1.8;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
 // Increase FLIGHT_SECONDS_BASE for slower, more readable descending shells; decrease for faster shells.
-// The warning round bypasses these and keeps its own whistle-synced timing.
+// The warning round uses the base descent but a fixed whistle-synced impact time.
 const FLIGHT_SECONDS_BASE: f64 = 0.60;
 const FLIGHT_JITTER_SECONDS: f64 = 0.12;
 /// Repeating salvo-size rhythm: single ranging round, followed by heavy overlapping battery volleys.
@@ -145,6 +145,7 @@ struct Flight {
     near_miss: bool,
     /// The early warning/ranging round; it gets the heavier opening impact.
     opening: bool,
+    depth: Depth,
     point: Point,
     fired_at: f64,
     lands_at: f64,
@@ -1011,10 +1012,16 @@ unsafe fn replay_tick(now: f64) -> u8 {
         let cue = raid.roll();
         let impact_at = now + WARNING_IMPACT_SECONDS;
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
+            let depth = Depth::Near;
+            let point = raid
+                .frame
+                .as_ref()
+                .map_or(point, |frame| frame.depth_point(point, depth));
             raid.flights.push(Flight {
                 ground: true,
                 near_miss,
                 opening: true,
+                depth,
                 point,
                 // Same descent time as every other shell; the round waits above
                 // the viewport while the whistle plays.
@@ -1040,9 +1047,9 @@ unsafe fn replay_tick(now: f64) -> u8 {
         }
         false
     });
-    let mut play_whistle = false;
+    let mut whistle_depth = None;
     if now >= raid.next_at && raid.flights.len() < MAX_IN_FLIGHT {
-        play_whistle = schedule_round(raid, visible_total, now);
+        whistle_depth = schedule_round(raid, visible_total, now);
     }
     if raid.next_visible_hit >= visible_total && raid.ground_left == 0 && raid.flights.is_empty() {
         raid.finish_at = Some(now + AFTERMATH_SECONDS);
@@ -1066,10 +1073,10 @@ unsafe fn replay_tick(now: f64) -> u8 {
         sound::shelling_wind();
         fade_blackout_out(0.7);
     }
-    if play_whistle {
+    if let Some(depth) = whistle_depth {
         // SAFETY: the native raid scene is live on its game thread. The cue is
-        // timed to this shell's delayed landing.
-        sound::shelling_incoming_whistle(sound::BARRAGE_WHISTLE_VOLUME);
+        // timed to this shell's delayed landing and follows its depth.
+        sound::shelling_incoming_whistle(depth.whistle_volume());
     }
     for flight in landed.into_iter().flatten() {
         if flight.point.iter().all(|coordinate| coordinate.is_finite()) {
@@ -1079,6 +1086,7 @@ unsafe fn replay_tick(now: f64) -> u8 {
                 intensity,
                 flight.cue,
                 flight.opening,
+                flight.depth,
             );
         }
     }
@@ -1086,8 +1094,8 @@ unsafe fn replay_tick(now: f64) -> u8 {
 }
 
 /// Sample recorded contacts across the whole barrage and mix in cosmetic ground
-/// bursts. Returns true when this round also starts an incoming whistle.
-unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) -> bool {
+/// bursts. Returns the round's depth when it also starts an incoming whistle.
+unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) -> Option<Depth> {
     while raid.next_visible_hit < total || raid.ground_left != 0 {
         let hits_left = total - raid.next_visible_hit;
         let ground_left = raid.ground_left as usize;
@@ -1140,6 +1148,20 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) -> bool {
         let whistle = raid
             .scheduled_shells
             .is_multiple_of(WHISTLE_EVERY_NTH_SHELL);
+        // Ground rounds get a depth layer; hull hits stay on the ships but use
+        // the near scaling so real damage keeps its weight.
+        let depth = if ground {
+            Depth::from_roll(raid.roll())
+        } else {
+            Depth::Near
+        };
+        let point = if ground {
+            raid.frame
+                .as_ref()
+                .map_or(point, |frame| frame.depth_point(point, depth))
+        } else {
+            point
+        };
         // A whistling shell keeps the normal visible descent but lands when the
         // 3.44 s cue ends, so it waits above the viewport until the last 0.6 s.
         let (fired_at, lands_at) = if whistle {
@@ -1156,15 +1178,16 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) -> bool {
             ground,
             near_miss,
             opening: false,
+            depth,
             point,
             fired_at,
             lands_at,
             cue,
         });
         raid.space_next_launch(now);
-        return whistle;
+        return whistle.then_some(depth);
     }
-    false
+    None
 }
 
 extern "C" fn after_teardown() {
@@ -1227,7 +1250,7 @@ unsafe extern "C" fn draw_tracer() {
     for flight in flights.into_iter().flatten() {
         let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
         if fraction.is_finite() && flight.point.iter().all(|n| n.is_finite()) {
-            sky.tracer(flight.point, direction, fraction);
+            sky.tracer(flight.point, direction, fraction, flight.depth);
         }
     }
 }

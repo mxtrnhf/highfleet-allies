@@ -16,7 +16,7 @@ use crate::{
     sound,
 };
 
-use super::visual;
+use super::{visual, Depth};
 
 // Gfx_DrawWorldLine and WorldToScreen use this contiguous target/fast/slow-shake block.
 const CAMERA: usize = 0x1_4807_5ce8;
@@ -136,6 +136,64 @@ pub(super) fn approach_offset(direction: f32) -> Point {
     [direction * 260.0, -320.0]
 }
 
+impl Depth {
+    /// Fraction of the viewport height added to the impact point. Negative is
+    /// higher in the frame (farther), positive is lower (closer).
+    fn screen_offset(self) -> f32 {
+        match self {
+            Self::Far => -0.18,
+            Self::Mid => -0.06,
+            Self::Near => 0.03,
+        }
+    }
+
+    fn fx_size(self) -> f32 {
+        match self {
+            Self::Far => 0.50,
+            Self::Mid => 0.85,
+            Self::Near => 1.50,
+        }
+    }
+
+    fn fx_opacity(self) -> f32 {
+        match self {
+            Self::Far => 0.55,
+            Self::Mid => 0.80,
+            Self::Near => 1.0,
+        }
+    }
+
+    fn tracer_width(self) -> f32 {
+        match self {
+            Self::Far => 0.50,
+            Self::Mid => 0.85,
+            Self::Near => 1.50,
+        }
+    }
+
+    fn tracer_alpha(self) -> f32 {
+        match self {
+            Self::Far => 0.45,
+            Self::Mid => 0.80,
+            Self::Near => 1.0,
+        }
+    }
+
+    fn tracer_length(self) -> f32 {
+        match self {
+            Self::Far => 0.60,
+            Self::Mid => 0.90,
+            Self::Near => 1.30,
+        }
+    }
+}
+
+/// Scale a packed alpha/RGB world-line colour's alpha channel.
+fn shade_alpha(color: u32, scale: f32) -> u32 {
+    let alpha = ((color >> 24) as f32 * scale).clamp(0.0, 255.0) as u32;
+    (alpha << 24) | (color & 0x00ff_ffff)
+}
+
 #[derive(Clone, Copy)]
 pub(super) struct Hull {
     pub center: Point,
@@ -159,6 +217,7 @@ impl Hull {
 pub(super) struct Frame {
     ground_x: Point,
     ground_y: Point,
+    zoom: f32,
 }
 
 /// One salvo-sized group of landings at the same range bracket.
@@ -350,13 +409,45 @@ impl Frame {
             ground_y[1] = ground_y[1].max(y);
         }
         let widths: Vec<f32> = hulls.iter().map(|hull| hull.width).collect();
+        let width = read::<i32>(FRAME_WIDTH) as f32;
+        let height = read::<i32>(FRAME_HEIGHT) as f32;
+        let zoom = (width / (ground_x[1] - ground_x[0] + FRAME_SIDE_PADDING * 2.0))
+            .min((height * GROUND_SCREEN_FRACTION) / (ground_y[1] - ground_y[0] + SKY_HEADROOM))
+            .min(MAX_ZOOM);
+        let zoom = if zoom.is_finite() && zoom > 0.0 {
+            zoom
+        } else {
+            0.0
+        };
         log::info!(
-            "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls, widths={widths:?}",
+            "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls, widths={widths:?}, zoom={zoom:.3}",
             misses.near.len(),
             misses.walk.len(),
             hulls.len()
         );
-        Some((Self { ground_x, ground_y }, misses))
+        Some((
+            Self {
+                ground_x,
+                ground_y,
+                zoom,
+            },
+            misses,
+        ))
+    }
+
+    /// Offset an impact vertically to fake depth. The return point is in world
+    /// space; the same value is used by the tracer and the impact.
+    ///
+    /// # Safety
+    /// Reads fixed 1.163 frame-size scalars on the game thread. The frame was
+    /// captured from the live battle viewport.
+    pub(super) unsafe fn depth_point(&self, mut point: Point, depth: Depth) -> Point {
+        if !self.zoom.is_finite() || self.zoom <= 0.0 {
+            return point;
+        }
+        let height = read::<i32>(FRAME_HEIGHT) as f32;
+        point[1] += depth.screen_offset() * height / self.zoom;
+        point
     }
 
     /// Apply the same camera to the entire battle draw, then put stock state back.
@@ -369,11 +460,9 @@ impl Frame {
         let height = read::<i32>(FRAME_HEIGHT) as f32;
         let [origin_x, origin_y]: Point = read(PROJECTION_ORIGIN);
         let [left, right] = self.ground_x;
-        let [top, ground] = self.ground_y;
+        let [_, ground] = self.ground_y;
         let ground_pixels = height * GROUND_SCREEN_FRACTION;
-        let zoom = (width / (right - left + FRAME_SIDE_PADDING * 2.0))
-            .min(ground_pixels / (ground - top + SKY_HEADROOM))
-            .min(MAX_ZOOM);
+        let zoom = self.zoom;
         if zoom <= 0.0 || ![zoom, origin_x, origin_y].iter().all(|n| n.is_finite()) {
             draw();
             return;
@@ -451,7 +540,14 @@ unsafe fn ground_point(x: f32) -> Option<Point> {
 /// # Safety
 /// Game-thread raid tick with the native world and effects manager initialized. `point` is a
 /// finite world coordinate. The stock effect routine owns all objects it creates.
-pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32, opening: bool) {
+pub(super) unsafe fn impact(
+    point: Point,
+    ground: bool,
+    intensity: f32,
+    cue: u32,
+    opening: bool,
+    depth: Depth,
+) {
     // ABI from World_ThermalPass at 0x140128aee. The +0x10 request field controls
     // visual size; the last float is the light's z. Kind 0 is an ordinary burst.
     let spawn: unsafe extern "C" fn(*const Point, f32, i32, f32, f32, f32, u8, i32, f32) =
@@ -468,19 +564,22 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
         size *= ground_size_scale(cue);
     }
     // The warning round is the first thing the scene shows; give it a fixed,
-    // noticeably larger blast so the opening hit lands with the whistle.
+    // noticeably larger blast so the opening hit lands with the whistle. Other
+    // rounds scale with their depth band.
     if opening {
         size *= 2.5;
+    } else {
+        size *= depth.fx_size();
     }
     let fx_count = rd::<usize>(FX_LIST_COUNT).unwrap_or(0);
-    let opacity = shelling_fx_opacity(cue);
+    let opacity = shelling_fx_opacity(cue) * depth.fx_opacity();
     let _ = QUIET_IMPACT.try_with(|quiet| {
         let previous = quiet.replace(true);
         spawn(&point, 0.0, 0, size, 0.0, 0.0, 0, 41, 1.0);
         // A second plume breaks up identical silhouettes on heavy ground hits and
-        // adds weight to real hull impacts.
+        // adds weight to real hull impacts. Far hits stay single and subtle.
         let plume = if ground {
-            opening || (intensity > 0.7 && (cue & 1) == 0)
+            depth != Depth::Far && (opening || (intensity > 0.7 && (cue & 1) == 0))
         } else {
             (cue & 3) == 0
         };
@@ -496,7 +595,7 @@ pub(super) unsafe fn impact(point: Point, ground: bool, intensity: f32, cue: u32
     if opening {
         sound::shelling_opening_impact(cue);
     } else {
-        sound::shelling_impact(ground, intensity, cue);
+        sound::shelling_impact(ground, intensity, cue, depth);
     }
 }
 
@@ -641,7 +740,7 @@ impl SkyEntry {
     ///
     /// # Safety
     /// The battle renderer still owns the projection captured by [`Self::capture`].
-    pub(super) unsafe fn tracer(&self, target: Point, direction: f32, fraction: f32) {
+    pub(super) unsafe fn tracer(&self, target: Point, direction: f32, fraction: f32, depth: Depth) {
         let f = fraction.clamp(0.0, 1.0);
         // Gentle ease-in so shells visibly accelerate into terminal impact.
         let left = 1.0 - f * (0.75 + 0.25 * f);
@@ -650,16 +749,39 @@ impl SkyEntry {
         let drift = dx * (rise / -dy);
         let head = [target[0] + drift * left, target[1] - rise * left];
         let length = drift.hypot(rise).max(1.0);
-        let tail_scale = TRACER_LENGTH_WORLD / length;
+        let tail_scale = TRACER_LENGTH_WORLD * depth.tracer_length() / length;
         let tail = [head[0] + drift * tail_scale, head[1] - rise * tail_scale];
+        let width = depth.tracer_width();
+        let alpha = depth.tracer_alpha();
 
         // Vanilla 180 mm HE (FireShell case 0x19) is a 0.375-unit body with a very bright warm
         // light (lightPower 10000, colour 1.0/0.9843/0.8235) and no particle trail. In tactical
         // combat the bloom reads red-orange with a small white-hot centre. Layer that palette as
-        // wide translucent quads over a compact core; no wake, no long beam.
-        visual::world_line(tail, head, 12.0, TRACER_HALO_COLOR);
-        visual::world_line(tail, head, 7.0, TRACER_BODY_COLOR);
-        visual::world_line(tail, head, 3.0, TRACER_HOT_COLOR);
-        visual::world_line(tail, head, 1.5, TRACER_CORE_COLOR);
+        // wide translucent quads over a compact core; no wake, no long beam. Depth scales the
+        // line width, alpha and length so far rounds read as smaller and dimmer.
+        visual::world_line(
+            tail,
+            head,
+            12.0 * width,
+            shade_alpha(TRACER_HALO_COLOR, alpha),
+        );
+        visual::world_line(
+            tail,
+            head,
+            7.0 * width,
+            shade_alpha(TRACER_BODY_COLOR, alpha),
+        );
+        visual::world_line(
+            tail,
+            head,
+            3.0 * width,
+            shade_alpha(TRACER_HOT_COLOR, alpha),
+        );
+        visual::world_line(
+            tail,
+            head,
+            1.5 * width,
+            shade_alpha(TRACER_CORE_COLOR, alpha),
+        );
     }
 }

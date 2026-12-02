@@ -207,6 +207,36 @@ enum BarrageReport {
     Burst(u32),
 }
 
+/// Visual/audio depth layer for one tactical round. The tactical scene is 2D,
+/// so depth is faked: far rounds sit higher, smaller, dimmer and quieter;
+/// near rounds sit lower, larger, brighter and louder.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Depth {
+    Far,
+    Mid,
+    Near,
+}
+
+impl Depth {
+    /// Roughly 40% far, 40% mid and 20% near.
+    pub(crate) fn from_roll(roll: u32) -> Self {
+        match roll % 10 {
+            0..=3 => Self::Far,
+            4..=7 => Self::Mid,
+            _ => Self::Near,
+        }
+    }
+
+    /// A far whistle is quieter, matching its subtler impact.
+    pub(crate) fn whistle_volume(self) -> f32 {
+        match self {
+            Self::Far => 34.0,
+            Self::Mid => 46.0,
+            Self::Near => 56.0,
+        }
+    }
+}
+
 enum Phase {
     Closed,
     PickCity {

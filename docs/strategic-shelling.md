@@ -78,7 +78,13 @@ larger and uses a heavier three-layer bass impact. The ordinary barrage then
 resumes. Every 10th scheduled shell also carries the whistle: the 3.44 s cue
 starts while the shell is still above the viewport, and the shell enters for its
 normal 0.6 s descent and lands as the cue ends. These barrage cues play quieter
-than the opening warning. The replay samples up to 180 ground strikes. Misses are
+than the opening warning and follow the round's depth. Ground bursts use three
+faked depth bands: far rounds sit higher, run smaller and dimmer, and use the
+thin `explosion_small_far` palette at low pitch with no rumble; mid rounds use
+`explosion_med_far`; near rounds sit lower and use the full `explosion_big_far`
+weight with the low echo. Tracer width, alpha and length scale with the same
+bands. Hull hits keep their point on the ships and use the near scaling, and the
+opening warning is near. The replay samples up to 180 ground strikes. Misses are
 cosmetic and do not consume an effective strategic hit. Cosmetic misses use
 smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
 with an uneven human-paced pause between groups. The replay uses a sample

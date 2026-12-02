@@ -1,3 +1,16 @@
+# 0.2.19
+
+- Give tactical ground impacts three faked depth layers. Roughly 40% are far,
+  40% mid and 20% near. Far rounds sit 18% of the viewport higher, use half the
+  size and 55% opacity, the thin `explosion_small_far` palette at low pitch and
+  no rumble. Mid rounds use `explosion_med_far`; near rounds sit 3% lower, run
+  1.5x size and use the full `explosion_big_far` weight with the low echo.
+- Scale tracer width, alpha and length with depth so background shells are
+  smaller and dimmer while near shells read larger and brighter.
+- Hull hits keep their impact point on the ships and use the near scaling so
+  real damage stays heavy. The opening warning round is near. Barrage whistles
+  follow the depth volume: far 34, mid 46, near 56.
+
 # 0.2.18
 
 - Push the spectator shelling framing down into the sky: sky headroom rises

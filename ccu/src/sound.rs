@@ -1,6 +1,7 @@
 //! Campaign shelling and tactical barrage sounds.
 
 use crate::native_sound::{localized_radio_name, play_sfx, play_sfx_silent};
+use crate::shelling::Depth;
 use crate::time::pick;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -38,7 +39,6 @@ const SHELL_VOLUME: f32 = 56.0;
 const SHELL_LOUD_VOLUME: f32 = 104.0;
 const SHELL_WINDUP_VOLUME: f32 = 52.0;
 pub(crate) const WARNING_WHISTLE_VOLUME: f32 = 62.0;
-pub(crate) const BARRAGE_WHISTLE_VOLUME: f32 = 46.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
 const RAID_WIND_VOLUME: f32 = 38.0;
 // Bass-heavy stock palette for the tactical barrage. The old small/medium-far
@@ -55,6 +55,13 @@ const SND_RAID_CRACK: [&[u8]; 4] = [
     b"explosion_med_far_02\0",
     b"explosion_med_far_03\0",
     b"explosion_med_far_04\0",
+];
+/// Thin, distant samples for background rounds.
+const SND_RAID_FAR: [&[u8]; 4] = [
+    b"explosion_small_far_01\0",
+    b"explosion_small_far_02\0",
+    b"explosion_small_far_03\0",
+    b"explosion_small_far_04\0",
 ];
 const SND_RAID_METAL: [&[u8]; 2] = [b"metall_hit_01\0", b"metall_hit_02\0"];
 // These stock WAVs contain flat-topped transients at the start. Use the clipped
@@ -152,36 +159,56 @@ pub(crate) unsafe fn shelling_wind() {
 }
 
 /// Vary loudness, pitch and the odds of a hard-clipped onset without changing the master mix.
-pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32) {
+pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32, depth: Depth) {
     if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
         return;
     }
     let variant = (cue >> 8) as usize;
     let strength = ((cue >> 16) & 0xff) as f32 / 255.0;
-    // Push the whole palette down so the barrage reads as heavy ordnance. The
-    // stock samples already carry most of their energy below 150 Hz; the lower
-    // pitch lengthens and deepens that body instead of adding a second layer.
-    let pitch = 0.68 + ((cue >> 24) & 0xff) as f32 * (0.20 / 255.0);
-    // Misses stay below hull hits, but both tiers now use bass-heavy samples.
-    let (sample, gain) = if ground {
-        match cue & 15 {
-            0..=1 => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 60.0),
-            2..=8 => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 68.0),
-            9..=12 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 78.0),
-            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 64.0),
+    let variation = ((cue >> 24) & 0xff) as f32 * (0.12 / 255.0);
+    // Ground depth sets the whole palette: distant small-far, mid med-far and
+    // near big-far, with a matching volume and pitch ladder. Hull hits keep the
+    // close metallic/clipped palette because they happen on the ships.
+    let (sample, gain, pitch) = if ground {
+        match depth {
+            Depth::Far => (
+                SND_RAID_FAR[variant % SND_RAID_FAR.len()],
+                42.0,
+                0.58 + variation,
+            ),
+            Depth::Mid => (
+                SND_RAID_CRACK[variant % SND_RAID_CRACK.len()],
+                68.0,
+                0.72 + variation,
+            ),
+            Depth::Near => (
+                SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()],
+                102.0,
+                0.82 + variation,
+            ),
         }
     } else {
-        match cue & 15 {
-            0..=7 => (SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()], 112.0),
-            8..=9 => (SND_RAID_METAL[variant % SND_RAID_METAL.len()], 104.0),
-            10..=13 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 108.0),
-            _ => (SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()], 92.0),
-        }
+        let (sample, gain, pitch) = match cue & 15 {
+            0..=7 => (
+                SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()],
+                112.0,
+                0.80,
+            ),
+            8..=9 => (SND_RAID_METAL[variant % SND_RAID_METAL.len()], 104.0, 0.86),
+            10..=13 => (SND_RAID_CRACK[variant % SND_RAID_CRACK.len()], 108.0, 0.78),
+            _ => (
+                SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()],
+                92.0,
+                0.74,
+            ),
+        };
+        (sample, gain, pitch + variation)
     };
-    let _ = play_sfx_silent(sample, gain + 10.0 * strength + 8.0 * intensity, pitch);
-    // Roll a low echo under every other landing so salvos keep rumbling across
-    // the basin instead of stopping at the sample tail.
-    if ((cue >> 5) & 1) == 0 {
+    let _ = play_sfx_silent(sample, gain + 8.0 * strength + 6.0 * intensity, pitch);
+    // Roll a low echo under every other non-far landing so salvos keep rumbling
+    // across the basin instead of stopping at the sample tail. Far rounds stay
+    // dry so they read as distant.
+    if depth != Depth::Far && ((cue >> 5) & 1) == 0 {
         let rumble_pitch = 0.58 + ((cue >> 19) & 0x3f) as f32 * (0.12 / 63.0);
         let _ = play_sfx_silent(
             SND_SHELL_RUMBLE[variant % SND_SHELL_RUMBLE.len()],
