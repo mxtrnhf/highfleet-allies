@@ -1,3 +1,11 @@
+# 0.2.46
+
+- Call `DrawScaledShape` (0x140052070) after `SetBackground_` so the icon and
+  tooltip sprites are sized and positioned to their controls instead of drawing
+  at the room origin (the black square at the screen edge).
+- Use the native `sign_ammo_proxy` icon for this placement test; the custom
+  `HGBB_ICON` returns once the sprite placement is confirmed.
+
 # 0.2.45
 
 - Use the custom `HGBB_ICON` animation for the shelf icon instead of the native

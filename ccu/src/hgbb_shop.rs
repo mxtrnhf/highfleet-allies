@@ -49,6 +49,7 @@ const CRATE_ICON_RES: &[u8] = include_bytes!("../media/Midground7.res");
 const CRATE_ICON_PNG: &[u8] = include_bytes!("../media/Midground7.png");
 const COPY_STRING: usize = 0x1_4000_56e0;
 const SET_BACKGROUND: usize = 0x1_4001_be50;
+const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 const SHOP_PANEL_STAGE: i32 = 68; // Stock ammo purchase window, buyAndSellShips (0x1401d1740).
@@ -158,7 +159,8 @@ unsafe extern "C" fn add_crate(room: usize) {
         return;
     };
     set_gui_string(offer, offset_of!(Gui, gui_s1), CRATE_MARKER);
-    set_background(offer, c"HGBB_ICON");
+    set_background(offer, c"sign_ammo_proxy");
+    size_background(offer, width, height);
     scale_background_sprites(offer, CRATE_ICON_SCALE);
     let Some(tooltip) = add_shop_element(
         offer,
@@ -176,6 +178,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         return;
     };
     set_background(tooltip, c"gui_std");
+    size_background(tooltip, 20.0, 10.0);
     tint_background_sprites(tooltip, [0.25, 0.25, 0.25, 0.75]);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(tooltip, left);
@@ -373,6 +376,15 @@ unsafe fn set_background(gui: usize, name: &CStr) {
         std::mem::transmute(SET_BACKGROUND);
     set(gui, 0, name.as_ptr().cast(), -1.0, false, -1);
     gui::load_gui(gui);
+}
+
+/// Size the GUI's background sprite to the control box.
+///
+/// # Safety
+/// `gui` is a live native GUI with a background sprite.
+unsafe fn size_background(gui: usize, width: f32, height: f32) {
+    let draw: unsafe extern "C" fn(usize, f32, f32, i32) = std::mem::transmute(DRAW_SCALED_SHAPE);
+    draw(gui, width, height, -1);
 }
 
 /// Read one of the game's `EscadraString` fields for diagnostics.
