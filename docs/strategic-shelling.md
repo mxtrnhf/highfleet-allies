@@ -78,18 +78,20 @@ larger and uses a heavier three-layer bass impact. The ordinary barrage then
 resumes. Every 10th scheduled shell also carries the whistle: the 3.44 s cue
 starts while the shell is still above the viewport, and the shell enters for its
 normal 0.6 s descent and lands as the cue ends. These barrage cues play quieter
-than the opening warning and follow the round's depth. Ground bursts use three
+than the opening warning and follow the round's depth. Ground bursts use four
 faked depth bands: far rounds search up to about 2.4 hull widths for a higher
 clear terrain point, so the burst is a real ground hit on the distant ridge
 instead of a free-air explosion, then run smaller and dimmer with the thin
 `explosion_small_far` palette at low pitch and no rumble. Mid rounds use
 `explosion_med_far`; near rounds sit lower and use the full `explosion_big_far`
-weight with the low echo. Tracer width, alpha and length scale with the same
-bands. Hull hits keep their point on the ships and use the near scaling, and the
-opening warning is near. `Missile.seria` has only the fullscreen
-`background_mid_01` backdrop; the visible ridges are generated terrain, so the
-far band lands on that silhouette rather than behind a separate background
-sprite. The replay samples up to 180 ground strikes. Misses are
+weight with the low echo. Foreground rounds sit 10% of the viewport below their
+base point in the dark strip in front of the terrain, at 2.2x size with the
+close clipped explosion and an always-on low echo. Tracer width, alpha and
+length scale with the same bands. Hull hits keep their point on the ships and
+use the near scaling, and the opening warning is near. `Missile.seria` has only
+the fullscreen `background_mid_01` backdrop; the visible ridges are generated
+terrain, so the far band lands on that silhouette rather than behind a separate
+background sprite. The replay samples up to 180 ground strikes. Misses are
 cosmetic and do not consume an effective strategic hit. Cosmetic misses use
 smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
 with an uneven human-paced pause between groups. The replay uses a sample

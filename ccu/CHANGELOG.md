@@ -1,3 +1,12 @@
+# 0.2.21
+
+- Add a fourth, foreground depth band for the low dark strip in front of the
+  terrain. About 20% of ground rounds now sit 10% of the viewport below their
+  base point, with 2.2x size, full opacity, the thickest tracer and the close
+  clipped explosion at high gain with an always-on low echo. Ground shares are
+  now 30% far, 30% mid, 20% near and 20% foreground.
+- Foreground whistles use volume 62.
+
 # 0.2.20
 
 - Make far-depth impacts prefer a real terrain point on a nearby rise instead

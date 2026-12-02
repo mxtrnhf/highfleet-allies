@@ -144,6 +144,7 @@ impl Depth {
             Self::Far => -0.18,
             Self::Mid => -0.06,
             Self::Near => 0.03,
+            Self::Foreground => 0.10,
         }
     }
 
@@ -152,6 +153,7 @@ impl Depth {
             Self::Far => 0.50,
             Self::Mid => 0.85,
             Self::Near => 1.50,
+            Self::Foreground => 2.20,
         }
     }
 
@@ -160,6 +162,7 @@ impl Depth {
             Self::Far => 0.55,
             Self::Mid => 0.80,
             Self::Near => 1.0,
+            Self::Foreground => 1.0,
         }
     }
 
@@ -168,6 +171,7 @@ impl Depth {
             Self::Far => 0.50,
             Self::Mid => 0.85,
             Self::Near => 1.50,
+            Self::Foreground => 1.80,
         }
     }
 
@@ -176,6 +180,7 @@ impl Depth {
             Self::Far => 0.45,
             Self::Mid => 0.80,
             Self::Near => 1.0,
+            Self::Foreground => 1.0,
         }
     }
 
@@ -184,6 +189,7 @@ impl Depth {
             Self::Far => 0.60,
             Self::Mid => 0.90,
             Self::Near => 1.30,
+            Self::Foreground => 1.60,
         }
     }
 }

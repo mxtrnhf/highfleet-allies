@@ -215,15 +215,18 @@ pub(crate) enum Depth {
     Far,
     Mid,
     Near,
+    /// In front of the terrain: lower in the frame, larger and louder.
+    Foreground,
 }
 
 impl Depth {
-    /// Roughly 40% far, 40% mid and 20% near.
+    /// Roughly 30% far, 30% mid, 20% near and 20% foreground.
     pub(crate) fn from_roll(roll: u32) -> Self {
-        match roll % 10 {
-            0..=3 => Self::Far,
-            4..=7 => Self::Mid,
-            _ => Self::Near,
+        match roll % 20 {
+            0..=5 => Self::Far,
+            6..=11 => Self::Mid,
+            12..=15 => Self::Near,
+            _ => Self::Foreground,
         }
     }
 
@@ -233,6 +236,7 @@ impl Depth {
             Self::Far => 34.0,
             Self::Mid => 46.0,
             Self::Near => 56.0,
+            Self::Foreground => 62.0,
         }
     }
 }

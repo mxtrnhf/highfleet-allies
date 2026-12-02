@@ -186,6 +186,11 @@ pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32, dep
                 102.0,
                 0.82 + variation,
             ),
+            Depth::Foreground => (
+                SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()],
+                118.0,
+                0.90 + variation,
+            ),
         }
     } else {
         let (sample, gain, pitch) = match cue & 15 {
@@ -208,7 +213,7 @@ pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32, dep
     // Roll a low echo under every other non-far landing so salvos keep rumbling
     // across the basin instead of stopping at the sample tail. Far rounds stay
     // dry so they read as distant.
-    if depth != Depth::Far && ((cue >> 5) & 1) == 0 {
+    if depth == Depth::Foreground || (depth != Depth::Far && ((cue >> 5) & 1) == 0) {
         let rumble_pitch = 0.58 + ((cue >> 19) & 0x3f) as f32 * (0.12 / 63.0);
         let _ = play_sfx_silent(
             SND_SHELL_RUMBLE[variant % SND_SHELL_RUMBLE.len()],
