@@ -37,7 +37,8 @@ const SND_INTERCOM_OUT: &[u8] = b"intercom_out\0";
 const SHELL_VOLUME: f32 = 56.0;
 const SHELL_LOUD_VOLUME: f32 = 104.0;
 const SHELL_WINDUP_VOLUME: f32 = 52.0;
-const INCOMING_WHISTLE_VOLUME: f32 = 62.0;
+pub(crate) const WARNING_WHISTLE_VOLUME: f32 = 62.0;
+pub(crate) const BARRAGE_WHISTLE_VOLUME: f32 = 46.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
 const RAID_WIND_VOLUME: f32 = 38.0;
 // Bass-heavy stock palette for the tactical barrage. The old small/medium-far
@@ -109,15 +110,12 @@ pub(crate) unsafe fn shelling_opening_shot(weight: u32) {
     }
 }
 
-/// Early warning round's incoming whistle. Started when the tactical replay
-/// opens; its 3.44 s length is timed to the warning shell's impact.
-pub(crate) unsafe fn shelling_incoming_whistle() {
+/// Incoming whistle for the warning round or a sampled barrage shell. The
+/// warning starts when the replay opens; a barrage cue starts 3.44 s before its
+/// shell's delayed landing so the cue ends on the impact.
+pub(crate) unsafe fn shelling_incoming_whistle(volume: f32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
-        play_sfx(
-            SND_INCOMING_WHISTLE,
-            INCOMING_WHISTLE_VOLUME,
-            "shelling incoming whistle",
-        );
+        play_sfx(SND_INCOMING_WHISTLE, volume, "shelling incoming whistle");
     }
 }
 

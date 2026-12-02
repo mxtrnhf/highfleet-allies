@@ -1,3 +1,10 @@
+# 0.2.16
+
+- Mix the incoming whistle into every 10th scheduled barrage shell. The shell
+  keeps the normal 0.60 s visible descent, but the 3.44 s cue starts while it is
+  still above the viewport; the shell enters for the final 0.6 s and lands as
+  the cue ends. These cues play quieter than the warning round.
+
 # 0.2.15
 
 - Raise the warning round's literal descent speed by 1.325x. Entry stays at

@@ -103,6 +103,10 @@ const WARNING_SHELL_ENTRY_SECONDS: f64 = 1.4;
 const WARNING_SHELL_SPEED: f64 = 1.325;
 const WARNING_IMPACT_SECONDS: f64 = WARNING_SHELL_ENTRY_SECONDS
     + (INCOMING_WHISTLE_SECONDS - WARNING_SHELL_ENTRY_SECONDS) / WARNING_SHELL_SPEED;
+/// Every Nth scheduled shell also gets the incoming whistle. Its visible
+/// descent stays at the normal speed; the cue runs for the full 3.44 s and the
+/// shell enters the viewport for the final 0.6 s, landing as the cue ends.
+const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
 const AFTERMATH_SECONDS: f64 = 1.8;
 const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
@@ -175,6 +179,7 @@ struct Raid {
     opening_started: bool,
     cadence: Cadence,
     salvo_step: usize,
+    scheduled_shells: u32,
     ground_left: u32,
     ground_scheduled: u32,
     hit_burst: u8,
@@ -530,6 +535,7 @@ unsafe extern "C" fn after_setup() -> u8 {
                 opening_started: false,
                 cadence: Cadence::Idle,
                 salvo_step: 0,
+                scheduled_shells: 0,
                 ground_left,
                 ground_scheduled: 0,
                 hit_burst: 0,
@@ -1034,8 +1040,9 @@ unsafe fn replay_tick(now: f64) -> u8 {
         }
         false
     });
+    let mut play_whistle = false;
     if now >= raid.next_at && raid.flights.len() < MAX_IN_FLIGHT {
-        schedule_round(raid, visible_total, now);
+        play_whistle = schedule_round(raid, visible_total, now);
     }
     if raid.next_visible_hit >= visible_total && raid.ground_left == 0 && raid.flights.is_empty() {
         raid.finish_at = Some(now + AFTERMATH_SECONDS);
@@ -1055,9 +1062,14 @@ unsafe fn replay_tick(now: f64) -> u8 {
         // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI
         // root; the whistle is timed to the warning round's flight so both end together.
         log::info!("CCU: shelling replay started: {visible_total} sampled hull impacts");
-        sound::shelling_incoming_whistle();
+        sound::shelling_incoming_whistle(sound::WARNING_WHISTLE_VOLUME);
         sound::shelling_wind();
         fade_blackout_out(0.7);
+    }
+    if play_whistle {
+        // SAFETY: the native raid scene is live on its game thread. The cue is
+        // timed to this shell's delayed landing.
+        sound::shelling_incoming_whistle(sound::BARRAGE_WHISTLE_VOLUME);
     }
     for flight in landed.into_iter().flatten() {
         if flight.point.iter().all(|coordinate| coordinate.is_finite()) {
@@ -1073,8 +1085,9 @@ unsafe fn replay_tick(now: f64) -> u8 {
     1
 }
 
-/// Sample recorded contacts across the whole barrage and mix in cosmetic ground bursts.
-unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
+/// Sample recorded contacts across the whole barrage and mix in cosmetic ground
+/// bursts. Returns true when this round also starts an incoming whistle.
+unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) -> bool {
     while raid.next_visible_hit < total || raid.ground_left != 0 {
         let hits_left = total - raid.next_visible_hit;
         let ground_left = raid.ground_left as usize;
@@ -1123,20 +1136,35 @@ unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) {
             };
             (point, false)
         };
-        let lands_at = now + FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS;
+        raid.scheduled_shells += 1;
+        let whistle = raid
+            .scheduled_shells
+            .is_multiple_of(WHISTLE_EVERY_NTH_SHELL);
+        // A whistling shell keeps the normal visible descent but lands when the
+        // 3.44 s cue ends, so it waits above the viewport until the last 0.6 s.
+        let (fired_at, lands_at) = if whistle {
+            let lands_at = now + INCOMING_WHISTLE_SECONDS;
+            (lands_at - FLIGHT_SECONDS_BASE, lands_at)
+        } else {
+            (
+                now,
+                now + FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS,
+            )
+        };
         let cue = raid.roll();
         raid.flights.push(Flight {
             ground,
             near_miss,
             opening: false,
             point,
-            fired_at: now,
+            fired_at,
             lands_at,
             cue,
         });
         raid.space_next_launch(now);
-        return;
+        return whistle;
     }
+    false
 }
 
 extern "C" fn after_teardown() {
