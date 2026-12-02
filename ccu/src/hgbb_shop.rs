@@ -199,6 +199,19 @@ unsafe extern "C" fn add_crate(room: usize) {
     set_background(offer, c"HGBB_ICON");
     size_background(offer, width, height);
     scale_background_sprites(offer, CRATE_ICON_SCALE);
+    // Parallax: a sprite's +0x64 decides how far it shifts with the room
+    // camera. Copy the shelf panels' value so the crate tracks the hall art
+    // instead of sliding across it when the view pans.
+    let native_parallax = native_panel_parallax(room);
+    if let Some(parallax) = native_parallax {
+        set_sprite_parallax(offer, parallax);
+    }
+    log::info!(
+        "CCU: HGBB parallax native {native_parallax:?} ours {:?} body z {:.2} native z {:?}",
+        sprite_parallax(offer),
+        read::<f32>(offer + offset_of!(Body, z)),
+        native_panel_body_z(room),
+    );
     // The tooltip sits on the icon's own anchor, one stage lower, and starts
     // hidden at opacity 0.0. `mainMap` raises it on hover enter and the leave
     // branch lowers it again; both walk the children of a hovered SUPPLIES_AMMO.
@@ -877,6 +890,83 @@ unsafe fn native_panel_stage(room: usize) -> Option<i32> {
         return Some(read::<i32>(child + offset_of!(Body, stage)));
     }
     None
+}
+
+/// Parallax value of the first sprite of a native ammo panel in the room.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI on the game thread.
+unsafe fn native_panel_parallax(room: usize) -> Option<f32> {
+    native_panel_child(room).and_then(|panel| sprite_parallax(panel))
+}
+
+/// `Body.z` of a native ammo panel in the room.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI on the game thread.
+unsafe fn native_panel_body_z(room: usize) -> Option<f32> {
+    native_panel_child(room).map(|panel| read::<f32>(panel + offset_of!(Body, z)))
+}
+
+/// First native `SUPPLIES_AMMO` child of the room.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI on the game thread.
+unsafe fn native_panel_child(room: usize) -> Option<usize> {
+    let head = read::<usize>(room + offset_of!(Node, children));
+    if head == 0 || !plausible(head) {
+        return None;
+    }
+    let mut node = read::<usize>(head);
+    let mut visited = 0;
+    while node != 0 && node != head && visited < 64 {
+        visited += 1;
+        let child = read::<usize>(node + 0x10);
+        node = read::<usize>(node);
+        if !plausible(child) || !gui::cstr_is(child + gui::GUI_NAME, CRATE.to_bytes()) {
+            continue;
+        }
+        if gui_string(child, offset_of!(Gui, gui_s1)).as_bytes() != CRATE_MARKER.to_bytes() {
+            return Some(child);
+        }
+    }
+    None
+}
+
+/// Parallax (`+0x64`) of a GUI's first background sprite.
+///
+/// # Safety
+/// `gui` is a live native GUI on the game thread.
+unsafe fn sprite_parallax(gui: usize) -> Option<f32> {
+    let begin = read::<usize>(gui + offset_of!(Body, sprites));
+    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return None;
+    }
+    let sprite = read::<usize>(begin);
+    (sprite != 0).then(|| read::<f32>(sprite + 0x64))
+}
+
+/// Write the parallax (`+0x64`) of every background sprite of a GUI.
+///
+/// # Safety
+/// `gui` is a live native GUI whose background sprites are already loaded.
+unsafe fn set_sprite_parallax(gui: usize, parallax: f32) {
+    let begin = read::<usize>(gui + offset_of!(Body, sprites));
+    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return;
+    }
+    let mut cursor = begin;
+    while cursor + 8 <= end {
+        let sprite = read::<usize>(cursor);
+        if sprite != 0 {
+            (sprite as *mut f32)
+                .byte_add(0x64)
+                .write_unaligned(parallax);
+        }
+        cursor += 8;
+    }
 }
 
 /// Build the native-style tooltip markup for the current stock.

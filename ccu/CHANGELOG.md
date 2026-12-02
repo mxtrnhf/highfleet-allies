@@ -1,3 +1,11 @@
+# 0.2.61
+
+- Match the shelf parallax: copy the background sprite's parallax (`+0x64`)
+  from a native ammo panel onto the HGBB icon. With the default value the icon
+  slid across the hall art when the room view panned, instead of staying on the
+  painted crate.
+- Log the native parallax, our parallax, and both body `z` values.
+
 # 0.2.60
 
 - Put the crate at the same draw depth as a native ammo panel: copy the stage
