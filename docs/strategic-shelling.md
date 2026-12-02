@@ -2,8 +2,8 @@
 
 Install CCU and leave `"enable": true` in `Modloader/config/ccu.json` before
 starting the game. CCU can run by itself. In any city supplies room, click the
-**HGBB x250** placeholder crate, choose the number of crates with the slider,
-then click **BUY**. Each crate supplies 250 strategic rounds for 1 gold.
+**HGBB x250** shell icon on the shelf, choose the number of crates with the
+slider, then click **BUY**. Each crate supplies 250 strategic rounds for 1 gold.
 Every shop starts with 100 crates and retains its remaining supply across
 visits and saves. HGBB belongs to the campaign stockpile and does not appear
 in tactical ammunition selectors.

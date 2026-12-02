@@ -1,3 +1,14 @@
+# 0.2.30
+
+- Replace the gray HGBB placeholder box with the native shell-panel treatment:
+  a click target on the supplies-room shelf with a translucent `flash_large`
+  tooltip showing the HGBB name, price and remaining crates.
+- Add the `HGBB_ICON` animation from the new RGBA texture in the free
+  `Media/Tex/Midground6.res` include slot. The DLL writes the PNG and `.res`
+  when they are missing, so a DLL-only install still gets the icon; the release
+  pack can also ship both files.
+- Keep the purchase panel and stock logic unchanged.
+
 # 0.2.29
 
 - Restore the ship-sized zoom: frame the camera on the defender hulls only,

@@ -18,6 +18,9 @@ const SHOP_BUILD_SEAM: usize = 0x1_401f_bc2f;
 const SHOW_CURSOR_TOOLTIP: usize = 0x1_401c_5b40;
 // Match native SUPPLIES_ cleanup and keep the identifier inline for GUI lookups.
 const CRATE: &CStr = c"SUPPLIES_HGBB";
+// The visible icon label mirrors the native SUPPLIES_AMMO_ICON child and keeps
+// the SUPPLIES_ prefix so supplyRoom's own cleanup removes it between visits.
+const CRATE_ICON: &CStr = c"SUPPLIES_HGBB_ICON";
 // Native shop exit cleans up BUY_ roots, including this one.
 const PURCHASE: &CStr = c"BUY_HGBB_PANEL";
 const TITLE: &CStr = c"HGBB_TITLE";
@@ -32,12 +35,22 @@ const _: () = {
     assert!(BUY.to_bytes().len() <= 15 && CANCEL.to_bytes().len() <= 15);
 };
 // buyAmmoToShip__ (0x1401cc2a0) converts sprite pixels to room units
-// before applying panel scale and offset. The placeholder uses scale 1.
+// before applying panel scale and offset. The native shell panels use the
+// same 1/7 conversion; the icon label uses the native 1.4 shell scale.
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
-const CRATE_ANCHOR_PIXELS: [f32; 2] = [245.0, -280.0];
-const CRATE_SIZE_PIXELS: [f32; 2] = [294.0, 168.0];
-const CRATE_COLOR: u32 = 0xff806639;
-const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
+// Room (62, 18): the shell cluster on the supplies-room shelf.
+const CRATE_ANCHOR_PIXELS: [f32; 2] = [434.0, 126.0];
+const CRATE_SIZE_PIXELS: [f32; 2] = [224.0, 196.0];
+const CRATE_ICON_SCALE: f32 = 1.4;
+const CRATE_BOX_COLOR: u32 = 0x77000000;
+const CRATE_TEXT_COLOR: u32 = 0xffe2d7b3;
+const CRATE_ICON_ANIMATION: &str = "HGBB_ICON";
+// `media.res` already includes `Media/Tex/Midground6.res`; the vanilla file is
+// absent, so the icon lives in that free slot and needs no game-file edit.
+const CRATE_ICON_RES_PATH: &str = "Media/Tex/Midground6.res";
+const CRATE_ICON_PNG_PATH: &str = "Media/Tex/Midground6.png";
+const CRATE_ICON_RES: &[u8] = include_bytes!("../media/Midground6.res");
+const CRATE_ICON_PNG: &[u8] = include_bytes!("../media/Midground6.png");
 const COPY_STRING: usize = 0x1_4000_56e0;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
@@ -54,6 +67,37 @@ const SLIDER_IS_FLOAT: usize = 0xe71;
 // RBX holds the live slider. Update our readout before replaying stock handling.
 const SLIDER_CHANGE_SEAM: usize = 0x1_4012_eba8;
 const GUI_HANDLE_SLIDER_CHANGE: usize = 0x1_4015_74b0;
+
+/// Install the shop icon through the free `Midground6` include slot.
+///
+/// The release pack may already ship the two files; writing them from the DLL
+/// keeps a DLL-only install self-contained. A failed write only costs the icon,
+/// not the shop, so it is logged and ignored.
+pub(crate) fn install_media() {
+    for (path, bytes) in [
+        (CRATE_ICON_RES_PATH, CRATE_ICON_RES),
+        (CRATE_ICON_PNG_PATH, CRATE_ICON_PNG),
+    ] {
+        match std::fs::read(path) {
+            Ok(existing) if existing == bytes => continue,
+            Ok(_) => {
+                // Another mod may already own this free include slot. Never
+                // overwrite it; the icon stays missing rather than breaking it.
+                log::warn!("CCU: {path} exists with different content; leaving it untouched");
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log::warn!("CCU: could not read {path}: {error}");
+                continue;
+            }
+        }
+        match std::fs::write(path, bytes) {
+            Ok(()) => log::info!("CCU: installed {path}"),
+            Err(error) => log::warn!("CCU: could not install {path}: {error}"),
+        }
+    }
+}
 
 /// # Safety
 /// Serialized initialization against the verified Steam 1.163 image.
@@ -100,17 +144,22 @@ unsafe extern "C" fn add_crate(room: usize) {
     let Some(crate_gui) = add_control(room, CRATE, position, [width, height]) else {
         return;
     };
-    // SAFETY: the mesh is initialized and owned by the game's supplies child.
-    let draw_shape: unsafe extern "C" fn(*mut u8, f32, f32, i32) =
-        std::mem::transmute(DRAW_SCALED_SHAPE);
-    draw_shape(crate_gui, width, height, -1);
-    gui::move_gui_rect(crate_gui as usize, position, [width, height]);
-    crate_gui.add(offset_of!(Body, mesh_render)).write(1);
+    // The parent is an invisible click target; the native-style icon label child
+    // draws the translucent shell tooltip over the shelf.
+    crate_gui.add(offset_of!(Body, mesh_render)).write(0);
     crate_gui
         .add(offset_of!(Body, mesh_color))
         .cast::<u32>()
-        .write_unaligned(CRATE_COLOR);
+        .write_unaligned(0);
     crate_gui.add(offset_of!(Body, gui)).write(0);
+    crate_gui
+        .add(offset_of!(Body, stage))
+        .cast::<i32>()
+        .write_unaligned(1);
+    gui::move_gui_rect(crate_gui as usize, position, [width, height]);
+    if add_icon_label(crate_gui as usize).is_none() {
+        log::warn!("CCU: HGBB icon label could not be created");
+    }
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(crate_gui as usize, left);
     log::info!("CCU: HGBB crate attached to supplies room");
@@ -119,7 +168,7 @@ unsafe extern "C" fn add_crate(room: usize) {
 /// # Safety
 /// `element` is the live native GUI from the game-thread click callback.
 pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool {
-    if name.as_bytes() == CRATE.to_bytes() {
+    if name.as_bytes() == CRATE.to_bytes() || name.as_bytes() == CRATE_ICON.to_bytes() {
         if button as u32 == 1 && read::<u8>(SUPPLIES_SCREEN) != 0 && find(PURCHASE).is_none() {
             open_purchase(element);
         }
@@ -270,6 +319,60 @@ unsafe fn attach_child(parent: usize, control: *mut u8) {
 }
 
 /// # Safety
+/// `parent` is the live HGBB offer on the game thread. The child is attached
+/// immediately and owned by the game's GUI tree.
+unsafe fn add_icon_label(parent: usize) -> Option<usize> {
+    let control = gui::allocate_gui();
+    if control.is_null() {
+        return None;
+    }
+    attach_child(parent, control);
+    let init: gui::GuiInitFn =
+        std::mem::transmute(read::<usize>(read::<usize>(control as usize) + 0x2c0));
+    // Native SUPPLIES_AMMO_ICON uses 140 x 85 sprite pixels at local (0, 0).
+    init(
+        control,
+        CRATE_ICON.as_ptr().cast(),
+        140.0,
+        85.0,
+        0.0,
+        0.0,
+        c"".as_ptr().cast(),
+        c"gui_std".as_ptr().cast(),
+        c"".as_ptr().cast(),
+        c"".as_ptr().cast(),
+        c"flash_large".as_ptr().cast(),
+        CRATE_ICON_SCALE,
+    );
+    control.add(offset_of!(Body, focusable)).write(0);
+    control.add(offset_of!(Body, dragable)).write(0);
+    control.add(offset_of!(Gui, clickable)).write(0);
+    control.add(offset_of!(Body, mesh_render)).write(1);
+    control
+        .add(offset_of!(Body, mesh_color))
+        .cast::<u32>()
+        .write_unaligned(CRATE_BOX_COLOR);
+    control
+        .add(offset_of!(Body, opacity))
+        .cast::<f32>()
+        .write_unaligned(0.0);
+    control
+        .add(offset_of!(Gui, text_color))
+        .cast::<u32>()
+        .write_unaligned(CRATE_TEXT_COLOR);
+    control
+        .add(offset_of!(Gui, align))
+        .cast::<i32>()
+        .write_unaligned(SHOP_CENTER_ALIGN);
+    control
+        .add(offset_of!(Body, stage))
+        .cast::<i32>()
+        .write_unaligned(1);
+    gui::load_gui(control as usize);
+    Some(control as usize)
+}
+
+/// # Safety
 /// `parent` is the live native GUI parent and takes ownership of the control.
 unsafe fn add_control(
     parent: usize,
@@ -285,12 +388,7 @@ unsafe fn add_control(
     // Use the generic game assets from buyAndSellShips, with HGBB's own nodes
     // and label text. No ammo record is involved in setting up the panel.
     let [background, focus, pressed, font] = if name == CRATE {
-        [
-            c"gui_std",
-            c"gui_std_focus",
-            c"gui_std_click",
-            c"flash_large",
-        ]
+        [c"", c"", c"", c"flash_large"]
     } else if name == PURCHASE {
         [
             c"gui_mil_7",
@@ -434,20 +532,26 @@ unsafe fn close_purchase() {
 }
 
 /// # Safety
-/// `element` is a live native supplies control owned by the game thread.
-unsafe fn set_offer_label(element: usize, crates_left: Option<u32>) {
-    match crates_left {
-        Some(0) => set_label(element, "HGBB x250 | SOLD OUT"),
-        Some(left) => {
-            let label = format!(
-                "HGBB x{} | {} GOLD | {left} LEFT",
-                hgbb_stock::CRATE_ROUNDS,
-                hgbb_stock::CRATE_PRICE,
-            );
-            set_label(element, &label);
-        }
-        None => set_label(element, "HGBB SHOP UNAVAILABLE"),
-    }
+/// `offer` is the live HGBB parent control owned by the game thread.
+unsafe fn set_offer_label(offer: usize, crates_left: Option<u32>) {
+    let Some(icon) = find_child(offer, CRATE_ICON) else {
+        return;
+    };
+    let status = match crates_left {
+        Some(0) => "SOLD OUT".to_string(),
+        Some(left) => format!("{left} LEFT"),
+        None => "SHOP UNAVAILABLE".to_string(),
+    };
+    // Same markup recipe as Gui_BuildBuyAmmoPanel (0x1401cc2a0): name,
+    // calibre/price line, the shell icon, then the count line.
+    let label = format!(
+        "{{font=flash_large}}{{color=4293514025}}{{align=2}}HGBB x{}@00 {} GOLD\
+         @5 {{animation={}}} @ {status}",
+        hgbb_stock::CRATE_ROUNDS,
+        hgbb_stock::CRATE_PRICE,
+        CRATE_ICON_ANIMATION,
+    );
+    set_label(icon, &label);
 }
 
 /// # Safety

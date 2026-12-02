@@ -56,6 +56,7 @@ unsafe fn install() -> Result<(), String> {
     }
 
     sound::configure_shelling(native_sound::verify());
+    hgbb_shop::install_media();
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
     hgbb_shop::install(&mut session)?;
     shelling::install(&mut session)?;
