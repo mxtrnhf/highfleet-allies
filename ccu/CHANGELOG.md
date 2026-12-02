@@ -1,3 +1,15 @@
+# 0.2.32
+
+- Use the verified 16-slot native GUI shell initializer for the shop controls.
+  The legacy 12-argument call put the background, focus, pressed and font
+  strings in the wrong frame slots, so the label's font was never set;
+  `Gui_LayoutText` then bailed with an empty grid and drew nothing.
+- Render the HGBB offer as one direct room child, the same shape Ammo Extended
+  uses, instead of a grandchild label. It keeps the `gui_std` box, the
+  `0x77000000` mesh tint, the shell-icon markup and stage 4 above the room
+  masks.
+- Keep the purchase panel and stock logic unchanged.
+
 # 0.2.31
 
 - Move the HGBB icon to the free `Media/Tex/Midground7.res` slot; Midground6

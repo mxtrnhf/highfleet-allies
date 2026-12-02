@@ -57,9 +57,37 @@ pub unsafe fn cstr_is(address: usize, expected: &[u8]) -> bool {
 
 type NewFn = unsafe extern "C" fn(usize) -> *mut u8;
 type CtorFn = unsafe extern "C" fn(*mut u8, i32) -> *mut u8;
+/// Legacy 12-argument shape kept for callers that have not been migrated.
+/// The verified 1.163 initializer uses [`GuiShellInitFn`] below.
 pub type GuiInitFn = unsafe extern "C" fn(
     *mut u8,
     *const u8,
+    f32,
+    f32,
+    f32,
+    f32,
+    *const u8,
+    *const u8,
+    *const u8,
+    *const u8,
+    *const u8,
+    f32,
+);
+
+/// Native GUI shell initializer, vtable +0x2c0 (`0x14016a350`, Steam 1.163).
+///
+/// Frame recovered from `0x1401cc39c`, `0x1401cc56c`, `0x1402d7a69` and
+/// `0x1401e1c18`. The first four pointers are `this`, the identifier, and two
+/// ignored pointers. The four XMM floats are two ignored values followed by
+/// the shell position. The stack carries the mesh box size, text, the three
+/// background names, the font and the font scale.
+pub type GuiShellInitFn = unsafe extern "C" fn(
+    *mut u8,
+    *const u8,
+    *const u8,
+    *const u8,
+    f32,
+    f32,
     f32,
     f32,
     f32,

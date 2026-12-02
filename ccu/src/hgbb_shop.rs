@@ -18,9 +18,6 @@ const SHOP_BUILD_SEAM: usize = 0x1_401f_bc2f;
 const SHOW_CURSOR_TOOLTIP: usize = 0x1_401c_5b40;
 // Match native SUPPLIES_ cleanup and keep the identifier inline for GUI lookups.
 const CRATE: &CStr = c"SUPPLIES_HGBB";
-// The visible icon label mirrors the native SUPPLIES_AMMO_ICON child and keeps
-// the SUPPLIES_ prefix so supplyRoom's own cleanup removes it between visits.
-const CRATE_ICON: &CStr = c"SUPPLIES_HGBB_ICON";
 // Native shop exit cleans up BUY_ roots, including this one.
 const PURCHASE: &CStr = c"BUY_HGBB_PANEL";
 const TITLE: &CStr = c"HGBB_TITLE";
@@ -40,10 +37,9 @@ const _: () = {
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Room (62, 18): the shell cluster on the supplies-room shelf.
 const CRATE_ANCHOR_PIXELS: [f32; 2] = [434.0, 126.0];
-const CRATE_SIZE_PIXELS: [f32; 2] = [224.0, 196.0];
+const CRATE_SIZE_PIXELS: [f32; 2] = [154.0, 196.0];
 const CRATE_ICON_SCALE: f32 = 1.4;
 const CRATE_BOX_COLOR: u32 = 0x77000000;
-const CRATE_TEXT_COLOR: u32 = 0xffe2d7b3;
 const CRATE_ICON_ANIMATION: &str = "HGBB_ICON";
 // `media.res` already includes `Media/Tex/Midground7.res`; the vanilla file is
 // absent, so the icon lives in that free slot and needs no game-file edit.
@@ -146,23 +142,27 @@ unsafe extern "C" fn add_crate(room: usize) {
     let Some(crate_gui) = add_control(room, CRATE, position, [width, height]) else {
         return;
     };
-    // The parent is an invisible click target; the native-style icon label child
-    // draws the translucent shell tooltip over the shelf.
-    crate_gui.add(offset_of!(Body, mesh_render)).write(0);
+    // Keep the offer as one direct room child, like Ammo Extended's proven shop
+    // grid. A grandchild label was never drawn by the room pass.
+    crate_gui.add(offset_of!(Body, mesh_render)).write(1);
     crate_gui
         .add(offset_of!(Body, mesh_color))
         .cast::<u32>()
-        .write_unaligned(0);
-    crate_gui.add(offset_of!(Body, gui)).write(0);
+        .write_unaligned(CRATE_BOX_COLOR);
     crate_gui
         .add(offset_of!(Body, stage))
         .cast::<i32>()
-        .write_unaligned(1);
+        .write_unaligned(4);
+    crate_gui
+        .add(offset_of!(Gui, font_scale))
+        .cast::<f32>()
+        .write_unaligned(CRATE_ICON_SCALE);
+    crate_gui
+        .add(offset_of!(Gui, align))
+        .cast::<i32>()
+        .write_unaligned(SHOP_CENTER_ALIGN);
     gui::move_gui_rect(crate_gui as usize, position, [width, height]);
     gui::set_gui_active(crate_gui as usize, true);
-    if add_icon_label(crate_gui as usize).is_none() {
-        log::warn!("CCU: HGBB icon label could not be created");
-    }
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     set_offer_label(crate_gui as usize, left);
     log::info!("CCU: HGBB crate attached to supplies room");
@@ -171,7 +171,7 @@ unsafe extern "C" fn add_crate(room: usize) {
 /// # Safety
 /// `element` is the live native GUI from the game-thread click callback.
 pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool {
-    if name.as_bytes() == CRATE.to_bytes() || name.as_bytes() == CRATE_ICON.to_bytes() {
+    if name.as_bytes() == CRATE.to_bytes() {
         if button as u32 == 1 && read::<u8>(SUPPLIES_SCREEN) != 0 && find(PURCHASE).is_none() {
             open_purchase(element);
         }
@@ -322,65 +322,6 @@ unsafe fn attach_child(parent: usize, control: *mut u8) {
 }
 
 /// # Safety
-/// `parent` is the live HGBB offer on the game thread. The child is attached
-/// immediately and owned by the game's GUI tree.
-unsafe fn add_icon_label(parent: usize) -> Option<usize> {
-    let control = gui::allocate_gui();
-    if control.is_null() {
-        return None;
-    }
-    attach_child(parent, control);
-    let init: gui::GuiInitFn =
-        std::mem::transmute(read::<usize>(read::<usize>(control as usize) + 0x2c0));
-    // Native SUPPLIES_AMMO_ICON uses 140 x 85 sprite pixels at local (0, 0).
-    init(
-        control,
-        CRATE_ICON.as_ptr().cast(),
-        140.0,
-        85.0,
-        0.0,
-        0.0,
-        c"".as_ptr().cast(),
-        c"gui_std".as_ptr().cast(),
-        c"".as_ptr().cast(),
-        c"".as_ptr().cast(),
-        c"flash_large".as_ptr().cast(),
-        CRATE_ICON_SCALE,
-    );
-    control.add(offset_of!(Body, focusable)).write(0);
-    control.add(offset_of!(Body, dragable)).write(0);
-    control.add(offset_of!(Gui, clickable)).write(0);
-    control.add(offset_of!(Body, mesh_render)).write(1);
-    control
-        .add(offset_of!(Body, mesh_color))
-        .cast::<u32>()
-        .write_unaligned(CRATE_BOX_COLOR);
-    control
-        .add(offset_of!(Body, opacity))
-        .cast::<f32>()
-        .write_unaligned(0.0);
-    control
-        .add(offset_of!(Gui, text_color))
-        .cast::<u32>()
-        .write_unaligned(CRATE_TEXT_COLOR);
-    control
-        .add(offset_of!(Gui, align))
-        .cast::<i32>()
-        .write_unaligned(SHOP_CENTER_ALIGN);
-    control
-        .add(offset_of!(Body, stage))
-        .cast::<i32>()
-        .write_unaligned(1);
-    // Keep the label centered on the parent regardless of the init's
-    // sprite-pixel arguments. 140 x 85 / 7 matches the native ammo label.
-    gui::move_gui_rect(control as usize, [0.0, 0.0], [20.0, 85.0 / 7.0]);
-    gui::set_gui_active(control as usize, true);
-    // The label text must exist before load_gui so the {animation=HGBB_ICON}
-    // markup resolves and loads its resource, like the native ammo panel.
-    Some(control as usize)
-}
-
-/// # Safety
 /// `parent` is the live native GUI parent and takes ownership of the control.
 unsafe fn add_control(
     parent: usize,
@@ -396,7 +337,12 @@ unsafe fn add_control(
     // Use the generic game assets from buyAndSellShips, with HGBB's own nodes
     // and label text. No ammo record is involved in setting up the panel.
     let [background, focus, pressed, font] = if name == CRATE {
-        [c"", c"", c"", c"flash_large"]
+        [
+            c"gui_std",
+            c"gui_std_focus",
+            c"gui_std_click",
+            c"flash_large",
+        ]
     } else if name == PURCHASE {
         [
             c"gui_mil_7",
@@ -417,11 +363,15 @@ unsafe fn add_control(
         [c"", c"", c"", c"dinpro_14_bold"]
     };
     attach_child(parent, control);
-    let init: gui::GuiInitFn =
+    let init: gui::GuiShellInitFn =
         std::mem::transmute(read::<usize>(read::<usize>(control as usize) + 0x2c0));
     init(
         control,
         name.as_ptr().cast(),
+        std::ptr::null(),
+        std::ptr::null(),
+        0.0,
+        0.0,
         x,
         y,
         width,
@@ -542,9 +492,6 @@ unsafe fn close_purchase() {
 /// # Safety
 /// `offer` is the live HGBB parent control owned by the game thread.
 unsafe fn set_offer_label(offer: usize, crates_left: Option<u32>) {
-    let Some(icon) = find_child(offer, CRATE_ICON) else {
-        return;
-    };
     let status = match crates_left {
         Some(0) => "SOLD OUT".to_string(),
         Some(left) => format!("{left} LEFT"),
@@ -559,24 +506,24 @@ unsafe fn set_offer_label(offer: usize, crates_left: Option<u32>) {
         hgbb_stock::CRATE_PRICE,
         CRATE_ICON_ANIMATION,
     );
-    set_rich_label(icon, &label);
+    set_rich_label(offer, &label);
     // Native Gui_BuildBuyAmmoPanel sets the markup before its final load/reset.
     // Doing the same lets the text renderer resolve and load HGBB_ICON.
-    gui::load_gui(icon);
+    gui::load_gui(offer);
     let reset: unsafe extern "C" fn(usize) = std::mem::transmute(RESET_GUI_STRINGS);
-    reset(icon);
+    reset(offer);
     log::info!(
-        "CCU: HGBB icon label set ({} bytes, active {}, pos {:.2},{:.2}, \
+        "CCU: HGBB offer label set ({} bytes, active {}, pos {:.2},{:.2}, \
          size {:.2}x{:.2}, stage {}, mesh {}, opacity {:.2})",
         label.len(),
-        read::<i32>(icon + OFF_ACTIVE),
-        read::<f32>(icon + offset_of!(Body, position_x)),
-        read::<f32>(icon + offset_of!(Body, position_y)),
-        read::<f32>(icon + 0x218),
-        read::<f32>(icon + 0x21c),
-        read::<i32>(icon + offset_of!(Body, stage)),
-        read::<u8>(icon + offset_of!(Body, mesh_render)),
-        read::<f32>(icon + offset_of!(Body, opacity)),
+        read::<i32>(offer + OFF_ACTIVE),
+        read::<f32>(offer + offset_of!(Body, position_x)),
+        read::<f32>(offer + offset_of!(Body, position_y)),
+        read::<f32>(offer + 0x218),
+        read::<f32>(offer + 0x21c),
+        read::<i32>(offer + offset_of!(Body, stage)),
+        read::<u8>(offer + offset_of!(Body, mesh_render)),
+        read::<f32>(offer + offset_of!(Body, opacity)),
     );
 }
 
