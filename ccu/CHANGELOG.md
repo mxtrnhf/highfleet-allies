@@ -1,3 +1,12 @@
+# 0.2.28
+
+- Remove the dark foreground band entirely. No artificial black strip is drawn
+  in the replay.
+- Push the sky much further: headroom rises from 3,000 to 6,000 world units and
+  the sampled ground returns to 95% of the viewport height, leaving roughly
+  80-90% of the frame as sky.
+- Tracers are unchanged from 0.2.26/0.2.27 (46 px screen capsule, wider layers).
+
 # 0.2.27
 
 - Keep the foreground silhouette behind the scene bodies again, so the

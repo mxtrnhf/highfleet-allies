@@ -436,12 +436,6 @@ pub(super) unsafe fn world_line(from: [f32; 2], to: [f32; 2], width: f32, color:
     draw(from.into(), to.into(), width, color, 0, 0, 0.0, 1, 0.0);
 }
 
-/// Submits one native screen-space line (`alreadyScreen = 1`). The projection is bypassed.
-pub(super) unsafe fn screen_line(from: [f32; 2], to: [f32; 2], width: f32, color: u32) {
-    let draw: DrawWorldLineFn = std::mem::transmute(DRAW_WORLD_LINE);
-    draw(from.into(), to.into(), width, color, 0, 1, 0.0, 1, 0.0);
-}
-
 /// Draws a fleet-to-cursor arrow with the same screen-space layout as `MISSILE_MARK`.
 ///
 /// # Safety

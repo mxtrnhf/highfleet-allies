@@ -34,14 +34,8 @@ const MAX_ZOOM: f32 = 0.85;
 const FRAME_SIDE_PADDING: f32 = 140.0;
 // Leave most of the frame to sky. The vertical fit includes this much terrain
 // above the framed ground, pushing the landscape and ships far down the screen.
-const SKY_HEADROOM: f32 = 3_000.0;
-const GROUND_SCREEN_FRACTION: f32 = 0.78;
-/// Dark foreground silhouette across the bottom of the shelling replay. It is
-/// drawn before the battle bodies, so terrain and foreground bursts stay on
-/// top while the empty lower field becomes a distant-observer foreground.
-const FOREGROUND_BAND_TOP: f32 = 0.80;
-const FOREGROUND_BAND_COLOR: u32 = 0xD0_00_00_00;
-const FOREGROUND_BAND_EDGE_COLOR: u32 = 0x50_00_00_00;
+const SKY_HEADROOM: f32 = 6_000.0;
+const GROUND_SCREEN_FRACTION: f32 = 0.95;
 const SHAKE_SCALE: f32 = 0.65;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
 const WALK_MISS_REACH: f32 = 0.6;
@@ -847,41 +841,6 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .detour_trampoline(0x1_401c_937f, 10, audio)
         .map_err(|error| error.to_string())?;
     Ok(())
-}
-
-/// Paint the dark foreground silhouette across the bottom of the replay. The
-/// band is submitted in screen space before the battle bodies, so the terrain
-/// ridge and any foreground bursts draw on top of it while the empty lower
-/// field becomes a dark near-foreground.
-///
-/// # Safety
-/// Call on the game thread inside the battle renderer with the live viewport
-/// size globals. The native line primitive owns the submitted quad.
-pub(super) unsafe fn draw_foreground_band() {
-    let width = read::<i32>(FRAME_WIDTH) as f32;
-    let height = read::<i32>(FRAME_HEIGHT) as f32;
-    if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-        return;
-    }
-    let top = height * FOREGROUND_BAND_TOP;
-    let band_height = height - top;
-    if band_height <= 0.0 {
-        return;
-    }
-    let center = top + band_height * 0.5;
-    visual::screen_line(
-        [0.0, center],
-        [width, center],
-        band_height,
-        FOREGROUND_BAND_COLOR,
-    );
-    let edge = (band_height * 0.12).max(2.0);
-    visual::screen_line(
-        [0.0, top - edge * 0.25],
-        [width, top - edge * 0.25],
-        edge,
-        FOREGROUND_BAND_EDGE_COLOR,
-    );
 }
 
 pub(super) struct SkyEntry {
