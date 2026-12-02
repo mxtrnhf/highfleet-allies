@@ -41,7 +41,7 @@ const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Slightly above the ammo crate painted in the hall art, in room units.
 // Measured in game from the 85,23.5 anchor: the crate sits 95 px left and
 // 63 px lower, which is 13.6 x 9.0 units at 7 px per unit.
-const CRATE_ROOM_ANCHOR: [f32; 2] = [71.0, 32.5];
+const CRATE_ROOM_ANCHOR: [f32; 2] = [88.0, 44.0];
 // Sprite parallax (`+0x64`) of the layer the ammo crate is painted on:
 // `supplies_mid` in `SUPPLIES_ROOM_BACK`. The front layer (1.0) is the beam,
 // which is why the icon tracked the beam instead of the crate.
@@ -1030,6 +1030,17 @@ unsafe fn set_offer_label(text: usize, crates_left: Option<u32>) {
         "CCU: HGBB text set ({} bytes, active {})",
         markup.len(),
         read::<i32>(text + OFF_ACTIVE),
+    );
+    log::info!(
+        "CCU: HGBB text grid {}x{} px, pos {:.2},{:.2}, align {} centered {} shift {:.2},{:.2}",
+        read::<i32>(text + 0xd70),
+        read::<i32>(text + 0xd74),
+        read::<f32>(text + offset_of!(Body, position_x)),
+        read::<f32>(text + offset_of!(Body, position_y)),
+        read::<i32>(text + offset_of!(Gui, align)),
+        read::<i32>(text + offset_of!(Gui, centered)),
+        read::<f32>(text + offset_of!(Gui, text_shift_x)),
+        read::<f32>(text + offset_of!(Gui, text_shift_y)),
     );
     log::info!(
         "CCU: HGBB box mesh radius {:.2} center {:.2},{:.2} rect {:.2}x{:.2} render {} color {:08x} opacity {:.2}",

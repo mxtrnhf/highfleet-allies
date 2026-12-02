@@ -1,3 +1,10 @@
+# 0.2.64
+
+- Move the crate further down to room `88.0, 44.0`, onto the crate in the hall
+  art.
+- Log the tooltip's text grid size, anchor, alignment, centring flag and text
+  shift, plus the mesh box, to explain why the label sits off the icon.
+
 # 0.2.63
 
 - Push the icon onto the hall art's mid layer: sprite parallax `1.4`
