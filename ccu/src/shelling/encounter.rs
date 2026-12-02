@@ -96,13 +96,10 @@ const WIDE_MISS_INTERVAL: u32 = 10;
 const RANGING_GROUND_ROUNDS: u32 = 4;
 const MAX_IN_FLIGHT: usize = 48;
 /// `Media/Snd/ARTILLERY/incoming_whistle_1.ogg` is 3.44 s long. The warning round
-/// enters the viewport around 1.4 s; its 2.04 s descent is then shortened by this
-/// literal speed multiplier so it lands 0.5 s before the cue tail.
+/// uses the same visible descent as every other shell and lands 0.5 s before the
+/// cue tail; it waits above the viewport while the whistle builds.
 const INCOMING_WHISTLE_SECONDS: f64 = 3.44;
-const WARNING_SHELL_ENTRY_SECONDS: f64 = 1.4;
-const WARNING_SHELL_SPEED: f64 = 1.325;
-const WARNING_IMPACT_SECONDS: f64 = WARNING_SHELL_ENTRY_SECONDS
-    + (INCOMING_WHISTLE_SECONDS - WARNING_SHELL_ENTRY_SECONDS) / WARNING_SHELL_SPEED;
+const WARNING_IMPACT_SECONDS: f64 = INCOMING_WHISTLE_SECONDS - 0.5;
 /// Every Nth scheduled shell also gets the incoming whistle. Its visible
 /// descent stays at the normal speed; the cue runs for the full 3.44 s and the
 /// shell enters the viewport for the final 0.6 s, landing as the cue ends.
@@ -1008,22 +1005,25 @@ unsafe fn replay_tick(now: f64) -> u8 {
     let play_wind = !raid.opening_started;
     if play_wind {
         raid.opening_started = true;
-        // One cosmetic ranging round arrives before the barrage. It enters the
-        // viewport during the whistle and lands when the cue ends; the normal
-        // cadence then resumes.
+        // One cosmetic ranging round arrives before the barrage. It waits above
+        // the viewport while the whistle plays, then descends at the standard
+        // shell speed and lands just before the cue ends.
         let cue = raid.roll();
+        let impact_at = now + WARNING_IMPACT_SECONDS;
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
             raid.flights.push(Flight {
                 ground: true,
                 near_miss,
                 opening: true,
                 point,
-                fired_at: now + WARNING_SHELL_ENTRY_SECONDS,
-                lands_at: now + WARNING_IMPACT_SECONDS,
+                // Same descent time as every other shell; the round waits above
+                // the viewport while the whistle plays.
+                fired_at: impact_at - FLIGHT_SECONDS_BASE,
+                lands_at: impact_at,
                 cue,
             });
         }
-        raid.next_at = now + WARNING_IMPACT_SECONDS;
+        raid.next_at = impact_at;
     }
     let visible_total = raid
         .contacts

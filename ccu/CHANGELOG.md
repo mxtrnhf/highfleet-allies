@@ -1,3 +1,10 @@
+# 0.2.17
+
+- Give the warning round the standard 0.60 s visible descent. It still lands at
+  2.94 s, 0.5 s before the whistle ends, but now waits above the viewport and
+  enters around 2.34 s instead of 1.4 s, so it no longer looks slower than the
+  rest of the barrage.
+
 # 0.2.16
 
 - Mix the incoming whistle into every 10th scheduled barrage shell. The shell

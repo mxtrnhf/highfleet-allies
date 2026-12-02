@@ -69,15 +69,15 @@ wide walking correction farther out. All tracers
 use the original approach angle. The raid log counts ground bursts near the
 ships. The replay opens with a few wide ranging rounds, holds the first real
 hits for the middle of the barrage, and groups them into short brackets before
-a quiet aftermath. Before the first ranging cluster, one warning round enters
-the viewport about 1.4 s after the replay opens. Its descent runs at 1.325x the
-original warning speed, so it lands at 2.94 s, 0.5 s before its 3.44-second
-`incoming_whistle_1.ogg` cue ends. That opening blast is visibly larger and uses
-a heavier three-layer bass impact. The ordinary barrage then resumes. Every
-10th scheduled shell also carries the whistle: the 3.44 s cue starts while the
-shell is still above the viewport, and the shell enters for its normal 0.6 s
-descent and lands as the cue ends. These barrage cues play quieter than the
-opening warning. The replay samples up to 180 ground strikes. Misses are
+a quiet aftermath. Before the first ranging cluster, one warning round uses the
+same 0.60 s descent as every other shell. It waits above the viewport while the
+whistle builds, enters around 2.34 s, and lands at 2.94 s, 0.5 s before its
+3.44-second `incoming_whistle_1.ogg` cue ends. That opening blast is visibly
+larger and uses a heavier three-layer bass impact. The ordinary barrage then
+resumes. Every 10th scheduled shell also carries the whistle: the 3.44 s cue
+starts while the shell is still above the viewport, and the shell enters for its
+normal 0.6 s descent and lands as the cue ends. These barrage cues play quieter
+than the opening warning. The replay samples up to 180 ground strikes. Misses are
 cosmetic and do not consume an effective strategic hit. Cosmetic misses use
 smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
 with an uneven human-paced pause between groups. The replay uses a sample
