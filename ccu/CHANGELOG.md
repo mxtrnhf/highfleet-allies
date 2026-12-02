@@ -1,3 +1,12 @@
+# 0.2.29
+
+- Restore the ship-sized zoom: frame the camera on the defender hulls only,
+  not the cosmetic miss/CEP points that were inflating the vertical span. With
+  the 1,400-unit sky headroom and 95% ground line this keeps the ships readable
+  while leaving most of the frame above them as sky. No foreground band.
+- Reduce the foreground depth offset from 10% to 4% so the close-strip bursts
+  stay on screen at the restored zoom.
+
 # 0.2.28
 
 - Remove the dark foreground band entirely. No artificial black strip is drawn

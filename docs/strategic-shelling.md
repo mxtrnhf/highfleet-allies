@@ -53,9 +53,10 @@ and health and resolves effective rounds against those copies under the BLACK
 overlay. After the simulation completes, the overlay fades out as the opening
 whistle starts. The replay shows the pre-barrage ships. The fixed shot gives
 most of the frame to the sky: 3,000 world units of headroom above the framed
-landscape, with sampled ground at 95% of the viewport height. There is no
-artificial foreground band: the generated terrain and backdrop fill the bottom
-of the frame, and roughly 80-90% of the viewport is sky.
+landscape, with sampled ground at 95% of the viewport height. The camera is
+framed on the defender hulls only; cosmetic miss/CEP points no longer inflate
+the vertical span, so the ships stay readable while most of the frame above
+them is sky. There is no artificial foreground band.
 The native impact effect supplies flash, smoke and flying debris. Per-impact
 opacity/brightness scaling is currently paused
 (`SHELLING_FX_OPACITY_ENABLED = false`), so bursts keep stock FX colours; the

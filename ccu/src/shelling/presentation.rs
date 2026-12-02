@@ -34,7 +34,7 @@ const MAX_ZOOM: f32 = 0.85;
 const FRAME_SIDE_PADDING: f32 = 140.0;
 // Leave most of the frame to sky. The vertical fit includes this much terrain
 // above the framed ground, pushing the landscape and ships far down the screen.
-const SKY_HEADROOM: f32 = 6_000.0;
+const SKY_HEADROOM: f32 = 1_400.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.95;
 const SHAKE_SCALE: f32 = 0.65;
 // Fraction of a hull's width beyond the near band that walking shots may reach.
@@ -172,7 +172,7 @@ impl Depth {
             Self::Far => -0.18,
             Self::Mid => -0.06,
             Self::Near => 0.03,
-            Self::Foreground => 0.10,
+            Self::Foreground => 0.04,
         }
     }
 
@@ -431,16 +431,6 @@ impl Frame {
         }
         let near_points: usize = misses.near.iter().map(|cluster| cluster.points.len()).sum();
         let walk_points: usize = misses.walk.iter().map(|cluster| cluster.points.len()).sum();
-        for &[x, y] in misses
-            .near
-            .iter()
-            .flat_map(|cluster| cluster.points.iter())
-            .chain(misses.walk.iter().flat_map(|cluster| cluster.points.iter()))
-        {
-            ground_x[0] = ground_x[0].min(x);
-            ground_x[1] = ground_x[1].max(x);
-            ground_y[1] = ground_y[1].max(y);
-        }
         let widths: Vec<f32> = hulls.iter().map(|hull| hull.width).collect();
         log::info!(
             "CCU: shelling replay terrain: {near_points} near and {walk_points} walking landing spots in {} and {} clusters around {} hulls, widths={widths:?}",
