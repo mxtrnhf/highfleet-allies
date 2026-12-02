@@ -1,3 +1,15 @@
+# 0.2.66
+
+- Glue the icon to the painted crate layer with `Body.z` instead of the sprite
+  parallax. `SetShipZoom` divides the room offset by the product of `Body.z`
+  along the parent chain, which is what native ammo panels use (1.8/1.4); the
+  sprite `+0x64` only moves the sprite quad and desyncs the pick box.
+- Depth 1.8, the likely layer of the hall crate; the sprite scale and the pick
+  rect are compensated (`53 / (7 * 1.8)`) so the icon stays 53x54 px and its hit
+  box matches.
+- Anchor re-solved for that depth: `P * (88, 44) + pan * (P - 1)` with the
+  entry pan `(75, 0)`, i.e. room `218.4, 79.2`.
+
 # 0.2.65
 
 - Put the icon back on the native panel layer (`parallax = 1.0`, the 130mm

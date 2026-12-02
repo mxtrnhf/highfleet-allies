@@ -38,14 +38,15 @@ const _: () = {
 // before applying panel scale and offset. The native shell panels use the
 // same 1/7 conversion; the crate icon is drawn at natural size (scale 1.0).
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
-// Slightly above the ammo crate painted in the hall art, in room units.
-// Measured in game from the 85,23.5 anchor: the crate sits 95 px left and
-// 63 px lower, which is 13.6 x 9.0 units at 7 px per unit.
-const CRATE_ROOM_ANCHOR: [f32; 2] = [88.0, 44.0];
-// Sprite parallax (`+0x64`) of a native ammo panel, which is what the 130mm
-// incendiary panel uses. Any other value moves the drawing without moving the
-// pick box, so hover and click stop lining up with the icon.
-const SHELF_PARALLAX: f32 = 1.0;
+// Depth of the layer that paints the ammo crate in the hall art. `Body.z`
+// divides the room offset in `SetShipZoom`, so this is the field that glues an
+// element to a painted layer; the sprite parallax (`+0x64`) only moves the
+// sprite quad and would desync the pick box.
+const CRATE_LAYER_DEPTH: f32 = 1.8;
+// Anchor at `CRATE_LAYER_DEPTH`. Derived from the depth-1 anchor (88, 44) that
+// sat on the crate: `P * pos + pan * (P - 1)` with the entry pan of (75, 0)
+// from `City_EnterSuppliesScreen` (TARGET_SCREEN_X = -75, Y = 0).
+const CRATE_ROOM_ANCHOR: [f32; 2] = [218.4, 79.2];
 // The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
@@ -167,7 +168,10 @@ unsafe extern "C" fn add_crate(room: usize) {
         position[0],
         position[1]
     );
-    let [width, height] = CRATE_ICON_SIZE_UNITS;
+    // The depth divides both the drawn sprite and the pick rect, so the sprite
+    // scale and the rect are compensated to keep the native 53x54 px icon.
+    let depth = CRATE_LAYER_DEPTH;
+    let [width, height] = CRATE_ICON_SIZE_UNITS.map(|size| size / depth);
     let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
     // Sit at the depth of a native ammo panel: copy the stage field of a
     // native `SUPPLIES_AMMO` child of this room, and put the tooltip one below
@@ -204,17 +208,17 @@ unsafe extern "C" fn add_crate(room: usize) {
     set_gui_string(offer, offset_of!(Gui, gui_s1), CRATE_MARKER);
     set_background(offer, c"HGBB_ICON");
     size_background(offer, width, height);
-    scale_background_sprites(offer, CRATE_ICON_SCALE);
-    // Parallax: a sprite's +0x64 decides how far it shifts with the room
-    // camera. The ammo crate is painted on the mid layer, so the icon takes
-    // that layer's value instead of the front one it inherits by default.
-    set_sprite_parallax(offer, SHELF_PARALLAX);
+    scale_background_sprites(offer, CRATE_ICON_SCALE * depth);
+    // Glue the icon to the crate's painted layer.
+    (offer as *mut u8)
+        .add(offset_of!(Body, z))
+        .cast::<f32>()
+        .write_unaligned(depth);
     log::info!(
-        "CCU: HGBB parallax native {:?} ours {:?} body z {:.2} native z {:?} room back {:?}",
-        native_panel_parallax(room),
-        sprite_parallax(offer),
+        "CCU: HGBB depth {depth:.2}, body z {:.2}, native z {:?}, sprite scale {:?}, room back {:?}",
         read::<f32>(offer + offset_of!(Body, z)),
         native_panel_body_z(room),
+        sprite_scale(offer),
         room_back_parallax(),
     );
     // The tooltip sits on the icon's own anchor, one stage lower, and starts
@@ -903,14 +907,6 @@ unsafe fn native_panel_stage(room: usize) -> Option<i32> {
     None
 }
 
-/// Parallax value of the first sprite of a native ammo panel in the room.
-///
-/// # Safety
-/// `room` is the live supplies-room GUI on the game thread.
-unsafe fn native_panel_parallax(room: usize) -> Option<f32> {
-    native_panel_child(room).and_then(|panel| sprite_parallax(panel))
-}
-
 /// `Body.z` of a native ammo panel in the room.
 ///
 /// # Safety
@@ -969,40 +965,18 @@ unsafe fn room_back_parallax() -> Vec<f32> {
     values
 }
 
-/// Parallax (`+0x64`) of a GUI's first background sprite.
+/// Scale (`+0x68`) of a GUI's first background sprite.
 ///
 /// # Safety
 /// `gui` is a live native GUI on the game thread.
-unsafe fn sprite_parallax(gui: usize) -> Option<f32> {
+unsafe fn sprite_scale(gui: usize) -> Option<f32> {
     let begin = read::<usize>(gui + offset_of!(Body, sprites));
     let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
     if begin == 0 || end < begin || end - begin > 0x1000 {
         return None;
     }
     let sprite = read::<usize>(begin);
-    (sprite != 0).then(|| read::<f32>(sprite + 0x64))
-}
-
-/// Write the parallax (`+0x64`) of every background sprite of a GUI.
-///
-/// # Safety
-/// `gui` is a live native GUI whose background sprites are already loaded.
-unsafe fn set_sprite_parallax(gui: usize, parallax: f32) {
-    let begin = read::<usize>(gui + offset_of!(Body, sprites));
-    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return;
-    }
-    let mut cursor = begin;
-    while cursor + 8 <= end {
-        let sprite = read::<usize>(cursor);
-        if sprite != 0 {
-            (sprite as *mut f32)
-                .byte_add(0x64)
-                .write_unaligned(parallax);
-        }
-        cursor += 8;
-    }
+    (sprite != 0).then(|| read::<f32>(sprite + 0x68))
 }
 
 /// Build the native-style tooltip markup for the current stock.
