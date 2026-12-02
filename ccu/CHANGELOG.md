@@ -1,3 +1,10 @@
+# 0.2.39
+
+- Diagnostic build: use the native `sign_ammo_proxy` animation for the icon and
+  log each offer element's background sprite size and scale. This isolates
+  whether the custom `Midground7` animation or the GUI background path is
+  failing.
+
 # 0.2.38
 
 - Tint the `gui_std` box dark and put the text above the icon, closer to the

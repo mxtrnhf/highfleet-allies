@@ -163,7 +163,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         CRATE_ICON,
         [position[0], position[1] + 4.0],
         [icon_width, icon_height],
-        c"HGBB_ICON",
+        c"sign_ammo_proxy",
         c"",
         c"",
         c"",
@@ -501,6 +501,25 @@ unsafe fn add_shop_element(
     gui::move_gui_rect(address, position, [width, height]);
     gui::set_gui_active(address, true);
     gui::load_gui(address);
+    let begin = read::<usize>(address + offset_of!(Body, sprites));
+    let end = read::<usize>(address + offset_of!(Body, sprites) + 8);
+    log::info!(
+        "CCU: GUI {:?} background {:?} sprites {begin:x}..{end:x}",
+        name,
+        background,
+    );
+    if begin != 0 && begin + 8 <= end {
+        let sprite = read::<usize>(begin);
+        if sprite != 0 {
+            log::info!(
+                "CCU:   sprite {sprite:x} size {}x{} scale {}x{}",
+                read::<f32>(sprite + 0x188),
+                read::<f32>(sprite + 0x18c),
+                read::<f32>(sprite + 0x68),
+                read::<f32>(sprite + 0x6c),
+            );
+        }
+    }
     Some(address)
 }
 
