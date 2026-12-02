@@ -1,3 +1,10 @@
+# 0.2.59
+
+- Anchor the crate to the painted crate the user circled in the hall art:
+  room `85.0, 23.5`, calibrated against the `100MM_AP` shelf panel
+  (`116, 47`) with the room drawn at 7 px per unit. The previous anchors
+  (native panel offset, room-painting centre) put it on the floor instead.
+
 # 0.2.58
 
 - Put the crate on the crate painted in the room art: anchor it to the centre of

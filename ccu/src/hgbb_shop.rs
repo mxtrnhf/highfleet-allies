@@ -38,20 +38,11 @@ const _: () = {
 // before applying panel scale and offset. The native shell panels use the
 // same 1/7 conversion; the crate icon is drawn at natural size (scale 1.0).
 const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
-// Native shelf panels to borrow a shelf anchor from, best match first. Their
-// own positions come from `supplyRoom`, so the crate follows the room art in
-// every city instead of a hand-tuned anchor.
-const SHELF_PANELS: [&str; 5] = [
-    "ITEM_AMMO_130MM_AP",
-    "ITEM_AMMO_180MM_AP",
-    "ITEM_AMMO_100MM_AP",
-    "ITEM_AMMO_130MM_LG",
-    "ITEM_AMMO_180MM_LG",
-];
-// Gap between the native panel's right edge and our crate icon.
-const SHELF_GAP_UNITS: f32 = 3.0;
-// Fallback anchor used when no native panel is on the shelf.
-const CRATE_ANCHOR_PIXELS: [f32; 2] = [315.0, 231.0];
+// The crate painted in the middle of the current hall art, in room units.
+// Calibrated from the shelf anchor and the painted crate in the supplies room
+// (the 100MM_AP panel sits at 116,47, which is 6.79 units left of this crate's
+// cluster at 85,23.5 with the room drawn at 7 px per unit).
+const CRATE_ROOM_ANCHOR: [f32; 2] = [85.0, 23.5];
 // The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
 // natural size: 1 unit per pixel, no upscaling.
 const CRATE_ICON_SCALE: f32 = 1.0;
@@ -164,9 +155,12 @@ unsafe extern "C" fn add_crate(room: usize) {
     if find(PURCHASE).is_some() {
         close_purchase();
     }
-    let position = room_center(room)
-        .or_else(|| shelf_anchor(room))
-        .unwrap_or_else(|| CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT));
+    let position = CRATE_ROOM_ANCHOR;
+    log::info!(
+        "CCU: HGBB crate anchor {:.2},{:.2} room units",
+        position[0],
+        position[1]
+    );
     let [width, height] = CRATE_ICON_SIZE_UNITS;
     let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
     // The room body draws its own parallax art at its stage; a child only
@@ -856,47 +850,6 @@ unsafe fn gui_position(element: usize) -> [f32; 2] {
     ]
 }
 
-/// Centre of the room painting: the body anchor plus the largest background
-/// sprite's own offset. That is the crate painted in the middle of `Hall3`.
-///
-/// # Safety
-/// `room` is the live supplies-room GUI on the game thread.
-unsafe fn room_center(room: usize) -> Option<[f32; 2]> {
-    let [x, y] = gui_position(room);
-    let begin = read::<usize>(room + offset_of!(Body, sprites));
-    let end = read::<usize>(room + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return None;
-    }
-    let mut cursor = begin;
-    let mut widest = 0.0f32;
-    let mut offset = [0.0f32, 0.0f32];
-    let mut count = 0;
-    while cursor + 8 <= end {
-        let sprite = read::<usize>(cursor);
-        cursor += 8;
-        if sprite == 0 {
-            continue;
-        }
-        let width = read::<f32>(sprite + 0x188);
-        let height = read::<f32>(sprite + 0x18c);
-        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
-            continue;
-        }
-        count += 1;
-        if width > widest {
-            widest = width;
-            offset = [read::<f32>(sprite + 0x58), read::<f32>(sprite + 0x5c)];
-        }
-    }
-    log::info!(
-        "CCU: HGBB room anchor {x:.2},{y:.2} sprites {count} widest {widest:.0} px offset {:.2},{:.2}",
-        offset[0],
-        offset[1],
-    );
-    (count != 0).then_some([x + offset[0], y + offset[1]])
-}
-
 /// Deepest stage used by any child of the room.
 ///
 /// # Safety
@@ -918,72 +871,6 @@ unsafe fn deepest_child_stage(room: usize) -> i32 {
         }
     }
     deepest
-}
-
-/// Anchor for the HGBB crate: just right of a native shell panel on the shelf.
-///
-/// `supplyRoom` places each native ammo panel from the room's own screen
-/// coordinates, so borrowing a panel anchor keeps the crate on the shelf in
-/// every city. The offset clears the panel's drawn width plus our icon.
-///
-/// # Safety
-/// `room` is the live supplies-room GUI being built on the game thread.
-unsafe fn shelf_anchor(room: usize) -> Option<[f32; 2]> {
-    let head = read::<usize>(room + offset_of!(Node, children));
-    if head == 0 || !plausible(head) {
-        return None;
-    }
-    let mut node = read::<usize>(head);
-    let mut best: Option<(usize, [f32; 2], f32)> = None;
-    let mut visited = 0;
-    while node != 0 && node != head && visited < 64 {
-        visited += 1;
-        let panel = read::<usize>(node + 0x10);
-        node = read::<usize>(node);
-        if !plausible(panel) || !gui::cstr_is(panel + gui::GUI_NAME, CRATE.to_bytes()) {
-            continue;
-        }
-        let kind = gui_string(panel, offset_of!(Gui, gui_s1));
-        let Some(rank) = SHELF_PANELS
-            .iter()
-            .position(|name| name.as_bytes() == kind.as_bytes())
-        else {
-            continue;
-        };
-        if best.is_none_or(|(kept, _, _)| rank < kept) {
-            let half_width = panel_half_width(panel);
-            best = Some((rank, gui_position(panel), half_width));
-        }
-    }
-    let (_, [x, y], half_width) = best?;
-    let half_icon = CRATE_ICON_SIZE_UNITS[0] / 2.0;
-    log::info!(
-        "CCU: HGBB shelf anchor {x:.2},{y:.2} + {:.2} units right of a native panel",
-        half_width + half_icon + SHELF_GAP_UNITS,
-    );
-    Some([x + half_width + half_icon + SHELF_GAP_UNITS, y])
-}
-
-/// Half the drawn width of a native panel's first background sprite, in room units.
-///
-/// # Safety
-/// `panel` is a live native GUI with a loaded background on the game thread.
-unsafe fn panel_half_width(panel: usize) -> f32 {
-    let begin = read::<usize>(panel + offset_of!(Body, sprites));
-    let end = read::<usize>(panel + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return 0.0;
-    }
-    let sprite = read::<usize>(begin);
-    if sprite == 0 {
-        return 0.0;
-    }
-    let natural = read::<f32>(sprite + 0x188);
-    let scale = read::<f32>(panel + offset_of!(Body, z)).max(1.0);
-    if !natural.is_finite() || natural <= 0.0 {
-        return 0.0;
-    }
-    natural * scale / 2.0 / SHOP_PIXELS_PER_UNIT
 }
 
 /// Build the native-style tooltip markup for the current stock.
