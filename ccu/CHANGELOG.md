@@ -1,3 +1,11 @@
+# 0.2.58
+
+- Put the crate on the crate painted in the room art: anchor it to the centre of
+  the room painting (body anchor plus the largest background sprite's offset)
+  instead of beside a native shell panel. The stage fix from 0.2.57 keeps it
+  drawn on top of that painting.
+- Log the room anchor, sprite count, widest sprite and offset.
+
 # 0.2.57
 
 - Draw the crate above the room art. The room body paints its own parallax

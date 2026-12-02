@@ -164,7 +164,8 @@ unsafe extern "C" fn add_crate(room: usize) {
     if find(PURCHASE).is_some() {
         close_purchase();
     }
-    let position = shelf_anchor(room)
+    let position = room_center(room)
+        .or_else(|| shelf_anchor(room))
         .unwrap_or_else(|| CRATE_ANCHOR_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT));
     let [width, height] = CRATE_ICON_SIZE_UNITS;
     let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
@@ -853,6 +854,47 @@ unsafe fn gui_position(element: usize) -> [f32; 2] {
         read::<f32>(element + offset_of!(Body, position_x)),
         read::<f32>(element + offset_of!(Body, position_y)),
     ]
+}
+
+/// Centre of the room painting: the body anchor plus the largest background
+/// sprite's own offset. That is the crate painted in the middle of `Hall3`.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI on the game thread.
+unsafe fn room_center(room: usize) -> Option<[f32; 2]> {
+    let [x, y] = gui_position(room);
+    let begin = read::<usize>(room + offset_of!(Body, sprites));
+    let end = read::<usize>(room + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return None;
+    }
+    let mut cursor = begin;
+    let mut widest = 0.0f32;
+    let mut offset = [0.0f32, 0.0f32];
+    let mut count = 0;
+    while cursor + 8 <= end {
+        let sprite = read::<usize>(cursor);
+        cursor += 8;
+        if sprite == 0 {
+            continue;
+        }
+        let width = read::<f32>(sprite + 0x188);
+        let height = read::<f32>(sprite + 0x18c);
+        if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
+            continue;
+        }
+        count += 1;
+        if width > widest {
+            widest = width;
+            offset = [read::<f32>(sprite + 0x58), read::<f32>(sprite + 0x5c)];
+        }
+    }
+    log::info!(
+        "CCU: HGBB room anchor {x:.2},{y:.2} sprites {count} widest {widest:.0} px offset {:.2},{:.2}",
+        offset[0],
+        offset[1],
+    );
+    (count != 0).then_some([x + offset[0], y + offset[1]])
 }
 
 /// Deepest stage used by any child of the room.
