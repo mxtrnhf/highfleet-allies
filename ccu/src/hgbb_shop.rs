@@ -163,16 +163,16 @@ unsafe extern "C" fn add_crate(room: usize) {
     );
     let [width, height] = CRATE_ICON_SIZE_UNITS;
     let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
-    // The room body draws its own parallax art at its stage; a child only
-    // draws on top of that art when its stage is above the room's. Native
-    // panels use room + 0/1, so the crate takes room + 2 and its tooltip
-    // room + 1.
+    // Sit at the depth of a native ammo panel: copy the stage field of a
+    // native `SUPPLIES_AMMO` child of this room, and put the tooltip one below
+    // it, exactly like `Gui_BuildBuyAmmoPanel` clones its child before bumping
+    // the parent's stage.
     let room_stage = read::<i32>(room + offset_of!(Body, stage));
-    let crate_stage = room_stage.max(deepest_child_stage(room)).saturating_add(2);
+    let native_stage = native_panel_stage(room);
+    let crate_stage = native_stage.unwrap_or_else(|| room_stage.saturating_add(1));
     let tooltip_stage = crate_stage.saturating_sub(1);
     log::info!(
-        "CCU: HGBB room stage {room_stage} (children up to {}) -> crate {crate_stage}, tooltip {tooltip_stage}",
-        deepest_child_stage(room),
+        "CCU: HGBB room stage {room_stage}, native panel stage {native_stage:?} -> crate {crate_stage}, tooltip {tooltip_stage}",
     );
     // Native shape: SUPPLIES_AMMO carries the always-visible shelf icon;
     // SUPPLIES_AMMO_ICON is its hidden child tooltip. mainMap (0x1401432a0)
@@ -850,27 +850,33 @@ unsafe fn gui_position(element: usize) -> [f32; 2] {
     ]
 }
 
-/// Deepest stage used by any child of the room.
+/// Stage field of the first native `SUPPLIES_AMMO` child of the room.
+///
+/// Native ammo panels are built by `Gui_BuildBuyAmmoPanel`, so copying their
+/// stage puts the HGBB crate at the same depth in the room's draw order.
 ///
 /// # Safety
 /// `room` is the live supplies-room GUI on the game thread.
-unsafe fn deepest_child_stage(room: usize) -> i32 {
+unsafe fn native_panel_stage(room: usize) -> Option<i32> {
     let head = read::<usize>(room + offset_of!(Node, children));
     if head == 0 || !plausible(head) {
-        return 0;
+        return None;
     }
     let mut node = read::<usize>(head);
-    let mut deepest = 0;
     let mut visited = 0;
     while node != 0 && node != head && visited < 64 {
         visited += 1;
         let child = read::<usize>(node + 0x10);
         node = read::<usize>(node);
-        if plausible(child) {
-            deepest = deepest.max(read::<i32>(child + offset_of!(Body, stage)));
+        if !plausible(child) || !gui::cstr_is(child + gui::GUI_NAME, CRATE.to_bytes()) {
+            continue;
         }
+        if gui_string(child, offset_of!(Gui, gui_s1)).as_bytes() == CRATE_MARKER.to_bytes() {
+            continue;
+        }
+        return Some(read::<i32>(child + offset_of!(Body, stage)));
     }
-    deepest
+    None
 }
 
 /// Build the native-style tooltip markup for the current stock.

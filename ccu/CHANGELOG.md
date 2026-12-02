@@ -1,3 +1,12 @@
+# 0.2.60
+
+- Put the crate at the same draw depth as a native ammo panel: copy the stage
+  field of the first native `SUPPLIES_AMMO` child of the room and place the
+  tooltip one below it, the way `Gui_BuildBuyAmmoPanel` clones its child before
+  bumping the parent's stage. The previous `room + 2` guess put the crate above
+  the foreground layers instead of level with the shelf panels.
+- Log the room stage and the copied native panel stage.
+
 # 0.2.59
 
 - Anchor the crate to the painted crate the user circled in the hall art:
