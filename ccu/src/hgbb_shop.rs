@@ -50,6 +50,9 @@ const CRATE_ROOM_ANCHOR: [f32; 2] = [110.4, 41.2];
 const CRATE_SCREEN_POS: [f32; 2] = [479.1, 210.2];
 const CRATE_SHELF_ANCHOR: [f32; 2] = [-12.85713, -12.85713];
 const CRATE_STAGE_BUMP: i32 = 1;
+// Hover target: the 85x140 tooltip box, converted at 7 units per pixel (the
+// builder's own rect uses natural_px / 7).
+const HOVER_BOX_UNITS: [f32; 2] = [85.0 / 7.0, 140.0 / 7.0];
 // Gui_BuildBuyAmmoPanel prefixes its tooltip markup with font, colour and
 // centre alignment, then draws a fixed 85x140 box in `0x77000000`.
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
@@ -64,6 +67,7 @@ const HGBB_ICON_RES: &[u8] = include_bytes!("../media/HGBB.res");
 const HGBB_ICON_PNG: &[u8] = include_bytes!("../media/HGBB_ICON.png");
 const HGBB_ICON_MARKER: &[u8] = b"Animation HGBB_ICON";
 const COPY_STRING: usize = 0x1_4000_56e0;
+const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
 // Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
 // records; index 0 is ITEM_UNDEF.
 const AMMO_LIST: usize = 0x1_43a1_3be0;
@@ -206,6 +210,9 @@ unsafe extern "C" fn add_crate(room: usize) {
     // invisible; it only provides the pick box and the panel scale. Hover then
     // reveals the tooltip's ring icon, exactly like a vanilla ammo panel.
     hide_background_sprites(offer);
+    // Vanilla hovers the whole shelf art, not just the ring. Match the tooltip
+    // box so the rectangle's area is the hover target.
+    size_hit_box(offer, HOVER_BOX_UNITS[0], HOVER_BOX_UNITS[1]);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     if let Some(tooltip) = first_child(offer) {
         set_offer_label(tooltip, left);
@@ -471,6 +478,18 @@ unsafe fn hide_background_sprites(gui: usize) {
             (sprite as *mut f32).byte_add(0x6c).write_unaligned(0.0);
         }
     }
+}
+
+/// Resize a GUI's mesh and hit box to `width x height` room units.
+///
+/// `Body_PickAtPoint` tests the rect at `+0x218/+0x21c` and needs a non-zero
+/// radius, so widening the box is what makes the whole tooltip area hoverable.
+///
+/// # Safety
+/// `gui` is a live native GUI on the game thread.
+unsafe fn size_hit_box(gui: usize, width: f32, height: f32) {
+    let draw: unsafe extern "C" fn(usize, f32, f32, i32) = std::mem::transmute(DRAW_SCALED_SHAPE);
+    draw(gui, width, height, -1);
 }
 
 /// Rebuild a GUI's text grid from a plain label.

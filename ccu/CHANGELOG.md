@@ -1,3 +1,10 @@
+# 0.2.71
+
+- Make the whole tooltip rectangle the hover target, like a vanilla ammo panel:
+  after the native builder runs, the panel's mesh and hit box are resized to the
+  85x140 px box (`85/7` x `140/7` room units), so the merchant shows the
+  tooltip when the cursor is anywhere over the rectangle, not only on the ring.
+
 # 0.2.70
 
 - Hide the always-visible shelf ring: the sprite tint (`+0x118`) does not affect
