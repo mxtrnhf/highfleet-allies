@@ -1,6 +1,10 @@
 //! Strategic-only HGBB crate offer in the native supplies room.
 
-use std::{ffi::CStr, mem::offset_of};
+use std::{
+    ffi::CStr,
+    mem::offset_of,
+    sync::atomic::{AtomicBool, Ordering},
+};
 
 use crate::{
     gui, hgbb_stock,
@@ -43,6 +47,9 @@ const CRATE_ROOM_ANCHOR: [f32; 2] = [110.4, 41.2];
 const CRATE_SCREEN_POS: [f32; 2] = [479.1, 210.2];
 const CRATE_SHELF_ANCHOR: [f32; 2] = [-12.85713, -12.85713];
 const CRATE_STAGE_BUMP: i32 = 1;
+// Hover target while the transparent art is unavailable: the 85x140 tooltip
+// box, converted at 7 units per pixel (the builder's own rect scale).
+const HOVER_BOX_UNITS: [f32; 2] = [85.0 / 7.0, 140.0 / 7.0];
 // Gui_BuildBuyAmmoPanel prefixes its tooltip markup with font, colour and
 // centre alignment, then draws a fixed 85x140 box in `0x77000000`.
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
@@ -60,6 +67,11 @@ const HGBB_BLANK_RES: &[u8] = include_bytes!("../media/HGBB_BLANK.res");
 const HGBB_BLANK_PNG: &[u8] = include_bytes!("../media/HGBB_BLANK.png");
 const HGBB_BLANK_PNG_PATH: &str = "Media/Tex_Extra/HGBB_BLANK.png";
 const HGBB_BLANK_MARKER: &[u8] = b"Animation HGBB_BLANK";
+/// True when `HGBB_BLANK` was already in `Extra.res` at startup.
+///
+/// A block appended during this session is not in the media registry yet, and
+/// passing an unknown animation name to `Gui_BuildBuyAmmoPanel` crashes it.
+static BLANK_READY: AtomicBool = AtomicBool::new(false);
 const COPY_STRING: usize = 0x1_4000_56e0;
 // Native trading window (`Shipworks_BuyAndSellShips`) and the ammo stock calls.
 const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
@@ -91,6 +103,23 @@ const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 /// not the shop, so it is logged and ignored.
 pub(crate) fn install_media() {
     install_png(HGBB_ICON_PNG_PATH, HGBB_ICON_PNG);
+    // Read the state before appending: only a block that predates this process
+    // is registered by the media system.
+    let before = std::fs::read(HGBB_EXTRA_RES_PATH).unwrap_or_default();
+    BLANK_READY.store(
+        before
+            .windows(HGBB_BLANK_MARKER.len())
+            .any(|window| window == HGBB_BLANK_MARKER),
+        Ordering::Relaxed,
+    );
+    log::info!(
+        "CCU: HGBB_BLANK art {}",
+        if BLANK_READY.load(Ordering::Relaxed) {
+            "available"
+        } else {
+            "missing until the next launch"
+        },
+    );
     install_png(HGBB_BLANK_PNG_PATH, HGBB_BLANK_PNG);
     install_res_block(HGBB_ICON_MARKER, HGBB_ICON_RES, "HGBB_ICON");
     install_res_block(HGBB_BLANK_MARKER, HGBB_BLANK_RES, "HGBB_BLANK");
@@ -163,6 +192,9 @@ unsafe extern "C" fn add_crate(room: usize) {
     // Build the panel exactly as `supplyRoom` does for a real ammo type: the
     // parent gets the shelf sprite at the panel scale, the child is the native
     // tooltip (85x140 box, mesh colour, hidden at opacity 0).
+    // An unknown animation name crashes the builder, so only use the blank art
+    // when it was already registered by the media system at startup.
+    let blank = BLANK_READY.load(Ordering::Relaxed);
     let build: unsafe extern "C" fn(
         *const u8,
         *const u8,
@@ -174,7 +206,11 @@ unsafe extern "C" fn add_crate(room: usize) {
     ) = std::mem::transmute(BUILD_BUY_AMMO_PANEL);
     build(
         CRATE_CONTEXT.as_ptr().cast(),
-        c"HGBB_BLANK".as_ptr().cast(),
+        if blank {
+            c"HGBB_BLANK".as_ptr().cast()
+        } else {
+            c"HGBB_ICON".as_ptr().cast()
+        },
         &CRATE_SCREEN_POS,
         room,
         CRATE_LAYER_DEPTH,
@@ -185,6 +221,12 @@ unsafe extern "C" fn add_crate(room: usize) {
         log::warn!("CCU: native builder returned no HGBB panel");
         return;
     };
+    if !blank {
+        // The 53x54 ring art is too small for hover and too visible for a
+        // shelf item: hide it and widen the pick box to the tooltip rectangle.
+        size_hit_box(offer, HOVER_BOX_UNITS[0], HOVER_BOX_UNITS[1]);
+        hide_background_sprites(offer);
+    }
     // The hall painting already shows the crate, so the shelf sprite stays
     // invisible; it only provides the pick box and the panel scale. Hover then
     // reveals the tooltip's ring icon, exactly like a vanilla ammo panel.
@@ -425,6 +467,41 @@ unsafe fn refresh_offer_label(left: Option<u32>) {
             set_offer_label(tooltip, left);
         }
     }
+}
+
+/// Hide a GUI's background sprites while keeping its pick data: scale 0 plus a
+/// position far outside the room.
+///
+/// # Safety
+/// `gui` is a live native GUI whose background sprites are loaded.
+unsafe fn hide_background_sprites(gui: usize) {
+    let begin = read::<usize>(gui + offset_of!(Body, sprites));
+    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return;
+    }
+    let mut cursor = begin;
+    while cursor + 8 <= end {
+        let sprite = read::<usize>(cursor);
+        cursor += 8;
+        if sprite != 0 {
+            (sprite as *mut f32).byte_add(0x68).write_unaligned(0.0);
+            (sprite as *mut f32).byte_add(0x6c).write_unaligned(0.0);
+            (sprite as *mut f32).byte_add(0x58).write_unaligned(1.0e6);
+            (sprite as *mut f32).byte_add(0x5c).write_unaligned(1.0e6);
+        }
+    }
+}
+
+/// Widen a GUI's hit box to `width x height` room units.
+///
+/// # Safety
+/// `gui` is a live native GUI on the game thread.
+unsafe fn size_hit_box(gui: usize, width: f32, height: f32) {
+    let radius = (width * width + height * height).sqrt() / 2.0;
+    (gui as *mut f32).byte_add(0x20c).write_unaligned(radius);
+    (gui as *mut f32).byte_add(0x218).write_unaligned(width);
+    (gui as *mut f32).byte_add(0x21c).write_unaligned(height);
 }
 
 /// Register `ITEM_HGBB` in the native ammo table if it is missing.

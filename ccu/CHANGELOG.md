@@ -1,5 +1,16 @@
 # 0.2.75
 
+# 0.2.80
+
+- Fix the crash on entering the supplies room. `Gui_BuildBuyAmmoPanel` was
+  given `HGBB_BLANK`, whose resource block had been appended to `Extra.res`
+  during the same session, so the media system did not know the animation and
+  the builder faulted at `0x1401cc3f5` on the shelf sprite.
+- The art is now chosen from what was registered at startup: `HGBB_BLANK` when
+  its block predates the process, otherwise the `HGBB_ICON` fallback with the
+  sprite hidden and the hit box widened as before.
+- Logs whether the blank art is available.
+
 # 0.2.79
 
 - Use a transparent 85x140 `HGBB_BLANK` art as the shelf sprite. The native
