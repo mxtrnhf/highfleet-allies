@@ -522,6 +522,10 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
     let mut temp = [0u8; 0x188];
     let create: unsafe extern "C" fn(*mut u8) -> usize = std::mem::transmute(AMMO_CREATE_UNDEF);
     create(temp.as_mut_ptr());
+    // The game's copy skips `+0x04`, `+0xcc` and `+0x184`, so if the insert has
+    // to grow the vector, every record moved into the new block loses them.
+    // `+0x184` is the aircraft strength contribution, which the game reads.
+    let saved = saved_padding();
     let end = read::<usize>(AMMO_LIST + 8);
     let insert: unsafe extern "C" fn(*mut usize, usize, *const u8) -> usize =
         std::mem::transmute(AMMO_VECTOR_INSERT);
@@ -531,6 +535,7 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
     if record == 0 {
         return None;
     }
+    restore_padding(&saved);
     set_native_string(record, offset_of!(Ammo, item_name), CRATE_CONTEXT);
     set_native_string(record, offset_of!(Ammo, display_name), c"HGBB");
     set_native_string(record, offset_of!(Ammo, display_name2), c"HGBB");
@@ -547,6 +552,54 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
     log::info!("CCU: appended ITEM_HGBB to the native ammo table");
     let index = find(CRATE_CONTEXT.as_ptr().cast());
     (index > 0).then_some(index as usize)
+}
+
+/// Snapshot the record fields the game's copy treats as padding.
+///
+/// # Safety
+/// Game thread with the ammo vector in its loaded state.
+unsafe fn saved_padding() -> Vec<(u32, u32, f32)> {
+    let begin = read::<usize>(AMMO_LIST);
+    let end = read::<usize>(AMMO_LIST + 8);
+    if begin == 0 || end < begin || end - begin > 0x188 * 512 {
+        return Vec::new();
+    }
+    let count = (end - begin) / 0x188;
+    let mut saved = Vec::with_capacity(count);
+    for index in 0..count {
+        let record = begin + index * 0x188;
+        saved.push((
+            read::<u32>(record + 0x04),
+            read::<u32>(record + 0xcc),
+            read::<f32>(record + 0x184),
+        ));
+    }
+    saved
+}
+
+/// Write the snapshot back after a possible reallocation.
+///
+/// # Safety
+/// Game thread; `saved` came from the same table in this callback.
+unsafe fn restore_padding(saved: &[(u32, u32, f32)]) {
+    let begin = read::<usize>(AMMO_LIST);
+    let end = read::<usize>(AMMO_LIST + 8);
+    if begin == 0 || end < begin {
+        return;
+    }
+    let count = ((end - begin) / 0x188).min(saved.len());
+    for (index, (padding_4, padding_cch, strength)) in saved.iter().take(count).enumerate() {
+        let record = begin + index * 0x188;
+        (record as *mut u32)
+            .byte_add(0x04)
+            .write_unaligned(*padding_4);
+        (record as *mut u32)
+            .byte_add(0xcc)
+            .write_unaligned(*padding_cch);
+        (record as *mut f32)
+            .byte_add(0x184)
+            .write_unaligned(*strength);
+    }
 }
 
 /// Assign an `EscadraString` inside a native ammo record.

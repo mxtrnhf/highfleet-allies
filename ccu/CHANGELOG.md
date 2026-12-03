@@ -1,5 +1,13 @@
 # 0.2.75
 
+# 0.2.81
+
+- Preserve the ammo record fields the game's copy treats as padding
+  (`+0x04`, `+0xcc`, `+0x184`) across our table append. If appending
+  `ITEM_HGBB` grows the vector, every record moved into the new block loses
+  them, including the aircraft strength contribution the game reads. The values
+  are snapshotted before the insert and written back afterwards.
+
 # 0.2.80
 
 - Fix the crash on entering the supplies room. `Gui_BuildBuyAmmoPanel` was
