@@ -205,6 +205,19 @@ unsafe extern "C" fn add_crate(room: usize) {
 /// # Safety
 /// `element` is the live native GUI from the game-thread click callback.
 pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool {
+    // Diagnostic: the confirm button's identifier is what decides whether the
+    // click reaches us at all.
+    if name.contains("BUY_") || name.contains("OK_") || name.contains("SLIDER") {
+        let parent = gui::master_node(element);
+        log::info!(
+            "CCU click {name:?} on {element:x} button {button} parent {parent:x} parentName {:?}",
+            if parent != 0 {
+                gui::cstr(parent + gui::GUI_NAME)
+            } else {
+                String::new()
+            },
+        );
+    }
     if name.as_bytes() == CRATE.to_bytes() || name.as_bytes() == CRATE_ICON.to_bytes() {
         let owner = if name.as_bytes() == CRATE.to_bytes() {
             element

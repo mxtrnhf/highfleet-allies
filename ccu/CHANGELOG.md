@@ -1,5 +1,11 @@
 # 0.2.75
 
+# 0.2.77
+
+- Diagnostic only: log the identifier, element, button and parent name of any
+  click whose name contains `BUY_`, `OK_` or `SLIDER`, so the confirmation
+  button's real name can be read from the log instead of inferred.
+
 # 0.2.76
 
 - Accept the window's confirm by element name `OK_BUTTON` as well as the action
