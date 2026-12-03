@@ -181,13 +181,17 @@ unsafe extern "C" fn add_crate(room: usize) {
     // The hall painting already shows the crate, so the shelf sprite stays
     // invisible; it only provides the pick box and the panel scale. Hover then
     // reveals the tooltip's ring icon, exactly like a vanilla ammo panel.
-    hide_background_sprites(offer);
-    // Vanilla hovers the whole shelf art, not just the ring. Match the tooltip
-    // box so the rectangle's area is the hover target.
+    // Resize first: `DrawScaledShape` rebuilds the mesh from the sprite, which
+    // restores the sprite scale, so hiding has to come after it.
     size_hit_box(offer, HOVER_BOX_UNITS[0], HOVER_BOX_UNITS[1]);
+    hide_background_sprites(offer);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
-    if let Some(tooltip) = first_child(offer) {
-        set_offer_label(tooltip, left);
+    match first_child(offer) {
+        Some(tooltip) => {
+            log::info!("CCU: HGBB tooltip child {tooltip:x}, relabelling");
+            set_offer_label(tooltip, left);
+        }
+        None => log::warn!("CCU: native builder produced no tooltip child"),
     }
     log::info!(
         "CCU: HGBB native panel built (ammo index {index}, anchor {:.2},{:.2})",

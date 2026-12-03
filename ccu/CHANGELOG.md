@@ -1,3 +1,10 @@
+# 0.2.73
+
+- Resize the hit box before hiding the shelf sprite: `DrawScaledShape` rebuilds
+  the mesh from the sprite and restores its scale, which made the ring visible
+  again and left the hover target icon-sized.
+- Log whether the tooltip child was found when relabelling.
+
 # 0.2.72
 
 - Open the game's own trading window (`Shipworks_BuyAndSellShips`
