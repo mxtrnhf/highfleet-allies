@@ -64,6 +64,10 @@ const COPY_STRING: usize = 0x1_4000_56e0;
 const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
 const ADD_AMMO_TO_LOCATION: usize = 0x1_4011_0470;
+const PROFILE_ADD_ITEM: usize = 0x1_4029_3cf0;
+const PROFILE_REMOVE_ITEM: usize = 0x1_4029_3ad0;
+const PROFILE_GET_ITEM_COUNT: usize = 0x1_4028_c460;
+const CRATE_REFUSE: &CStr = c"BUY_REFUSE";
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 // Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
 // records; index 0 is ITEM_UNDEF.
@@ -221,6 +225,11 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
     if name.as_bytes() == BUY_CONFIRM.to_bytes() {
         return confirm_native_purchase();
     }
+    if name.as_bytes() == CRATE_REFUSE.to_bytes() {
+        // The native handler only closes the window; drop the seeded ownership.
+        release_owned_seed();
+        return false;
+    }
     false
 }
 
@@ -246,6 +255,17 @@ unsafe fn open_native_purchase() {
     let Some(index) = ensure_ammo_record() else {
         return;
     };
+    // The window takes its slider minimum and start value from the profile's
+    // item count, so lend it the crates the campaign already owns. It is
+    // removed again when the window closes.
+    let owned = hgbb_stock::owned_crates();
+    if owned > 0 {
+        if let Some(profile) = hgbb_stock::profile() {
+            let add: unsafe extern "C" fn(usize, *const u8, i32) =
+                std::mem::transmute(PROFILE_ADD_ITEM);
+            add(profile, CRATE_CONTEXT.as_ptr().cast(), owned as i32);
+        }
+    }
     let location = read::<usize>(CURRENT_LOCATION);
     if location != 0 {
         let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
@@ -259,7 +279,10 @@ unsafe fn open_native_purchase() {
             std::mem::transmute(ADD_AMMO_TO_LOCATION);
         add(location, index as i32, -(stock as i32));
     }
-    log::info!("CCU: HGBB native purchase window opened (limit {stock})");
+    // The cursor leaves the panel while the window is open, so the native
+    // leave branch never runs; hide the tooltip child ourselves.
+    hide_tooltip_child();
+    log::info!("CCU: HGBB native purchase window opened (limit {stock}, owned {owned})");
 }
 
 /// Replace the window's own transaction with the mod's crate purchase.
@@ -280,19 +303,24 @@ unsafe fn confirm_native_purchase() -> bool {
         return false;
     };
     let selected = read::<f32>(slider + offset_of!(Gui, value));
-    let quantity = if selected.is_finite() && selected > 0.0 {
-        selected.trunc() as u32
+    let wanted = if selected.is_finite() && selected > 0.0 {
+        selected.trunc() as i32
     } else {
         0
     };
-    match hgbb_stock::buy_crates(quantity) {
+    let owned = hgbb_stock::owned_crates() as i32;
+    let delta = wanted - owned;
+    let order = match delta {
+        d if d > 0 => hgbb_stock::buy_crates(d as u32),
+        d if d < 0 => hgbb_stock::sell_crates((-d) as u32),
+        _ => Err("NO CHANGE"),
+    };
+    match order {
         Ok(receipt) => {
+            release_owned_seed();
             close_native_purchase();
-            let rounds = quantity * hgbb_stock::CRATE_ROUNDS;
-            let paid = quantity as i32 * hgbb_stock::CRATE_PRICE;
             log::info!(
-                "CCU: bought {quantity} HGBB crates ({rounds} rounds) for {paid} gold; \
-                 campaign stock {}, shop has {} crates left",
+                "CCU: HGBB order {delta:+} crates; campaign stock {}, shop has {} crates left",
                 receipt.rounds,
                 receipt.crates_left,
             );
@@ -300,9 +328,41 @@ unsafe fn confirm_native_purchase() -> bool {
             let room: unsafe extern "C" fn() = std::mem::transmute(SUPPLY_ROOM);
             room();
         }
-        Err(message) => log::info!("CCU: HGBB purchase declined: {message}"),
+        Err(message) => log::info!("CCU: HGBB order declined: {message}"),
     }
     true
+}
+
+/// Remove the crates lent to the window so none reach the save.
+///
+/// # Safety
+/// Game thread with an active campaign and no window transaction in flight.
+unsafe fn release_owned_seed() {
+    let Some(profile) = hgbb_stock::profile() else {
+        return;
+    };
+    let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
+        std::mem::transmute(PROFILE_GET_ITEM_COUNT);
+    let held = count(profile, CRATE_CONTEXT.as_ptr().cast());
+    if held > 0 {
+        let remove: unsafe extern "C" fn(usize, *const u8, i32) -> i32 =
+            std::mem::transmute(PROFILE_REMOVE_ITEM);
+        remove(profile, CRATE_CONTEXT.as_ptr().cast(), held);
+    }
+}
+
+/// Force our tooltip child back to its hidden state.
+///
+/// # Safety
+/// Game thread with the offer panel live.
+unsafe fn hide_tooltip_child() {
+    if let Some(offer) = find_offer() {
+        if let Some(tooltip) = first_child(offer) {
+            (tooltip as *mut f32)
+                .byte_add(offset_of!(Body, opacity))
+                .write_unaligned(0.0);
+        }
+    }
 }
 
 /// Destroy the trading window by name prefix.

@@ -1,3 +1,16 @@
+# 0.2.75
+
+- The native window now remembers owned crates: the campaign's stock is lent to
+  the profile as an `ITEM_HGBB` count while the window is open, so the slider
+  starts at what the campaign owns, and the count is removed again when the
+  window closes (confirm or cancel), never reaching the save.
+- Confirming computes `wanted - owned`: buying adds crates, dragging below the
+  owned count sells them back (`sell_crates`: refund gold, restore city stock,
+  drop rounds).
+- Hide the tooltip child when the window opens. The cursor leaves the panel, so
+  the native leave branch never ran and the ring stayed visible until the room
+  was rebuilt.
+
 # 0.2.74
 
 - Widen the hover box by writing the pick fields directly (`+0x20c` radius,

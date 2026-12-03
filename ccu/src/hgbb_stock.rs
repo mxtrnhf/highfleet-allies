@@ -185,6 +185,14 @@ pub(crate) unsafe fn available() -> u32 {
         .unwrap_or(0)
 }
 
+/// Crates the campaign already owns, rounded down from the stock.
+///
+/// # Safety
+/// Game thread with an active campaign.
+pub(crate) unsafe fn owned_crates() -> u32 {
+    available() / CRATE_ROUNDS
+}
+
 /// # Safety
 /// Game-thread click in the live supplies room. The whole order is revalidated
 /// before changing cash, city stock, or campaign stock.
@@ -219,6 +227,43 @@ pub(crate) unsafe fn buy_crates(quantity: u32) -> Result<Receipt, &'static str> 
     campaign_stock.write_unaligned(total_rounds as f32);
     Ok(Receipt {
         rounds: total_rounds,
+        crates_left,
+    })
+}
+
+/// Sell crates back to the city: refund gold, restore city stock, drop rounds.
+///
+/// # Safety
+/// Game-thread click in the live supplies room. The whole order is revalidated
+/// before changing cash, city stock, or campaign stock.
+pub(crate) unsafe fn sell_crates(quantity: u32) -> Result<Receipt, &'static str> {
+    let profile = profile().ok_or("SHOP UNAVAILABLE")?;
+    let shop = shop_key().ok_or("SHOP UNAVAILABLE")?;
+    let quote = quote_for(profile, &shop).ok_or("SHOP UNAVAILABLE")?;
+    if quantity == 0 {
+        return Err("SELECT AT LEAST ONE CRATE");
+    }
+    if quantity > owned_crates() {
+        return Err("NOT ENOUGH HGBB CRATES");
+    }
+    if quote.crates_left + quantity > SHOP_CRATES {
+        return Err("SHOP STOCK FULL");
+    }
+    let city_stock = trigger_value(profile, &shop, true)
+        .flatten()
+        .ok_or("SHOP UNAVAILABLE")?;
+    let campaign_stock = trigger_value(profile, STOCK_KEY, true)
+        .flatten()
+        .ok_or("HGBB STOCK UNAVAILABLE")?;
+    let cash = (profile + offset_of!(Profile, cash)) as *mut i32;
+    let rounds = stored_count(campaign_stock, STOCK_LIMIT).ok_or("HGBB STOCK UNAVAILABLE")?
+        - quantity * CRATE_ROUNDS;
+    let crates_left = quote.crates_left + quantity;
+    cash.write_unaligned(cash.read_unaligned() + quantity as i32 * CRATE_PRICE);
+    city_stock.write_unaligned((SHOP_CRATES - crates_left) as f32);
+    campaign_stock.write_unaligned(rounds as f32);
+    Ok(Receipt {
+        rounds,
         crates_left,
     })
 }
