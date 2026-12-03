@@ -1,3 +1,11 @@
+# 0.2.70
+
+- Hide the always-visible shelf ring: the sprite tint (`+0x118`) does not affect
+  the draw, so the parent's sprite scale is zeroed instead. The tooltip's ring
+  comes from the markup's inline `{animation=HGBB_ICON}` cell, which the native
+  builder sizes like vanilla.
+- Leave the child's sprite alone; it is what draws the ring inside the box.
+
 # 0.2.69
 
 - Build the HGBB offer with the game's own `Gui_BuildBuyAmmoPanel` instead of

@@ -208,9 +208,6 @@ unsafe extern "C" fn add_crate(room: usize) {
     hide_background_sprites(offer);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     if let Some(tooltip) = first_child(offer) {
-        // The child clones the parent's sprite; hide it too so the ring comes
-        // from the markup's inline icon cell and not twice.
-        hide_background_sprites(tooltip);
         set_offer_label(tooltip, left);
     }
     log::info!(
@@ -454,6 +451,9 @@ unsafe fn set_native_string(record: usize, offset: usize, value: &CStr) {
 /// Make every background sprite fully transparent while keeping its size, so
 /// the panel keeps its pick box but nothing is drawn until the tooltip shows.
 ///
+/// The sprite tint (`+0x118`) does not affect the draw, so the sprite scale is
+/// zeroed instead of its alpha.
+///
 /// # Safety
 /// `gui` is a live native GUI whose background sprites are already loaded.
 unsafe fn hide_background_sprites(gui: usize) {
@@ -467,9 +467,8 @@ unsafe fn hide_background_sprites(gui: usize) {
         let sprite = read::<usize>(cursor);
         cursor += 8;
         if sprite != 0 {
-            (sprite as *mut f32)
-                .byte_add(0x118 + 3 * 4)
-                .write_unaligned(0.0);
+            (sprite as *mut f32).byte_add(0x68).write_unaligned(0.0);
+            (sprite as *mut f32).byte_add(0x6c).write_unaligned(0.0);
         }
     }
 }
