@@ -1,3 +1,10 @@
+# 0.2.68
+
+- Fix the tooltip background. `Body_DrawMeshPolygon` draws the mesh quad at 1
+  unit per pixel when `scalable == 0`, so dividing the rect by 7 produced a
+  20x12 px sliver. The box is now the native 85x140 px, portrait, which also
+  puts the text top 70 px above the icon like vanilla.
+
 # 0.2.67
 
 - Move the anchor onto the crate at the 1.8 depth: the icon sat 420 px right

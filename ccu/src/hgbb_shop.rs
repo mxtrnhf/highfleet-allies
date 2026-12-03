@@ -34,10 +34,6 @@ const _: () = {
     assert!(QUANTITY.to_bytes().len() <= 15);
     assert!(BUY.to_bytes().len() <= 15 && CANCEL.to_bytes().len() <= 15);
 };
-// buyAmmoToShip__ (0x1401cc2a0) converts sprite pixels to room units
-// before applying panel scale and offset. The native shell panels use the
-// same 1/7 conversion; the crate icon is drawn at natural size (scale 1.0).
-const SHOP_PIXELS_PER_UNIT: f32 = 7.0;
 // Depth of the layer that paints the ammo crate in the hall art. `Body.z`
 // divides the room offset in `SetShipZoom`, so this is the field that glues an
 // element to a painted layer; the sprite parallax (`+0x64`) only moves the
@@ -55,7 +51,9 @@ const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0, 54.0 / 7.0];
 // centre alignment, then draws a fixed 140x85 box in `0x77000000`.
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
 const TOOLTIP_MESH_COLOR: u32 = 0x7700_0000;
-const TOOLTIP_BOX_PIXELS: [f32; 2] = [140.0, 85.0];
+// Native tooltip mesh: 85 wide by 140 tall, drawn at 1 unit per pixel when
+// `scalable == 0` (Body_DrawMeshPolygon passes 1.0, not the room zoom).
+const TOOLTIP_BOX_PIXELS: [f32; 2] = [85.0, 140.0];
 // Extra vertical gap before the count so it lands under the 53 px icon instead
 // of across it: the native four-line grid fills the 85 px box.
 const TOOLTIP_ICON_GAP: u32 = 35;
@@ -172,7 +170,7 @@ unsafe extern "C" fn add_crate(room: usize) {
     // scale and the rect are compensated to keep the native 53x54 px icon.
     let depth = CRATE_LAYER_DEPTH;
     let [width, height] = CRATE_ICON_SIZE_UNITS.map(|size| size / depth);
-    let [box_width, box_height] = TOOLTIP_BOX_PIXELS.map(|pixels| pixels / SHOP_PIXELS_PER_UNIT);
+    let [box_width, box_height] = TOOLTIP_BOX_PIXELS;
     // Sit at the depth of a native ammo panel: copy the stage field of a
     // native `SUPPLIES_AMMO` child of this room, and put the tooltip one below
     // it, exactly like `Gui_BuildBuyAmmoPanel` clones its child before bumping
