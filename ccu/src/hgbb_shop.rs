@@ -19,8 +19,10 @@ const SHOW_CURSOR_TOOLTIP: usize = 0x1_401c_5b40;
 // Use the native ammo names so mainMap's hover pass shows the tooltip child.
 const CRATE: &CStr = c"SUPPLIES_AMMO";
 const CRATE_ICON: &CStr = c"SUPPLIES_AMMO_ICON";
-// Distinguish our offer from the native ammo panels in the same name family.
-const CRATE_MARKER: &CStr = c"CCU_HGBB";
+// The native builder copies its context string into `gui_s1`, so this both
+// names the ammo record and marks our panel.
+const CRATE_CONTEXT: &CStr = c"ITEM_HGBB";
+const CRATE_MARKER: &CStr = CRATE_CONTEXT;
 // Native shop exit cleans up BUY_ roots, including this one.
 const PURCHASE: &CStr = c"BUY_HGBB_PANEL";
 const TITLE: &CStr = c"HGBB_TITLE";
@@ -43,20 +45,17 @@ const CRATE_LAYER_DEPTH: f32 = 1.8;
 // the icon sat 420 px right and 148 px low of the crate, which at 7/1.8 px per
 // unit is 108 x 38 room units.
 const CRATE_ROOM_ANCHOR: [f32; 2] = [110.4, 41.2];
-// The Tex_Extra icon is cropped to the native 53x54 frame and drawn at its
-// natural size: 1 unit per pixel, no upscaling.
-const CRATE_ICON_SCALE: f32 = 1.0;
-const CRATE_ICON_SIZE_UNITS: [f32; 2] = [53.0 / 7.0, 54.0 / 7.0];
+// `Gui_BuildBuyAmmoPanel` arguments: the panel's own screen position, the
+// shared text anchor, and the stage bump (1 for the AP/LG-style panels).
+const CRATE_SCREEN_POS: [f32; 2] = [479.1, 210.2];
+const CRATE_SHELF_ANCHOR: [f32; 2] = [-12.85713, -12.85713];
+const CRATE_STAGE_BUMP: i32 = 1;
 // Gui_BuildBuyAmmoPanel prefixes its tooltip markup with font, colour and
-// centre alignment, then draws a fixed 140x85 box in `0x77000000`.
+// centre alignment, then draws a fixed 85x140 box in `0x77000000`.
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
-const TOOLTIP_MESH_COLOR: u32 = 0x7700_0000;
-// Native tooltip mesh: 85 wide by 140 tall, drawn at 1 unit per pixel when
-// `scalable == 0` (Body_DrawMeshPolygon passes 1.0, not the room zoom).
-const TOOLTIP_BOX_PIXELS: [f32; 2] = [85.0, 140.0];
-// Extra vertical gap before the count so it lands under the 53 px icon instead
-// of across it: the native four-line grid fills the 85 px box.
-const TOOLTIP_ICON_GAP: u32 = 35;
+// Vertical gap before the icon cell, as in Gui_BuildBuyAmmoPanel (the gap after
+// the icon is a bare line break).
+const TOOLTIP_ICON_GAP: u32 = 5;
 // `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan),
 // and `Extra.res` is already included from media.res line 1.
 const HGBB_ICON_PNG_PATH: &str = "Media/Tex_Extra/HGBB_ICON.png";
@@ -65,8 +64,22 @@ const HGBB_ICON_RES: &[u8] = include_bytes!("../media/HGBB.res");
 const HGBB_ICON_PNG: &[u8] = include_bytes!("../media/HGBB_ICON.png");
 const HGBB_ICON_MARKER: &[u8] = b"Animation HGBB_ICON";
 const COPY_STRING: usize = 0x1_4000_56e0;
-const SET_BACKGROUND: usize = 0x1_4001_be50;
-const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
+// Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
+// records; index 0 is ITEM_UNDEF.
+const AMMO_LIST: usize = 0x1_43a1_3be0;
+const AMMO_CREATE_UNDEF: usize = 0x1_4028_9190;
+const AMMO_VECTOR_INSERT: usize = 0x1_4019_a380;
+const AMMO_DESTROY: usize = 0x1_401a_5ad0;
+const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
+const BUILD_BUY_AMMO_PANEL: usize = 0x1_401c_c2a0;
+// Ammo record fields read by the builder (0x188 stride).
+const AMMO_NAME: usize = 0x08;
+const AMMO_DISPLAY: usize = 0x28;
+const AMMO_LINE_1: usize = 0x48;
+const AMMO_LINE_2: usize = 0x68;
+const AMMO_ICON: usize = 0xa8;
+const AMMO_PRICE: usize = 0x170;
+const AMMO_TAIL_PADDING: usize = 0x184;
 const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
@@ -160,114 +173,51 @@ unsafe extern "C" fn add_crate(room: usize) {
     if find(PURCHASE).is_some() {
         close_purchase();
     }
-    let position = CRATE_ROOM_ANCHOR;
-    log::info!(
-        "CCU: HGBB crate anchor {:.2},{:.2} room units",
-        position[0],
-        position[1]
-    );
-    // The depth divides both the drawn sprite and the pick rect, so the sprite
-    // scale and the rect are compensated to keep the native 53x54 px icon.
-    let depth = CRATE_LAYER_DEPTH;
-    let [width, height] = CRATE_ICON_SIZE_UNITS.map(|size| size / depth);
-    let [box_width, box_height] = TOOLTIP_BOX_PIXELS;
-    // Sit at the depth of a native ammo panel: copy the stage field of a
-    // native `SUPPLIES_AMMO` child of this room, and put the tooltip one below
-    // it, exactly like `Gui_BuildBuyAmmoPanel` clones its child before bumping
-    // the parent's stage.
-    let room_stage = read::<i32>(room + offset_of!(Body, stage));
-    let native_stage = native_panel_stage(room);
-    let tooltip_stage = native_stage.unwrap_or(room_stage);
-    let crate_stage = tooltip_stage.saturating_add(1);
-    log::info!(
-        "CCU: HGBB room stage {room_stage}, native panel stage {native_stage:?} -> crate {crate_stage}, tooltip {tooltip_stage}",
-    );
-    // Native shape: SUPPLIES_AMMO carries the always-visible shelf icon;
-    // SUPPLIES_AMMO_ICON is its hidden child tooltip. mainMap (0x1401432a0)
-    // sets every child of a hovered SUPPLIES_AMMO to opacity 1.0.
-    let Some(offer) = add_shop_element(
+    let Some(index) = ensure_ammo_record() else {
+        log::warn!("CCU: could not register {CRATE_CONTEXT:?}; no HGBB offer this visit");
+        return;
+    };
+    // Build the panel exactly as `supplyRoom` does for a real ammo type: the
+    // parent gets the shelf sprite at the panel scale, the child is the native
+    // tooltip (85x140 box, mesh colour, hidden at opacity 0).
+    let build: unsafe extern "C" fn(
+        *const u8,
+        *const u8,
+        *const [f32; 2],
+        usize,
+        f32,
+        *const [f32; 2],
+        i32,
+    ) = std::mem::transmute(BUILD_BUY_AMMO_PANEL);
+    build(
+        CRATE_CONTEXT.as_ptr().cast(),
+        c"HGBB_ICON".as_ptr().cast(),
+        &CRATE_SCREEN_POS,
         room,
-        CRATE,
-        position,
-        [width, height],
-        c"",
-        c"",
-        c"",
-        c"",
-        true,
-        crate_stage,
-        1.0,
-    ) else {
-        return;
-    };
-    // Native room items clear `gui`; Body_PickAtPoint only converts the cursor
-    // into room space when gui == 0 and scalable == 0.
-    (offer as *mut u8).add(offset_of!(Body, gui)).write(0);
-    set_gui_string(offer, offset_of!(Gui, gui_s1), CRATE_MARKER);
-    set_background(offer, c"HGBB_ICON");
-    size_background(offer, width, height);
-    scale_background_sprites(offer, CRATE_ICON_SCALE * depth);
-    // Glue the icon to the crate's painted layer.
-    (offer as *mut u8)
-        .add(offset_of!(Body, z))
-        .cast::<f32>()
-        .write_unaligned(depth);
-    log::info!(
-        "CCU: HGBB depth {depth:.2}, body z {:.2}, native z {:?}, sprite scale {:?}, room back {:?}",
-        read::<f32>(offer + offset_of!(Body, z)),
-        native_panel_body_z(room),
-        sprite_scale(offer),
-        room_back_parallax(),
+        CRATE_LAYER_DEPTH,
+        &CRATE_SHELF_ANCHOR,
+        CRATE_STAGE_BUMP,
     );
-    // The tooltip sits on the icon's own anchor, one stage lower, and starts
-    // hidden at opacity 0.0. `mainMap` raises it on hover enter and the leave
-    // branch lowers it again; both walk the children of a hovered SUPPLIES_AMMO.
-    // A child is placed relative to its parent, so (0, 0) is the icon's anchor.
-    let Some(tooltip) = add_shop_element(
-        offer,
-        CRATE_ICON,
-        [0.0, 0.0],
-        [box_width, box_height],
-        c"",
-        c"",
-        c"",
-        c"flash_large",
-        false,
-        tooltip_stage,
-        1.0,
-    ) else {
+    let Some(offer) = find_offer() else {
+        log::warn!("CCU: native builder returned no HGBB panel");
         return;
     };
-    (tooltip as *mut u8).add(offset_of!(Body, gui)).write(0);
-    (tooltip as *mut u8)
-        .add(offset_of!(Body, focusable))
-        .write(0);
-    // The native tooltip centres its text grid on the box; without this the
-    // lines start at the box edge and sit off the icon.
-    (tooltip as *mut u8)
-        .add(offset_of!(Gui, centered))
-        .cast::<i32>()
-        .write_unaligned(1);
-    (tooltip as *mut u8)
-        .add(offset_of!(Body, mesh_render))
-        .write(1);
-    (tooltip as *mut u8)
-        .add(offset_of!(Body, mesh_color))
-        .cast::<u32>()
-        .write_unaligned(TOOLTIP_MESH_COLOR);
-    (tooltip as *mut u8)
-        .add(offset_of!(Body, opacity))
-        .cast::<f32>()
-        .write_unaligned(0.0);
-    size_background(tooltip, box_width, box_height);
+    // The hall painting already shows the crate, so the shelf sprite stays
+    // invisible; it only provides the pick box and the panel scale. Hover then
+    // reveals the tooltip's ring icon, exactly like a vanilla ammo panel.
+    hide_background_sprites(offer);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
-    set_offer_label(tooltip, left);
+    if let Some(tooltip) = first_child(offer) {
+        // The child clones the parent's sprite; hide it too so the ring comes
+        // from the markup's inline icon cell and not twice.
+        hide_background_sprites(tooltip);
+        set_offer_label(tooltip, left);
+    }
     log::info!(
-        "CCU: HGBB anchors room {room:x} parent {:?} tooltip {:?}",
-        gui_position(offer),
-        gui_position(tooltip),
+        "CCU: HGBB native panel built (ammo index {index}, anchor {:.2},{:.2})",
+        CRATE_ROOM_ANCHOR[0],
+        CRATE_ROOM_ANCHOR[1],
     );
-    log::info!("CCU: HGBB crate attached to supplies room");
 }
 
 /// # Safety
@@ -442,42 +392,86 @@ unsafe fn attach_child(parent: usize, control: *mut u8) {
     attach(parent, control, 0, 0);
 }
 
-/// Copy a C string into one of the game's `EscadraString` fields.
+/// Register `ITEM_HGBB` in the native ammo table if it is missing.
+///
+/// The record only feeds `Gui_BuildBuyAmmoPanel` (display lines, icon cell,
+/// price); it carries no ballistics, so nothing selects it in combat. Returns
+/// the table index. Every game-owned allocation goes through the game's own
+/// create/insert/destroy calls, never Rust ownership.
 ///
 /// # Safety
-/// `element + offset` is a live, initialized native string on the game thread.
-unsafe fn set_gui_string(element: usize, offset: usize, value: &CStr) {
+/// Game thread with the ammo table already populated (`DefineAmmos`).
+unsafe fn ensure_ammo_record() -> Option<usize> {
+    let find: unsafe extern "C" fn(*const u8) -> i32 = std::mem::transmute(FIND_AMMO_INDEX);
+    let existing = find(CRATE_CONTEXT.as_ptr().cast());
+    if existing > 0 {
+        return Some(existing as usize);
+    }
+    let mut temp = [0u8; 0x188];
+    let create: unsafe extern "C" fn(*mut u8) -> usize = std::mem::transmute(AMMO_CREATE_UNDEF);
+    create(temp.as_mut_ptr());
+    let end = read::<usize>(AMMO_LIST + 8);
+    let insert: unsafe extern "C" fn(*mut usize, usize, *const u8) -> usize =
+        std::mem::transmute(AMMO_VECTOR_INSERT);
+    let record = insert(AMMO_LIST as *mut usize, end, temp.as_ptr());
+    let destroy: unsafe extern "C" fn(*mut u8) = std::mem::transmute(AMMO_DESTROY);
+    destroy(temp.as_mut_ptr());
+    if record == 0 {
+        return None;
+    }
+    set_native_string(record, AMMO_NAME, CRATE_CONTEXT);
+    set_native_string(record, AMMO_DISPLAY, c"HGBB");
+    set_native_string(record, AMMO_LINE_1, c"HGBB");
+    set_native_string(record, AMMO_LINE_2, c"1 GOLD");
+    set_native_string(record, AMMO_ICON, c"HGBB_ICON");
+    (record as *mut u32)
+        .byte_add(AMMO_PRICE)
+        .write_unaligned(hgbb_stock::CRATE_PRICE as u32);
+    // The template never initialises the trailing padding; zero it so no
+    // consumer sees stack residue.
+    (record as *mut u32)
+        .byte_add(AMMO_TAIL_PADDING)
+        .write_unaligned(0);
+    log::info!("CCU: appended ITEM_HGBB to the native ammo table");
+    let index = find(CRATE_CONTEXT.as_ptr().cast());
+    (index > 0).then_some(index as usize)
+}
+
+/// Assign an `EscadraString` inside a native ammo record.
+///
+/// # Safety
+/// `record + offset` is a live game-owned string in the ammo table.
+unsafe fn set_native_string(record: usize, offset: usize, value: &CStr) {
     let assign: unsafe extern "C" fn(usize, *const u8, usize) -> usize =
         std::mem::transmute(COPY_STRING);
     assign(
-        element + offset,
+        record + offset,
         value.as_ptr().cast(),
         value.to_bytes().len(),
     );
 }
 
-/// Attach a native sprite to a GUI with `SetBackground_` (0x14001be50).
-///
-/// This is the path `Gui_BuildBuyAmmoPanel` uses for the ammo shelf art. Unlike
-/// `GUI::Load`'s name resolution, it adds the sprite to `Body.sprites`, so it
-/// can be scaled and drawn by the normal body pass.
+/// Make every background sprite fully transparent while keeping its size, so
+/// the panel keeps its pick box but nothing is drawn until the tooltip shows.
 ///
 /// # Safety
-/// `gui` is a live native GUI on the game thread.
-unsafe fn set_background(gui: usize, name: &CStr) {
-    let set: unsafe extern "C" fn(usize, i32, *const u8, f32, bool, i32) -> usize =
-        std::mem::transmute(SET_BACKGROUND);
-    set(gui, 0, name.as_ptr().cast(), -1.0, false, -1);
-    gui::load_gui(gui);
-}
-
-/// Size the GUI's background sprite to the control box.
-///
-/// # Safety
-/// `gui` is a live native GUI with a background sprite.
-unsafe fn size_background(gui: usize, width: f32, height: f32) {
-    let draw: unsafe extern "C" fn(usize, f32, f32, i32) = std::mem::transmute(DRAW_SCALED_SHAPE);
-    draw(gui, width, height, -1);
+/// `gui` is a live native GUI whose background sprites are already loaded.
+unsafe fn hide_background_sprites(gui: usize) {
+    let begin = read::<usize>(gui + offset_of!(Body, sprites));
+    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
+    if begin == 0 || end < begin || end - begin > 0x1000 {
+        return;
+    }
+    let mut cursor = begin;
+    while cursor + 8 <= end {
+        let sprite = read::<usize>(cursor);
+        cursor += 8;
+        if sprite != 0 {
+            (sprite as *mut f32)
+                .byte_add(0x118 + 3 * 4)
+                .write_unaligned(0.0);
+        }
+    }
 }
 
 /// Rebuild a GUI's text grid from a plain label.
@@ -517,144 +511,6 @@ unsafe fn gui_string(element: usize, offset: usize) -> String {
         bytes.push(read::<u8>(pointer + index));
     }
     String::from_utf8_lossy(&bytes).into_owned()
-}
-
-/// Scale every background sprite of a GUI by `scale`.
-///
-/// The animation's native size is in atlas pixels; the GUI background draws it
-/// at 1 unit per pixel, so a 53 x 54 icon at scale 1.0 occupies the same room
-/// as a 53/7 x 54/7 control box.
-///
-/// # Safety
-/// `gui` is a live native GUI whose background sprites are already loaded.
-unsafe fn scale_background_sprites(gui: usize, scale: f32) {
-    let begin = read::<usize>(gui + offset_of!(Body, sprites));
-    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return;
-    }
-    let mut cursor = begin;
-    while cursor + 8 <= end {
-        let sprite = read::<usize>(cursor);
-        if sprite != 0 {
-            (sprite as *mut f32).byte_add(0x68).write_unaligned(scale);
-            (sprite as *mut f32).byte_add(0x6c).write_unaligned(scale);
-        }
-        cursor += 8;
-    }
-}
-
-/// Build one shop GUI element without the native shell initializer.
-///
-/// The native initializer takes stack arguments, which are unreliable from a
-/// Patchy callback. The GUI constructor already supplies the object and all
-/// string/vector headers; the fields the initializer would write are set
-/// directly here, and `GUI::Load` resolves the background and font.
-///
-/// # Safety
-/// `room` is the live supplies-room GUI on the game thread.
-#[allow(clippy::too_many_arguments)]
-unsafe fn add_shop_element(
-    room: usize,
-    name: &CStr,
-    position: [f32; 2],
-    [width, height]: [f32; 2],
-    background: &CStr,
-    focus: &CStr,
-    pressed: &CStr,
-    font: &CStr,
-    clickable: bool,
-    stage: i32,
-    font_scale: f32,
-) -> Option<usize> {
-    let control = gui::allocate_gui();
-    if control.is_null() {
-        return None;
-    }
-    attach_child(room, control);
-    let address = control as usize;
-    set_gui_string(address, offset_of!(Gui, identifier), name);
-    set_gui_string(address, offset_of!(Gui, backname), background);
-    set_gui_string(address, offset_of!(Gui, backname_focus), focus);
-    set_gui_string(address, offset_of!(Gui, backname_use), pressed);
-    set_gui_string(address, offset_of!(Gui, font), font);
-    control
-        .add(offset_of!(Body, meta))
-        .cast::<u64>()
-        .write_unaligned(0x8000000000000);
-    control.add(offset_of!(Body, scalable)).write(0);
-    control.add(offset_of!(Body, gui)).write(1);
-    control
-        .add(offset_of!(Body, ambient))
-        .cast::<f32>()
-        .write_unaligned(1.0);
-    control
-        .add(offset_of!(Body, help_index))
-        .cast::<i32>()
-        .write_unaligned(1);
-    control.add(offset_of!(Body, dragable)).write(0);
-    control.add(offset_of!(Body, selectable)).write(0);
-    control.add(offset_of!(Body, renderlines)).write(0);
-    control
-        .add(offset_of!(Body, shadow))
-        .cast::<f32>()
-        .write_unaligned(0.0);
-    control
-        .add(offset_of!(Body, layer))
-        .cast::<i32>()
-        .write_unaligned(0);
-    control
-        .add(offset_of!(Body, focusable))
-        .write(u8::from(clickable));
-    control
-        .add(offset_of!(Gui, clickable))
-        .write(u8::from(clickable));
-    control
-        .add(offset_of!(Body, opacity))
-        .cast::<f32>()
-        .write_unaligned(1.0);
-    control
-        .add(offset_of!(Gui, font_scale))
-        .cast::<f32>()
-        .write_unaligned(font_scale);
-    control
-        .add(offset_of!(Gui, align))
-        .cast::<i32>()
-        .write_unaligned(SHOP_CENTER_ALIGN);
-    control
-        .add(offset_of!(Gui, text_color))
-        .cast::<u32>()
-        .write_unaligned(0xffe2d7b3);
-    control
-        .add(offset_of!(Body, stage))
-        .cast::<i32>()
-        .write_unaligned(stage);
-    gui::move_gui_rect(address, position, [width, height]);
-    gui::set_gui_active(address, true);
-    gui::load_gui(address);
-    let begin = read::<usize>(address + offset_of!(Body, sprites));
-    let end = read::<usize>(address + offset_of!(Body, sprites) + 8);
-    log::debug!(
-        "CCU: GUI {:?} background {:?} actual_backname {:?} font {:?} media {:x} sprites {begin:x}..{end:x}",
-        name,
-        background,
-        gui_string(address, offset_of!(Gui, backname)),
-        gui_string(address, offset_of!(Gui, font)),
-        read::<usize>(address + 0xb90),
-    );
-    if begin != 0 && begin + 8 <= end {
-        let sprite = read::<usize>(begin);
-        if sprite != 0 {
-            log::debug!(
-                "CCU:   sprite {sprite:x} size {}x{} scale {}x{}",
-                read::<f32>(sprite + 0x188),
-                read::<f32>(sprite + 0x18c),
-                read::<f32>(sprite + 0x68),
-                read::<f32>(sprite + 0x6c),
-            );
-        }
-    }
-    Some(address)
 }
 
 /// # Safety
@@ -865,118 +721,6 @@ unsafe fn set_label(element: usize, label: &str) {
     assign(element + offset_of!(Gui, text), label.as_ptr(), label.len());
 }
 
-/// Read a GUI's body position in room units.
-///
-/// # Safety
-/// `element` is a live native GUI on the game thread.
-unsafe fn gui_position(element: usize) -> [f32; 2] {
-    [
-        read::<f32>(element + offset_of!(Body, position_x)),
-        read::<f32>(element + offset_of!(Body, position_y)),
-    ]
-}
-
-/// Stage field of the first native `SUPPLIES_AMMO` child of the room.
-///
-/// Native ammo panels are built by `Gui_BuildBuyAmmoPanel`, so copying their
-/// stage puts the HGBB crate at the same depth in the room's draw order.
-///
-/// # Safety
-/// `room` is the live supplies-room GUI on the game thread.
-unsafe fn native_panel_stage(room: usize) -> Option<i32> {
-    let head = read::<usize>(room + offset_of!(Node, children));
-    if head == 0 || !plausible(head) {
-        return None;
-    }
-    let mut node = read::<usize>(head);
-    let mut visited = 0;
-    while node != 0 && node != head && visited < 64 {
-        visited += 1;
-        let child = read::<usize>(node + 0x10);
-        node = read::<usize>(node);
-        if !plausible(child) || !gui::cstr_is(child + gui::GUI_NAME, CRATE.to_bytes()) {
-            continue;
-        }
-        if gui_string(child, offset_of!(Gui, gui_s1)).as_bytes() == CRATE_MARKER.to_bytes() {
-            continue;
-        }
-        return Some(read::<i32>(child + offset_of!(Body, stage)));
-    }
-    None
-}
-
-/// `Body.z` of a native ammo panel in the room.
-///
-/// # Safety
-/// `room` is the live supplies-room GUI on the game thread.
-unsafe fn native_panel_body_z(room: usize) -> Option<f32> {
-    native_panel_child(room).map(|panel| read::<f32>(panel + offset_of!(Body, z)))
-}
-
-/// First native `SUPPLIES_AMMO` child of the room.
-///
-/// # Safety
-/// `room` is the live supplies-room GUI on the game thread.
-unsafe fn native_panel_child(room: usize) -> Option<usize> {
-    let head = read::<usize>(room + offset_of!(Node, children));
-    if head == 0 || !plausible(head) {
-        return None;
-    }
-    let mut node = read::<usize>(head);
-    let mut visited = 0;
-    while node != 0 && node != head && visited < 64 {
-        visited += 1;
-        let child = read::<usize>(node + 0x10);
-        node = read::<usize>(node);
-        if !plausible(child) || !gui::cstr_is(child + gui::GUI_NAME, CRATE.to_bytes()) {
-            continue;
-        }
-        if gui_string(child, offset_of!(Gui, gui_s1)).as_bytes() != CRATE_MARKER.to_bytes() {
-            return Some(child);
-        }
-    }
-    None
-}
-
-/// Parallax values of the room painting's layers, for diagnostics.
-///
-/// # Safety
-/// Game thread inside the live shop.
-unsafe fn room_back_parallax() -> Vec<f32> {
-    let mut values = Vec::new();
-    let Some(back) = find(c"SUPPLIES_ROOM_BACK") else {
-        return values;
-    };
-    let begin = read::<usize>(back + offset_of!(Body, sprites));
-    let end = read::<usize>(back + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return values;
-    }
-    let mut cursor = begin;
-    while cursor + 8 <= end && values.len() < 8 {
-        let sprite = read::<usize>(cursor);
-        cursor += 8;
-        if sprite != 0 {
-            values.push(read::<f32>(sprite + 0x64));
-        }
-    }
-    values
-}
-
-/// Scale (`+0x68`) of a GUI's first background sprite.
-///
-/// # Safety
-/// `gui` is a live native GUI on the game thread.
-unsafe fn sprite_scale(gui: usize) -> Option<f32> {
-    let begin = read::<usize>(gui + offset_of!(Body, sprites));
-    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return None;
-    }
-    let sprite = read::<usize>(begin);
-    (sprite != 0).then(|| read::<f32>(sprite + 0x68))
-}
-
 /// Build the native-style tooltip markup for the current stock.
 ///
 /// `Gui_BuildBuyAmmoPanel` builds name, calibre, an inline `{animation=}`
@@ -992,7 +736,7 @@ fn offer_markup(crates_left: Option<u32>) -> String {
         None => ("SHOP UNAVAILABLE".to_string(), String::new()),
     };
     format!(
-        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@{gap} @ {count_line}",
+        "{TOOLTIP_MARKUP_PREFIX}HGBB x{}@00{price_line}@{gap} {{animation=HGBB_ICON}} @ {count_line}",
         hgbb_stock::CRATE_ROUNDS,
         gap = TOOLTIP_ICON_GAP,
     )

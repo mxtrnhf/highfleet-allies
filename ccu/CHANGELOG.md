@@ -1,3 +1,15 @@
+# 0.2.69
+
+- Build the HGBB offer with the game's own `Gui_BuildBuyAmmoPanel` instead of
+  hand-writing both GUIs. The panel gets the native shelf sprite (held
+  transparent), the native cloned tooltip child, the native 85x140 box and the
+  native hover toggle.
+- Register `ITEM_HGBB` in the native ammo table on first use, through the
+  game's own create/insert/destroy calls, with display lines, icon and price and
+  no ballistics, so nothing selects it in combat.
+- The look stays driven by our markup, which now includes the inline
+  `{animation=HGBB_ICON}` cell.
+
 # 0.2.68
 
 - Fix the tooltip background. `Body_DrawMeshPolygon` draws the mesh quad at 1
