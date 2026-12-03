@@ -1,5 +1,17 @@
 # 0.2.75
 
+# 0.2.84
+
+- Shop stock is one campaign-wide pool stored as the crates still available.
+  The per-city key never survived a restart, so every launch handed out a fresh
+  100 crates per city. Selling is no longer capped by the city's 100, which is
+  what blocked dragging the slider back.
+- Mirror the owned crates into the profile's item list when the room is built,
+  so HGBB shows in the supplies register. The record carries a calibre no weapon
+  uses at rest (250), so the rounds can never be loaded into a gun; the calibre
+  is switched to 180mm only while the purchase window is built, so its board
+  still lists Sarmat and Squall.
+
 # 0.2.83
 
 - Fix selling: the zero guard added for the broken ownership seed treated a

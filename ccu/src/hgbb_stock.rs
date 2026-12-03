@@ -1,27 +1,26 @@
 //! Campaign-only HGBB stock, stored in the native profile's serialized triggers.
 
-use std::mem::{offset_of, size_of};
+use std::mem::offset_of;
 
 use highfleet::{general::EscadraString, v1_163::profile::Profile};
 
 use crate::{
     memory::readable_span,
     native::{plausible, read, GetProfileFn, GET_PROFILE},
-    native_layout::{Node, NODE_CODE},
 };
 
 pub(crate) const CRATE_ROUNDS: u32 = 250;
 pub(crate) const CRATE_PRICE: i32 = 1;
 pub(crate) const SHOP_CRATES: u32 = 100;
+// Shop stock is one campaign-wide pool, stored as the crates still available.
+// The per-city key never survived a restart (the location id is not stable
+// across sessions), so every launch handed out a fresh 100 per city.
+const SHOP_KEY: &str = "CCU_HGBB_SHOP";
+/// Ceiling for the stored stock, so selling back can never overflow the value.
+const SHOP_STOCK_LIMIT: u32 = 1_000_000;
 // Stay exact in the serialized float and bound artillery plans and allocations.
 pub(crate) const STOCK_LIMIT: u32 = 250_000;
 const STOCK_KEY: &str = "CCU_HGBB";
-// City supplies handlers use this live Location; Node::id is serialized as m_id.
-const CURRENT_LOCATION: usize = 0x1_43a1_1940;
-const LOCATION_CLASS: u16 = 0xc7;
-const LOCATION_KEY_PREFIX: &str = "HB_";
-const LOCATION_KEY_DIGITS: usize = 11;
-const KEY_DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
 const FIND_TRIGGER: usize = 0x1_4005_86d0;
 const CREATE_TRIGGER_VALUE: usize = 0x1_400a_1bb0;
 // See hf_notes/docs/ghidra/2026-11-11/data/toimport.tsv for the native HashMap.
@@ -35,7 +34,6 @@ const _: () = {
     assert!(offset_of!(Profile, cash) == 0x2a8);
     assert!(offset_of!(Profile, trigger) == 0x3f0);
     assert!(size_of::<EscadraString>() == 0x20 && STOCK_KEY.len() <= 15);
-    assert!(LOCATION_KEY_PREFIX.len() + LOCATION_KEY_DIGITS <= 15);
 };
 
 pub(crate) struct ShopQuote {
@@ -129,34 +127,15 @@ unsafe fn stored_count(value: *const f32, limit: u32) -> Option<u32> {
 /// # Safety
 /// Game thread while entering or using the supplies room.
 unsafe fn shop_key() -> Option<String> {
-    let location: usize = read(CURRENT_LOCATION);
-    if !plausible(location)
-        || !readable_span(location, offset_of!(Node, id) + size_of::<i64>())
-        || read::<u16>(location + NODE_CODE) != LOCATION_CLASS
-    {
-        return None;
-    }
-    let id = read::<i64>(location + offset_of!(Node, id)) as u64;
-    if id == 0 {
-        return None;
-    }
-
-    // Encode all 64 bits of the saved identifier into an inline native string.
-    // Each city gets a separate trigger without transferring heap ownership.
-    let mut key = String::with_capacity(LOCATION_KEY_PREFIX.len() + LOCATION_KEY_DIGITS);
-    key.push_str(LOCATION_KEY_PREFIX);
-    for digit in (0..LOCATION_KEY_DIGITS).rev() {
-        key.push(char::from(KEY_DIGITS[((id >> (digit * 6)) & 63) as usize]));
-    }
-    Some(key)
+    Some(SHOP_KEY.to_string())
 }
 
 /// # Safety
 /// Live campaign profile on the game thread. No native pointers are retained.
 unsafe fn quote_for(profile: usize, shop: &str) -> Option<ShopQuote> {
-    let bought = match trigger_value(profile, shop, false)? {
-        Some(value) => stored_count(value, SHOP_CRATES)?,
-        None => 0,
+    let crates_left = match trigger_value(profile, shop, false)? {
+        Some(value) => stored_count(value, SHOP_STOCK_LIMIT)?,
+        None => SHOP_CRATES,
     };
     let rounds = match trigger_value(profile, STOCK_KEY, false)? {
         Some(value) => stored_count(value, STOCK_LIMIT)?,
@@ -164,7 +143,7 @@ unsafe fn quote_for(profile: usize, shop: &str) -> Option<ShopQuote> {
     };
     let cash = read::<i32>(profile + offset_of!(Profile, cash)).max(0);
     Some(ShopQuote {
-        crates_left: SHOP_CRATES - bought,
+        crates_left,
         capacity: (STOCK_LIMIT - rounds) / CRATE_ROUNDS,
         affordable: (cash / CRATE_PRICE) as u32,
     })
@@ -223,7 +202,7 @@ pub(crate) unsafe fn buy_crates(quantity: u32) -> Result<Receipt, &'static str> 
         + quantity * CRATE_ROUNDS;
     let crates_left = quote.crates_left - quantity;
     cash.write_unaligned(cash.read_unaligned() - quantity as i32 * CRATE_PRICE);
-    city_stock.write_unaligned((SHOP_CRATES - crates_left) as f32);
+    city_stock.write_unaligned(crates_left as f32);
     campaign_stock.write_unaligned(total_rounds as f32);
     Ok(Receipt {
         rounds: total_rounds,
@@ -246,7 +225,7 @@ pub(crate) unsafe fn sell_crates(quantity: u32) -> Result<Receipt, &'static str>
     if quantity > owned_crates() {
         return Err("NOT ENOUGH HGBB CRATES");
     }
-    if quote.crates_left + quantity > SHOP_CRATES {
+    if quote.crates_left + quantity > SHOP_STOCK_LIMIT {
         return Err("SHOP STOCK FULL");
     }
     let city_stock = trigger_value(profile, &shop, true)
@@ -260,7 +239,7 @@ pub(crate) unsafe fn sell_crates(quantity: u32) -> Result<Receipt, &'static str>
         - quantity * CRATE_ROUNDS;
     let crates_left = quote.crates_left + quantity;
     cash.write_unaligned(cash.read_unaligned() + quantity as i32 * CRATE_PRICE);
-    city_stock.write_unaligned((SHOP_CRATES - crates_left) as f32);
+    city_stock.write_unaligned(crates_left as f32);
     campaign_stock.write_unaligned(rounds as f32);
     Ok(Receipt {
         rounds,

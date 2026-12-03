@@ -80,8 +80,12 @@ const SND_SOLD: &[u8] = b"sold_01\0";
 const SND_SWITCH: &[u8] = b"switch_press\0";
 const SHOP_SOUND_VOLUME: f32 = 30.0;
 /// Calibre index of the 180mm guns (`Stats +0x144`), the only calibre the
-/// shelling feature fires from: Sarmat and Squall.
+/// shelling feature fires from: Sarmat and Squall. Used only while the purchase
+/// window is built, so its board lists those hulls.
 const HGBB_CALIBER_180MM: i32 = 25;
+/// Calibre the record carries at rest. No weapon part uses it, so the rounds
+/// appear in the supplies register but can never be loaded into a gun.
+const HGBB_CALIBER_UNDEPLOYABLE: i32 = 250;
 // Native trading window (`Shipworks_BuyAndSellShips`) and the ammo stock calls.
 const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
@@ -247,6 +251,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         }
         None => log::warn!("CCU: native builder produced no tooltip child"),
     }
+    sync_owned_items();
     log::info!(
         "CCU: HGBB native panel built (ammo index {index}, anchor {:.2},{:.2})",
         CRATE_ROOM_ANCHOR[0],
@@ -347,7 +352,7 @@ unsafe fn open_native_purchase() {
         add(location, index as i32, stock as i32);
     }
     let build: unsafe extern "C" fn(*const i8, f32, f32) = std::mem::transmute(BUILD_TRADE_PANEL);
-    build(CRATE_CONTEXT.as_ptr(), 0.0, 0.0);
+    with_shop_calibre(|| build(CRATE_CONTEXT.as_ptr(), 0.0, 0.0));
     if location != 0 {
         let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
             std::mem::transmute(ADD_AMMO_TO_LOCATION);
@@ -603,12 +608,12 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
     set_native_string(record, offset_of!(Ammo, item_name), CRATE_CONTEXT);
     set_native_string(record, offset_of!(Ammo, display_name), c"HGBB");
     set_native_string(record, offset_of!(Ammo, display_name2), c"HGBB");
-    // 180mm: the shelling feature only fires from Sarmat and Squall, so the
-    // native purchase window lists exactly the ships that can spend the rounds.
+    // Shown as 180mm, but never loadable: the calibre at rest is one no weapon
+    // uses, so the rounds show in the register and not in any ammo selector.
     set_native_string(record, offset_of!(Ammo, milimeterage), c"180mm");
     (record as *mut i32)
         .byte_add(offset_of!(Ammo, caliber))
-        .write_unaligned(HGBB_CALIBER_180MM);
+        .write_unaligned(HGBB_CALIBER_UNDEPLOYABLE);
     set_native_string(record, offset_of!(Ammo, sign_ammo), c"HGBB_ICON");
     (record as *mut u32)
         .byte_add(offset_of!(Ammo, shop_price))
@@ -669,6 +674,65 @@ unsafe fn restore_padding(saved: &[(u32, u32, f32)]) {
             .byte_add(0x184)
             .write_unaligned(*strength);
     }
+}
+
+/// Address of the live `ITEM_HGBB` record in the native table.
+///
+/// # Safety
+/// Game thread with the ammo table loaded.
+unsafe fn hgbb_record() -> Option<usize> {
+    let find: unsafe extern "C" fn(*const u8) -> i32 = std::mem::transmute(FIND_AMMO_INDEX);
+    let index = find(CRATE_CONTEXT.as_ptr().cast());
+    (index > 0).then(|| read::<usize>(AMMO_LIST) + index as usize * 0x188)
+}
+
+/// Set the record's calibre while the purchase window is built, so its board
+/// lists the hulls that can spend the rounds, then put the undeployed calibre
+/// back.
+///
+/// # Safety
+/// Game thread with the record live.
+unsafe fn with_shop_calibre<R>(body: impl FnOnce() -> R) -> R {
+    if let Some(record) = hgbb_record() {
+        (record as *mut i32)
+            .byte_add(offset_of!(Ammo, caliber))
+            .write_unaligned(HGBB_CALIBER_180MM);
+        let result = body();
+        (record as *mut i32)
+            .byte_add(offset_of!(Ammo, caliber))
+            .write_unaligned(HGBB_CALIBER_UNDEPLOYABLE);
+        return result;
+    }
+    body()
+}
+
+/// Mirror the owned crates into the profile's item list so the supplies
+/// register shows them. The items are never loadable because the record's
+/// calibre at rest is one no weapon uses.
+///
+/// # Safety
+/// Game thread with an active campaign.
+unsafe fn sync_owned_items() {
+    let Some(profile) = hgbb_stock::profile() else {
+        return;
+    };
+    let owned = hgbb_stock::owned_crates() as i32;
+    let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
+        std::mem::transmute(PROFILE_GET_ITEM_COUNT);
+    let held = count(profile, CRATE_CONTEXT.as_ptr().cast());
+    if held == owned {
+        return;
+    }
+    if held < owned {
+        let add: unsafe extern "C" fn(usize, *const u8, i32) =
+            std::mem::transmute(PROFILE_ADD_ITEM);
+        add(profile, CRATE_CONTEXT.as_ptr().cast(), owned - held);
+    } else {
+        let remove: unsafe extern "C" fn(usize, *const u8, i32) -> i32 =
+            std::mem::transmute(PROFILE_REMOVE_ITEM);
+        remove(profile, CRATE_CONTEXT.as_ptr().cast(), held - owned);
+    }
+    log::info!("CCU: HGBB profile items {held} -> {owned}");
 }
 
 /// Assign an `EscadraString` inside a native ammo record.
