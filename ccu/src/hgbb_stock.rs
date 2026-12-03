@@ -2,6 +2,8 @@
 
 use std::mem::offset_of;
 
+use crate::native_layout::Node;
+
 use highfleet::{general::EscadraString, v1_163::profile::Profile};
 
 use crate::{
@@ -12,10 +14,14 @@ use crate::{
 pub(crate) const CRATE_ROUNDS: u32 = 250;
 pub(crate) const CRATE_PRICE: i32 = 1;
 pub(crate) const SHOP_CRATES: u32 = 100;
-// Shop stock is one campaign-wide pool, stored as the crates still available.
-// The per-city key never survived a restart (the location id is not stable
-// across sessions), so every launch handed out a fresh 100 per city.
+// Shop stock is per city, stored as the crates still available in that city.
+// The location id is assigned again on load, so it cannot key a saved value;
+// the city's name is stable across sessions, so the key is a hash of it.
 const SHOP_KEY: &str = "CCU_HGBB_SHOP";
+const CURRENT_LOCATION: usize = 0x1_43a1_1940;
+const LOCATION_KEY_PREFIX: &str = "HB_";
+const LOCATION_KEY_DIGITS: usize = 11;
+const KEY_DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
 /// Ceiling for the stored stock, so selling back can never overflow the value.
 const SHOP_STOCK_LIMIT: u32 = 1_000_000;
 // Stay exact in the serialized float and bound artillery plans and allocations.
@@ -31,6 +37,7 @@ const MAP_BUCKET_COUNT: usize = 0x38;
 const TRIGGER_VALUE: usize = 0x30;
 
 const _: () = {
+    assert!(LOCATION_KEY_PREFIX.len() + LOCATION_KEY_DIGITS <= 15);
     assert!(offset_of!(Profile, cash) == 0x2a8);
     assert!(offset_of!(Profile, trigger) == 0x3f0);
     assert!(size_of::<EscadraString>() == 0x20 && STOCK_KEY.len() <= 15);
@@ -124,10 +131,55 @@ unsafe fn stored_count(value: *const f32, limit: u32) -> Option<u32> {
     (count >= 0.0 && count <= limit as f32 && count.fract() == 0.0).then_some(count as u32)
 }
 
+/// Read the live location's `Node::name` as UTF-8.
+///
+/// # Safety
+/// `location` is the live supplies location on the game thread.
+unsafe fn location_name(location: usize) -> String {
+    let offset = offset_of!(Node, name);
+    let length = read::<u64>(location + offset + 0x10) as usize;
+    if length == 0 || length > 32 {
+        return String::new();
+    }
+    let max_length = read::<u64>(location + offset + 0x18);
+    let pointer = if max_length > 15 {
+        read::<usize>(location + offset)
+    } else {
+        location + offset
+    };
+    let mut bytes = Vec::with_capacity(length);
+    for index in 0..length {
+        bytes.push(read::<u8>(pointer + index));
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// Per-city stock key: a hash of the city name, in the same trigger map the
+/// campaign stock uses. Falls back to the campaign-wide key when the name is
+/// unavailable, so the stock still persists.
+///
 /// # Safety
 /// Game thread while entering or using the supplies room.
 unsafe fn shop_key() -> Option<String> {
-    Some(SHOP_KEY.to_string())
+    let location: usize = read(CURRENT_LOCATION);
+    if !plausible(location) {
+        return Some(SHOP_KEY.to_string());
+    }
+    let name = location_name(location);
+    if name.is_empty() {
+        return Some(SHOP_KEY.to_string());
+    }
+    let hash = name.bytes().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ byte as u64).wrapping_mul(0x100_0000_01b3)
+    });
+    let mut key = String::with_capacity(LOCATION_KEY_PREFIX.len() + LOCATION_KEY_DIGITS);
+    key.push_str(LOCATION_KEY_PREFIX);
+    for digit in (0..LOCATION_KEY_DIGITS).rev() {
+        key.push(char::from(
+            KEY_DIGITS[((hash >> (digit * 6)) & 63) as usize],
+        ));
+    }
+    Some(key)
 }
 
 /// # Safety

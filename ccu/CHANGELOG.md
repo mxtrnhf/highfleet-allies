@@ -1,5 +1,12 @@
 # 0.2.75
 
+# 0.2.85
+
+- Per-city shop stock again, but keyed by a hash of the city name instead of
+  the location id. The id is assigned again on load, which is why the per-city
+  stock never survived a restart; the name is stable, so each city keeps its own
+  pool of 100 and selling back adds to that city's pool.
+
 # 0.2.84
 
 - Shop stock is one campaign-wide pool stored as the crates still available.
