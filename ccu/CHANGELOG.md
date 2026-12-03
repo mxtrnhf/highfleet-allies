@@ -1,5 +1,15 @@
 # 0.2.75
 
+# 0.2.83
+
+- Fix selling: the zero guard added for the broken ownership seed treated a
+  slider dragged to zero as "no change", so the first attempt at selling did
+  nothing. The guard now only applies when the window really did not receive the
+  seeded ownership (profile count below the campaign's).
+- Give `ITEM_HGBB` the 180mm calibre (`Stats +0x144` index 25) and the `180mm`
+  line, so the native purchase window lists Sarmat and Squall, the only hulls
+  the shelling feature fires from.
+
 # 0.2.82
 
 - Play the stock shop sounds on confirm. Intercepting `BUY_BUY` skips the native

@@ -79,6 +79,9 @@ const PLAY_SFX: usize = 0x1_402e_30e0;
 const SND_SOLD: &[u8] = b"sold_01\0";
 const SND_SWITCH: &[u8] = b"switch_press\0";
 const SHOP_SOUND_VOLUME: f32 = 30.0;
+/// Calibre index of the 180mm guns (`Stats +0x144`), the only calibre the
+/// shelling feature fires from: Sarmat and Squall.
+const HGBB_CALIBER_180MM: i32 = 25;
 // Native trading window (`Shipworks_BuyAndSellShips`) and the ammo stock calls.
 const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
@@ -385,13 +388,18 @@ unsafe fn confirm_native_purchase() -> bool {
         read::<f32>(slider + 0xa84),
         read::<f32>(slider + 0xa88),
     );
-    // A zero reading with a non-zero owned count means the window never took
-    // the seeded ownership; treat it as "no change" instead of selling it all.
-    let wanted = if wanted == 0 && owned > 0 {
-        owned
-    } else {
-        wanted
-    };
+    // If the ownership seed did not reach the window its slider starts at zero,
+    // and a confirm would look like "sell everything"; only then treat it as no
+    // change. With the seed in place, dragging the slider to zero is a real
+    // request to sell everything.
+    let seeded = hgbb_stock::profile()
+        .map(|profile| {
+            let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
+                std::mem::transmute(PROFILE_GET_ITEM_COUNT);
+            count(profile, CRATE_CONTEXT.as_ptr().cast())
+        })
+        .unwrap_or(0);
+    let wanted = if seeded < owned { owned } else { wanted };
     let delta = wanted - owned;
     let order = match delta {
         d if d > 0 => hgbb_stock::buy_crates(d as u32),
@@ -595,7 +603,12 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
     set_native_string(record, offset_of!(Ammo, item_name), CRATE_CONTEXT);
     set_native_string(record, offset_of!(Ammo, display_name), c"HGBB");
     set_native_string(record, offset_of!(Ammo, display_name2), c"HGBB");
-    set_native_string(record, offset_of!(Ammo, milimeterage), c"250 RDS");
+    // 180mm: the shelling feature only fires from Sarmat and Squall, so the
+    // native purchase window lists exactly the ships that can spend the rounds.
+    set_native_string(record, offset_of!(Ammo, milimeterage), c"180mm");
+    (record as *mut i32)
+        .byte_add(offset_of!(Ammo, caliber))
+        .write_unaligned(HGBB_CALIBER_180MM);
     set_native_string(record, offset_of!(Ammo, sign_ammo), c"HGBB_ICON");
     (record as *mut u32)
         .byte_add(offset_of!(Ammo, shop_price))
