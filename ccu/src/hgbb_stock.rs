@@ -13,7 +13,8 @@ use crate::{
 
 pub(crate) const CRATE_ROUNDS: u32 = 250;
 pub(crate) const CRATE_PRICE: i32 = 1;
-pub(crate) const SHOP_CRATES: u32 = 100;
+// Temporary: a new campaign stocks 50 crates per city instead of 100.
+pub(crate) const SHOP_CRATES: u32 = 50;
 // Shop stock lives in the city's own native item list, so the game's save
 // keeps it and every city has its own offering. Only a "this city was already
 // stocked" marker is ours, keyed by a hash of the city name because the

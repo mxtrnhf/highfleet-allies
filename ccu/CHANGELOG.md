@@ -1,5 +1,11 @@
 # 0.2.75
 
+# 0.2.87
+
+- Temporary: a city is stocked with 50 HGBB crates instead of 100 the first
+  time it is visited. Cities already stocked in an existing save keep what they
+  have, because the "already stocked" marker is unchanged.
+
 # 0.2.86
 
 - City stock lives in the city's own native item list instead of a mod trigger:
