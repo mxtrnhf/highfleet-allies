@@ -23,7 +23,6 @@ const SHOP_KEY: &str = "CCU_HGBB_SHOP";
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 const SHIP_GET_AMMO_COUNT: usize = 0x1_400f_0060;
 const ADD_AMMO_TO_LOCATION: usize = 0x1_4011_0470;
-const REMOVE_AMMO_FROM_LOCATION: usize = 0x1_4011_05b0;
 const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
 /// Native calls take a C string; a `&str` pointer is not terminated and made
 /// `FindAmmoIndex` miss the record.
@@ -329,18 +328,20 @@ pub(crate) unsafe fn buy_crates(quantity: u32) -> Result<Receipt, &'static str> 
     }
 
     let location: usize = read(CURRENT_LOCATION);
+    let index = hgbb_index().ok_or("SHOP UNAVAILABLE")?;
     let campaign_stock = trigger_value(profile, STOCK_KEY, true)
         .flatten()
         .ok_or("HGBB STOCK UNAVAILABLE")?;
     let rounds = stored_count(campaign_stock, STOCK_LIMIT).ok_or("HGBB STOCK UNAVAILABLE")?;
     let cash = (profile + offset_of!(Profile, cash)) as *mut i32;
     // The city's own item list keeps the offering, so the game's save persists
-    // it. The native call reports a clamped delta, so the applied amount comes
-    // from the list itself.
+    // it. `AddAmmoToLocation` adds a *signed* amount: taking crates is a
+    // negative amount, and it reports a clamped delta, so the applied amount
+    // comes from the list itself.
     let before = city_stock();
-    let remove: unsafe extern "C" fn(usize, *const u8, i32) -> i32 =
-        std::mem::transmute(REMOVE_AMMO_FROM_LOCATION);
-    let reported = remove(location, HGBB_ITEM.as_ptr().cast(), quantity as i32);
+    let change: unsafe extern "C" fn(usize, i32, i32) -> i32 =
+        std::mem::transmute(ADD_AMMO_TO_LOCATION);
+    let reported = change(location, index, -(quantity as i32));
     let crates_left = city_stock();
     let applied = before.saturating_sub(crates_left);
     if applied == 0 {

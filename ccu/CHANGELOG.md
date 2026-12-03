@@ -1,5 +1,13 @@
 # 0.2.75
 
+# 0.2.89
+
+- Fixed purchases adding crates to the city instead of taking them. Both item
+  list editors add a *signed* amount, so a purchase must pass a negative amount;
+  the positive amount made every order fail with AVAILABLE QUANTITY CHANGED and
+  inflated the city's stock by the attempted quantity each time. The sale path
+  already passed a positive amount and was correct.
+
 # 0.2.88
 
 - Fixed the shop reading zero crates: the native `Ship_GetAmmoCount`,
