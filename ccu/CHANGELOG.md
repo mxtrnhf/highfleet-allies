@@ -1,5 +1,17 @@
 # 0.2.75
 
+# 0.2.90
+
+- The purchase window no longer doubles the owned crates. It lent the owned
+  crates to the profile on top of the register mirror, so its start value was
+  twice the real amount; it now relies on the mirror alone.
+- The window's maximum is the city's stock plus the owned crates, as in
+  vanilla. The temporary stock added around the window build doubled the city's
+  side of that maximum and let the slider ask for more than the city holds.
+- HGBB now appears in the ammo register on the first room entry. `supplyRoom`
+  builds the register before this mod's hook runs, so the register is destroyed
+  by name prefix and built again once the profile items are current.
+
 # 0.2.89
 
 - Fixed purchases adding crates to the city instead of taking them. Both item

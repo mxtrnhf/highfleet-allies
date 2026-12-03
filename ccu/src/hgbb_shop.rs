@@ -88,13 +88,14 @@ const HGBB_CALIBER_180MM: i32 = 25;
 const HGBB_CALIBER_UNDEPLOYABLE: i32 = 250;
 // Native trading window (`Shipworks_BuyAndSellShips`) and the ammo stock calls.
 const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
+const BUILD_AMMO_REGISTER: usize = 0x1_401c_bb30;
+/// Where `supplyRoom` places the register: `Gui_BuildAmmoPurchasePanel(gui, {800, 650})`.
+const REGISTER_SCREEN_POS: [f32; 2] = [800.0, 650.0];
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
-const ADD_AMMO_TO_LOCATION: usize = 0x1_4011_0470;
 const PROFILE_ADD_ITEM: usize = 0x1_4029_3cf0;
 const PROFILE_REMOVE_ITEM: usize = 0x1_4029_3ad0;
 const PROFILE_GET_ITEM_COUNT: usize = 0x1_4028_c460;
 const CRATE_REFUSE: &CStr = c"BUY_REFUSE";
-const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 // Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
 // records; index 0 is ITEM_UNDEF.
 const AMMO_LIST: usize = 0x1_43a1_3be0;
@@ -255,6 +256,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         None => log::warn!("CCU: native builder produced no tooltip child"),
     }
     sync_owned_items();
+    rebuild_ammo_register(room);
     log::info!(
         "CCU: HGBB native panel built (ammo index {index}, anchor {:.2},{:.2})",
         CRATE_ROOM_ANCHOR[0],
@@ -301,7 +303,7 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
     }
     if name.as_bytes() == CRATE_REFUSE.to_bytes() {
         // The native handler only closes the window; drop the seeded ownership.
-        release_owned_seed();
+        sync_owned_items();
         return false;
     }
     false
@@ -328,41 +330,25 @@ unsafe fn open_native_purchase() {
         refresh_offer_label(Some(quote.crates_left));
         return;
     }
-    let Some(index) = ensure_ammo_record() else {
+    if ensure_ammo_record().is_none() {
         return;
-    };
-    // The window takes its slider minimum and start value from the profile's
-    // item count, so lend it the crates the campaign already owns. It is
-    // removed again when the window closes.
-    let owned = hgbb_stock::owned_crates();
-    if owned > 0 {
-        if let Some(profile) = hgbb_stock::profile() {
-            let add: unsafe extern "C" fn(usize, *const u8, i32) =
-                std::mem::transmute(PROFILE_ADD_ITEM);
-            add(profile, CRATE_CONTEXT.as_ptr().cast(), owned as i32);
-        }
     }
+    // The window takes its slider start value from the profile's item count and
+    // its maximum from the city's stock plus that count, so the profile must
+    // hold exactly the crates the campaign owns. The register mirror already
+    // does that; lending on top of it doubled the window's start value.
+    sync_owned_items();
+    let owned = hgbb_stock::owned_crates();
     if let Some(profile) = hgbb_stock::profile() {
         let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
             std::mem::transmute(PROFILE_GET_ITEM_COUNT);
         log::info!(
-            "CCU: HGBB seeded profile owned {owned}, profile now reports {}",
+            "CCU: HGBB opening window with owned {owned}, profile reports {}",
             count(profile, CRATE_CONTEXT.as_ptr().cast()),
         );
     }
-    let location = read::<usize>(CURRENT_LOCATION);
-    if location != 0 {
-        let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
-            std::mem::transmute(ADD_AMMO_TO_LOCATION);
-        add(location, index as i32, stock as i32);
-    }
     let build: unsafe extern "C" fn(*const i8, f32, f32) = std::mem::transmute(BUILD_TRADE_PANEL);
     with_shop_calibre(|| build(CRATE_CONTEXT.as_ptr(), 0.0, 0.0));
-    if location != 0 {
-        let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
-            std::mem::transmute(ADD_AMMO_TO_LOCATION);
-        add(location, index as i32, -(stock as i32));
-    }
     // The cursor leaves the panel while the window is open, so the native
     // leave branch never runs; hide the tooltip child ourselves.
     hide_tooltip_child();
@@ -417,7 +403,7 @@ unsafe fn confirm_native_purchase() -> bool {
         _ => {
             // Nothing moved: still close the window like the native handler.
             play_shop_sound(SND_SWITCH);
-            release_owned_seed();
+            sync_owned_items();
             close_native_purchase();
             log::info!("CCU: HGBB order closed without change");
             return true;
@@ -426,7 +412,7 @@ unsafe fn confirm_native_purchase() -> bool {
     match order {
         Ok(receipt) => {
             play_shop_sound(SND_SOLD);
-            release_owned_seed();
+            sync_owned_items();
             close_native_purchase();
             log::info!(
                 "CCU: HGBB order {delta:+} crates; campaign stock {}, shop has {} crates left",
@@ -490,22 +476,21 @@ unsafe fn play_shop_sound(name: &[u8]) {
     );
 }
 
-/// Remove the crates lent to the window so none reach the save.
+/// Rebuild the ammo register so it lists the profile's current items.
+///
+/// `supplyRoom` builds the register before this hook runs, so a row added here
+/// would only appear on the next room entry. The panel and its rows are
+/// destroyed by name prefix and built again from the profile item list.
 ///
 /// # Safety
-/// Game thread with an active campaign and no window transaction in flight.
-unsafe fn release_owned_seed() {
-    let Some(profile) = hgbb_stock::profile() else {
-        return;
-    };
-    let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
-        std::mem::transmute(PROFILE_GET_ITEM_COUNT);
-    let held = count(profile, CRATE_CONTEXT.as_ptr().cast());
-    if held > 0 {
-        let remove: unsafe extern "C" fn(usize, *const u8, i32) -> i32 =
-            std::mem::transmute(PROFILE_REMOVE_ITEM);
-        remove(profile, CRATE_CONTEXT.as_ptr().cast(), held);
-    }
+/// Game thread inside the live supplies room; `room` is its panel parent.
+unsafe fn rebuild_ammo_register(room: usize) {
+    let destroy: unsafe extern "C" fn(*const i8) = std::mem::transmute(DESTROY_GUI_PREFIX);
+    destroy(c"AMMO_BUY_ENTRY".as_ptr());
+    destroy(c"AMMO_BUY_PNL".as_ptr());
+    let build: unsafe extern "C" fn(usize, *const [f32; 2]) =
+        std::mem::transmute(BUILD_AMMO_REGISTER);
+    build(room, &REGISTER_SCREEN_POS);
 }
 
 /// Force our tooltip child back to its hidden state.
