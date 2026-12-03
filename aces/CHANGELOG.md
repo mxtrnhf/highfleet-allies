@@ -1,3 +1,12 @@
+# 0.4.0
+
+- Replace the **DAY / NIGHT** button with a **time-of-day slider** from 0 to 24 hours in the
+  Shipworks toolbar. It defaults to 12 (noon) and applies to every testing scenario: the editor
+  FIGHT and the A.C.E. Airstrike, Missile Defense, Silent Strike and Shelling scenarios, for the
+  whole battle including its pre-combat screen. Campaign battles are untouched.
+- The darkest slider position is applied just above 0.0, because the sky ramp returns an
+  all-zero colour at exactly 0.0; the result there is the pure night colour.
+
 # 0.3.1
 
 - Fix the **DAY / NIGHT** toggle never reaching a battle. The toggle now follows the level the

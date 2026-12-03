@@ -316,7 +316,7 @@ static ACE_OPTION_GUIS: [AtomicUsize; ACE_OPTIONS.len()] =
     [const { AtomicUsize::new(0) }; ACE_OPTIONS.len()];
 static CRASH_GUI: AtomicUsize = AtomicUsize::new(0);
 static CRASH_BUTTON: AtomicBool = AtomicBool::new(false);
-static DAY_NIGHT_GUI: AtomicUsize = AtomicUsize::new(0);
+static HOUR_GUI: AtomicUsize = AtomicUsize::new(0);
 static ROW_GUIS: [AtomicUsize; ROSTER_LIMIT] = [const { AtomicUsize::new(0) }; ROSTER_LIMIT];
 static ENEMY_ROW_GUIS: [AtomicUsize; ENEMY_LIMIT] = [const { AtomicUsize::new(0) }; ENEMY_LIMIT];
 static STATUS_GUI: AtomicUsize = AtomicUsize::new(0);
@@ -684,17 +684,29 @@ pub(crate) unsafe fn tick() {
             BUTTON_STYLE,
         );
     }
-    let day_night_x = toolbar_right + BUTTON_GAP + width * 0.5;
-    toolbar_right = day_night_x + width * 0.5;
-    show_control(
-        day_night::BUTTON.to_bytes_with_nul(),
-        &DAY_NIGHT_GUI,
-        &scan.elements,
-        template,
-        day_night::label(),
-        button([day_night_x, y]),
-        BUTTON_STYLE,
+    let hour_width = 2.0 * width;
+    let hour_x = toolbar_right + BUTTON_GAP + hour_width * 0.5;
+    toolbar_right = hour_x + hour_width * 0.5;
+    let hour = controls::show_slider(
+        day_night::SLIDER,
+        &HOUR_GUI,
+        controls::EditorControls {
+            listed: &scan.elements,
+            template,
+        },
+        ControlGeometry {
+            position: [hour_x, y],
+            dimensions: [hour_width, height],
+        },
+        day_night::hour(),
+        controls::SliderKind::Integer {
+            min: day_night::MIN_HOUR,
+            max: day_night::MAX_HOUR,
+            suffix: c" H",
+        },
+        day_night::take_restore(),
     );
+    day_night::set_hour(hour);
     if ace_open {
         // Give the longer labels two button widths, lined up with A.C.E.'s left edge.
         for (index, ((name, text), kept)) in ACE_OPTIONS.iter().zip(&ACE_OPTION_GUIS).enumerate() {
@@ -990,11 +1002,7 @@ unsafe fn hide_panel(listed: &[usize]) {
     hide_control(ENEMY_ADD_NAME, &ENEMY_ADD_GUI, listed);
     hide_control(CLEAR_NAME, &CLEAR_GUI, listed);
     hide_control(CRASH_NAME, &CRASH_GUI, listed);
-    hide_control(
-        day_night::BUTTON.to_bytes_with_nul(),
-        &DAY_NIGHT_GUI,
-        listed,
-    );
+    hide_control(day_night::SLIDER.to_bytes_with_nul(), &HOUR_GUI, listed);
     hide_control(STATUS_NAME, &STATUS_GUI, listed);
     hide_control(ENEMY_STATUS_NAME, &ENEMY_STATUS_GUI, listed);
     for (&name, gui) in ROW_NAMES.iter().zip(&ROW_GUIS) {
@@ -1012,7 +1020,6 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
     }
     let panel_toggle = name.as_bytes() == PANEL_TOGGLE_NAME.to_bytes();
     let ace_button = name.as_bytes() == ACE_NAME.to_bytes();
-    let day_night_button = name.as_bytes() == day_night::BUTTON.to_bytes();
     let ace_option = ACE_OPTIONS
         .iter()
         .any(|(id, _)| name.as_bytes() == id.to_bytes());
@@ -1031,7 +1038,6 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
     if !panel_toggle
         && !ace_button
         && !ace_option
-        && !day_night_button
         && !defense_control
         && !air_control
         && !shell_control
@@ -1062,25 +1068,12 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
         state.last_panel_toggle_ms = Some(now);
         state.panel_expanded = !state.panel_expanded;
         drop(state);
+        day_night::request_restore();
         sound::button("Shipworks tools toggle");
         return true;
     }
     // Consume stale custom click events before they can act on hidden controls.
     if !state.panel_expanded {
-        return true;
-    }
-    if day_night_button {
-        if closed_ace {
-            return true;
-        }
-        drop(state);
-        let night = day_night::toggle();
-        sound::button("Shipworks day/night");
-        log::info!(
-            "ACES: Shipworks testing scenarios set to {} (hour {})",
-            if night { "NIGHT" } else { "DAY" },
-            day_night::hour()
-        );
         return true;
     }
     if ace_option {
