@@ -1,5 +1,16 @@
 # 0.2.75
 
+# 0.2.79
+
+- Use a transparent 85x140 `HGBB_BLANK` art as the shelf sprite. The native
+  builder sizes the panel's mesh and pick box from that art, so the whole
+  tooltip rectangle is hoverable and there is nothing to hide: the runtime
+  sprite hiding and the direct hit-box writes are gone.
+- Match the confirmation by its identifier `BUY_BUY` only; `OK_BUTTON` is the
+  button's text key, never its identifier.
+- Address the ammo record through `offset_of!(Ammo, ..)` from highfleet-rs
+  instead of local offset constants.
+
 # 0.2.78
 
 - Find the panel among the room's direct children and take the newest match.

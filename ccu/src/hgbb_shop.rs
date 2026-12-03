@@ -5,7 +5,7 @@ use std::{ffi::CStr, mem::offset_of};
 use crate::{
     gui, hgbb_stock,
     native::{plausible, read, OFF_ACTIVE},
-    native_layout::{Body, Gui, Node},
+    native_layout::{Ammo, Body, Gui, Node},
     patchy::{PatchSession, ReturnType, Trampoline},
 };
 
@@ -43,9 +43,6 @@ const CRATE_ROOM_ANCHOR: [f32; 2] = [110.4, 41.2];
 const CRATE_SCREEN_POS: [f32; 2] = [479.1, 210.2];
 const CRATE_SHELF_ANCHOR: [f32; 2] = [-12.85713, -12.85713];
 const CRATE_STAGE_BUMP: i32 = 1;
-// Hover target: the 85x140 tooltip box, converted at 7 units per pixel (the
-// builder's own rect uses natural_px / 7).
-const HOVER_BOX_UNITS: [f32; 2] = [85.0 / 7.0, 140.0 / 7.0];
 // Gui_BuildBuyAmmoPanel prefixes its tooltip markup with font, colour and
 // centre alignment, then draws a fixed 85x140 box in `0x77000000`.
 const TOOLTIP_MARKUP_PREFIX: &str = "{font=flash_large}{color=4293514025}{align=2}";
@@ -59,6 +56,10 @@ const HGBB_EXTRA_RES_PATH: &str = "Media/Tex_Extra/Extra.res";
 const HGBB_ICON_RES: &[u8] = include_bytes!("../media/HGBB.res");
 const HGBB_ICON_PNG: &[u8] = include_bytes!("../media/HGBB_ICON.png");
 const HGBB_ICON_MARKER: &[u8] = b"Animation HGBB_ICON";
+const HGBB_BLANK_RES: &[u8] = include_bytes!("../media/HGBB_BLANK.res");
+const HGBB_BLANK_PNG: &[u8] = include_bytes!("../media/HGBB_BLANK.png");
+const HGBB_BLANK_PNG_PATH: &str = "Media/Tex_Extra/HGBB_BLANK.png";
+const HGBB_BLANK_MARKER: &[u8] = b"Animation HGBB_BLANK";
 const COPY_STRING: usize = 0x1_4000_56e0;
 // Native trading window (`Shipworks_BuyAndSellShips`) and the ammo stock calls.
 const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
@@ -68,7 +69,6 @@ const PROFILE_ADD_ITEM: usize = 0x1_4029_3cf0;
 const PROFILE_REMOVE_ITEM: usize = 0x1_4029_3ad0;
 const PROFILE_GET_ITEM_COUNT: usize = 0x1_4028_c460;
 const CRATE_REFUSE: &CStr = c"BUY_REFUSE";
-const OK_BUTTON: &CStr = c"OK_BUTTON";
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 // Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
 // records; index 0 is ITEM_UNDEF.
@@ -78,14 +78,6 @@ const AMMO_VECTOR_INSERT: usize = 0x1_4019_a380;
 const AMMO_DESTROY: usize = 0x1_401a_5ad0;
 const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
 const BUILD_BUY_AMMO_PANEL: usize = 0x1_401c_c2a0;
-// Ammo record fields read by the builder (0x188 stride).
-const AMMO_NAME: usize = 0x08;
-const AMMO_DISPLAY: usize = 0x28;
-const AMMO_LINE_1: usize = 0x48;
-const AMMO_LINE_2: usize = 0x68;
-const AMMO_ICON: usize = 0xa8;
-const AMMO_PRICE: usize = 0x170;
-const AMMO_TAIL_PADDING: usize = 0x184;
 const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
 const FIND_GUI: usize = 0x1_401a_9170;
 const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
@@ -98,22 +90,33 @@ const DESTROY_GUI_PREFIX: usize = 0x1_401a_9420;
 /// keeps a DLL-only install self-contained. A failed write only costs the icon,
 /// not the shop, so it is logged and ignored.
 pub(crate) fn install_media() {
-    match std::fs::read(HGBB_ICON_PNG_PATH) {
-        Ok(existing) if existing == HGBB_ICON_PNG => {}
-        Ok(_) => log::warn!("CCU: {HGBB_ICON_PNG_PATH} exists with different content"),
+    install_png(HGBB_ICON_PNG_PATH, HGBB_ICON_PNG);
+    install_png(HGBB_BLANK_PNG_PATH, HGBB_BLANK_PNG);
+    install_res_block(HGBB_ICON_MARKER, HGBB_ICON_RES, "HGBB_ICON");
+    install_res_block(HGBB_BLANK_MARKER, HGBB_BLANK_RES, "HGBB_BLANK");
+}
+
+/// Write one PNG next to the game's extra textures if it is missing.
+fn install_png(path: &str, content: &[u8]) {
+    match std::fs::read(path) {
+        Ok(existing) if existing == content => {}
+        Ok(_) => log::warn!("CCU: {path} exists with different content"),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            match std::fs::write(HGBB_ICON_PNG_PATH, HGBB_ICON_PNG) {
-                Ok(()) => log::info!("CCU: installed {HGBB_ICON_PNG_PATH}"),
-                Err(error) => log::warn!("CCU: could not install {HGBB_ICON_PNG_PATH}: {error}"),
+            match std::fs::write(path, content) {
+                Ok(()) => log::info!("CCU: installed {path}"),
+                Err(error) => log::warn!("CCU: could not install {path}: {error}"),
             }
         }
-        Err(error) => log::warn!("CCU: could not read {HGBB_ICON_PNG_PATH}: {error}"),
+        Err(error) => log::warn!("CCU: could not read {path}: {error}"),
     }
+}
 
+/// Append one resource block to `Extra.res` unless its marker is present.
+fn install_res_block(marker: &[u8], block: &[u8], name: &str) {
     let existing = std::fs::read(HGBB_EXTRA_RES_PATH).unwrap_or_default();
     if existing
-        .windows(HGBB_ICON_MARKER.len())
-        .any(|window| window == HGBB_ICON_MARKER)
+        .windows(marker.len())
+        .any(|window| window == marker)
     {
         return;
     }
@@ -121,10 +124,10 @@ pub(crate) fn install_media() {
     if !merged.is_empty() && !merged.ends_with(b"\n") {
         merged.push(b'\n');
     }
-    merged.extend_from_slice(HGBB_ICON_RES);
+    merged.extend_from_slice(block);
     match std::fs::write(HGBB_EXTRA_RES_PATH, &merged) {
-        Ok(()) => log::info!("CCU: appended HGBB_ICON to {HGBB_EXTRA_RES_PATH}"),
-        Err(error) => log::warn!("CCU: could not append HGBB_ICON: {error}"),
+        Ok(()) => log::info!("CCU: appended {name} to {HGBB_EXTRA_RES_PATH}"),
+        Err(error) => log::warn!("CCU: could not append {name}: {error}"),
     }
 }
 
@@ -171,7 +174,7 @@ unsafe extern "C" fn add_crate(room: usize) {
     ) = std::mem::transmute(BUILD_BUY_AMMO_PANEL);
     build(
         CRATE_CONTEXT.as_ptr().cast(),
-        c"HGBB_ICON".as_ptr().cast(),
+        c"HGBB_BLANK".as_ptr().cast(),
         &CRATE_SCREEN_POS,
         room,
         CRATE_LAYER_DEPTH,
@@ -185,8 +188,6 @@ unsafe extern "C" fn add_crate(room: usize) {
     // The hall painting already shows the crate, so the shelf sprite stays
     // invisible; it only provides the pick box and the panel scale. Hover then
     // reveals the tooltip's ring icon, exactly like a vanilla ammo panel.
-    size_hit_box(offer, HOVER_BOX_UNITS[0], HOVER_BOX_UNITS[1]);
-    hide_background_sprites(offer);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
     match first_child(offer) {
         Some(tooltip) => {
@@ -236,7 +237,7 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
         }
         return true;
     }
-    if name.as_bytes() == BUY_CONFIRM.to_bytes() || name.as_bytes() == OK_BUTTON.to_bytes() {
+    if name.as_bytes() == BUY_CONFIRM.to_bytes() {
         return confirm_native_purchase();
     }
     if name.as_bytes() == CRATE_REFUSE.to_bytes() {
@@ -453,19 +454,19 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
     if record == 0 {
         return None;
     }
-    set_native_string(record, AMMO_NAME, CRATE_CONTEXT);
-    set_native_string(record, AMMO_DISPLAY, c"HGBB");
-    set_native_string(record, AMMO_LINE_1, c"HGBB");
-    set_native_string(record, AMMO_LINE_2, c"250 RDS");
-    set_native_string(record, AMMO_ICON, c"HGBB_ICON");
+    set_native_string(record, offset_of!(Ammo, item_name), CRATE_CONTEXT);
+    set_native_string(record, offset_of!(Ammo, display_name), c"HGBB");
+    set_native_string(record, offset_of!(Ammo, display_name2), c"HGBB");
+    set_native_string(record, offset_of!(Ammo, milimeterage), c"250 RDS");
+    set_native_string(record, offset_of!(Ammo, sign_ammo), c"HGBB_ICON");
     (record as *mut u32)
-        .byte_add(AMMO_PRICE)
+        .byte_add(offset_of!(Ammo, shop_price))
         .write_unaligned(hgbb_stock::CRATE_PRICE as u32);
-    // The template never initialises the trailing padding; zero it so no
-    // consumer sees stack residue.
-    (record as *mut u32)
-        .byte_add(AMMO_TAIL_PADDING)
-        .write_unaligned(0);
+    // The template leaves a few fields uninitialised; zero the ones a consumer
+    // could read so no stack residue reaches the game.
+    (record as *mut f32)
+        .byte_add(offset_of!(Ammo, aircraft_strength_contribution))
+        .write_unaligned(0.0);
     log::info!("CCU: appended ITEM_HGBB to the native ammo table");
     let index = find(CRATE_CONTEXT.as_ptr().cast());
     (index > 0).then_some(index as usize)
@@ -483,51 +484,6 @@ unsafe fn set_native_string(record: usize, offset: usize, value: &CStr) {
         value.as_ptr().cast(),
         value.to_bytes().len(),
     );
-}
-
-/// Make every background sprite fully transparent while keeping its size, so
-/// the panel keeps its pick box but nothing is drawn until the tooltip shows.
-///
-/// The sprite tint (`+0x118`) does not affect the draw, so the sprite scale is
-/// zeroed instead of its alpha.
-///
-/// # Safety
-/// `gui` is a live native GUI whose background sprites are already loaded.
-unsafe fn hide_background_sprites(gui: usize) {
-    let begin = read::<usize>(gui + offset_of!(Body, sprites));
-    let end = read::<usize>(gui + offset_of!(Body, sprites) + 8);
-    if begin == 0 || end < begin || end - begin > 0x1000 {
-        return;
-    }
-    let mut cursor = begin;
-    while cursor + 8 <= end {
-        let sprite = read::<usize>(cursor);
-        cursor += 8;
-        if sprite != 0 {
-            (sprite as *mut f32).byte_add(0x68).write_unaligned(0.0);
-            (sprite as *mut f32).byte_add(0x6c).write_unaligned(0.0);
-            // Scale alone is not always enough: the draw can rebuild it from
-            // the mesh. Push the sprite far outside the room as well.
-            (sprite as *mut f32).byte_add(0x58).write_unaligned(1.0e6);
-            (sprite as *mut f32).byte_add(0x5c).write_unaligned(1.0e6);
-        }
-    }
-}
-
-/// Widen a GUI's hit box to `width x height` room units.
-///
-/// The rect (`+0x218/+0x21c`) and radius (`+0x20c`) are written directly:
-/// `Gui_DrawScaledShape` rebuilds the mesh from the background sprite, which
-/// would restore the sprite scale and the icon-sized box. The body draws
-/// nothing itself, so only these pick fields matter.
-///
-/// # Safety
-/// `gui` is a live native GUI on the game thread.
-unsafe fn size_hit_box(gui: usize, width: f32, height: f32) {
-    let radius = (width * width + height * height).sqrt() / 2.0;
-    (gui as *mut f32).byte_add(0x20c).write_unaligned(radius);
-    (gui as *mut f32).byte_add(0x218).write_unaligned(width);
-    (gui as *mut f32).byte_add(0x21c).write_unaligned(height);
 }
 
 /// Rebuild a GUI's text grid from a plain label.
