@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     gui, hgbb_stock,
-    native::{plausible, read, OFF_ACTIVE},
+    native::{plausible, read, GUI_ROOT, OFF_ACTIVE},
     native_layout::{Ammo, Body, Gui, Node},
     patchy::{PatchSession, ReturnType, Trampoline},
 };
@@ -73,6 +73,12 @@ const HGBB_BLANK_MARKER: &[u8] = b"Animation HGBB_BLANK";
 /// passing an unknown animation name to `Gui_BuildBuyAmmoPanel` crashes it.
 static BLANK_READY: AtomicBool = AtomicBool::new(false);
 const COPY_STRING: usize = 0x1_4000_56e0;
+// The stock shop plays these through `playSFXSound_` (kind 0xb) after the
+// transaction; intercepting BUY_BUY skips that path, so we play them ourselves.
+const PLAY_SFX: usize = 0x1_402e_30e0;
+const SND_SOLD: &[u8] = b"sold_01\0";
+const SND_SWITCH: &[u8] = b"switch_press\0";
+const SHOP_SOUND_VOLUME: f32 = 30.0;
 // Native trading window (`Shipworks_BuyAndSellShips`) and the ammo stock calls.
 const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
@@ -392,6 +398,7 @@ unsafe fn confirm_native_purchase() -> bool {
         d if d < 0 => hgbb_stock::sell_crates((-d) as u32),
         _ => {
             // Nothing moved: still close the window like the native handler.
+            play_shop_sound(SND_SWITCH);
             release_owned_seed();
             close_native_purchase();
             log::info!("CCU: HGBB order closed without change");
@@ -400,6 +407,7 @@ unsafe fn confirm_native_purchase() -> bool {
     };
     match order {
         Ok(receipt) => {
+            play_shop_sound(SND_SOLD);
             release_owned_seed();
             close_native_purchase();
             log::info!(
@@ -414,6 +422,54 @@ unsafe fn confirm_native_purchase() -> bool {
         Err(message) => log::info!("CCU: HGBB order declined: {message}"),
     }
     true
+}
+
+/// Play one of the stock shop sounds.
+///
+/// The game keeps the pointer it is given and multiplies the sound volume by
+/// the float behind it each frame, so the status float must stay alive: it is a
+/// static, as in the ally mod's radio player.
+///
+/// # Safety
+/// Game thread with the global node alive.
+unsafe fn play_shop_sound(name: &[u8]) {
+    static STATUS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+    let node: usize = read(GUI_ROOT);
+    if node == 0 {
+        return;
+    }
+    STATUS.store(0x3f80_0000, std::sync::atomic::Ordering::Relaxed);
+    type PlaySfxFn = unsafe extern "C" fn(
+        i32,
+        *const u8,
+        usize,
+        f32,
+        f32,
+        *mut f32,
+        u64,
+        u8,
+        i32,
+        u8,
+        u8,
+        f32,
+        u8,
+    );
+    let play: PlaySfxFn = std::mem::transmute(PLAY_SFX);
+    play(
+        0xb,
+        name.as_ptr(),
+        node,
+        SHOP_SOUND_VOLUME,
+        1.0,
+        STATUS.as_ptr() as *mut f32,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0.0,
+        1,
+    );
 }
 
 /// Remove the crates lent to the window so none reach the save.

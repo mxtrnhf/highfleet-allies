@@ -1,5 +1,12 @@
 # 0.2.75
 
+# 0.2.82
+
+- Play the stock shop sounds on confirm. Intercepting `BUY_BUY` skips the native
+  transaction, which is where the game plays `sold_01` after a purchase or sale
+  and `switch_press` when nothing changed, so the mod now plays them itself
+  through `playSFXSound_` (kind `0xb`).
+
 # 0.2.81
 
 - Preserve the ammo record fields the game's copy treats as padding
