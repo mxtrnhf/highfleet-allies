@@ -1,3 +1,10 @@
+# 0.3.0
+
+- Add a **DAY / NIGHT** toggle to the Shipworks toolbar. It selects the time of day for
+  every testing scenario: the editor FIGHT and the A.C.E. Airstrike, Missile Defense,
+  Silent Strike and Shelling scenarios. The button shows the selected mode and applies it
+  for the whole battle, pre-combat screen included; campaign battles are untouched.
+
 # 0.2.3
 
 - Add **PRESERVE DAMAGE** to the Shipworks SHELLING panel. Surviving ships and
