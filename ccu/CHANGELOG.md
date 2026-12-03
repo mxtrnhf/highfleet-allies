@@ -1,3 +1,12 @@
+# 0.2.74
+
+- Widen the hover box by writing the pick fields directly (`+0x20c` radius,
+  `+0x218/+0x21c` rect) instead of calling `Gui_DrawScaledShape`, which rebuilds
+  the mesh from the background sprite and restores both the sprite scale (ring
+  visible again) and the icon-sized rect.
+- Kept `0.2.73`'s hide-after-resize ordering, which no longer matters but is
+  harmless.
+
 # 0.2.73
 
 - Resize the hit box before hiding the shelf sprite: `DrawScaledShape` rebuilds

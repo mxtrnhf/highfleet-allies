@@ -65,7 +65,6 @@ const BUILD_TRADE_PANEL: usize = 0x1_401d_1740;
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
 const ADD_AMMO_TO_LOCATION: usize = 0x1_4011_0470;
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
-const DRAW_SCALED_SHAPE: usize = 0x1_4005_2070;
 // Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
 // records; index 0 is ITEM_UNDEF.
 const AMMO_LIST: usize = 0x1_43a1_3be0;
@@ -181,8 +180,6 @@ unsafe extern "C" fn add_crate(room: usize) {
     // The hall painting already shows the crate, so the shelf sprite stays
     // invisible; it only provides the pick box and the panel scale. Hover then
     // reveals the tooltip's ring icon, exactly like a vanilla ammo panel.
-    // Resize first: `DrawScaledShape` rebuilds the mesh from the sprite, which
-    // restores the sprite scale, so hiding has to come after it.
     size_hit_box(offer, HOVER_BOX_UNITS[0], HOVER_BOX_UNITS[1]);
     hide_background_sprites(offer);
     let left = hgbb_stock::shop_quote().map(|quote| quote.crates_left);
@@ -413,16 +410,20 @@ unsafe fn hide_background_sprites(gui: usize) {
     }
 }
 
-/// Resize a GUI's mesh and hit box to `width x height` room units.
+/// Widen a GUI's hit box to `width x height` room units.
 ///
-/// `Body_PickAtPoint` tests the rect at `+0x218/+0x21c` and needs a non-zero
-/// radius, so widening the box is what makes the whole tooltip area hoverable.
+/// The rect (`+0x218/+0x21c`) and radius (`+0x20c`) are written directly:
+/// `Gui_DrawScaledShape` rebuilds the mesh from the background sprite, which
+/// would restore the sprite scale and the icon-sized box. The body draws
+/// nothing itself, so only these pick fields matter.
 ///
 /// # Safety
 /// `gui` is a live native GUI on the game thread.
 unsafe fn size_hit_box(gui: usize, width: f32, height: f32) {
-    let draw: unsafe extern "C" fn(usize, f32, f32, i32) = std::mem::transmute(DRAW_SCALED_SHAPE);
-    draw(gui, width, height, -1);
+    let radius = (width * width + height * height).sqrt() / 2.0;
+    (gui as *mut f32).byte_add(0x20c).write_unaligned(radius);
+    (gui as *mut f32).byte_add(0x218).write_unaligned(width);
+    (gui as *mut f32).byte_add(0x21c).write_unaligned(height);
 }
 
 /// Rebuild a GUI's text grid from a plain label.
