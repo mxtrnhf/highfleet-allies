@@ -1077,8 +1077,9 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
         let night = day_night::toggle();
         sound::button("Shipworks day/night");
         log::info!(
-            "ACES: Shipworks testing scenarios set to {}",
-            if night { "NIGHT" } else { "DAY" }
+            "ACES: Shipworks testing scenarios set to {} (hour {})",
+            if night { "NIGHT" } else { "DAY" },
+            day_night::hour()
         );
         return true;
     }
@@ -1591,6 +1592,7 @@ unsafe extern "C" fn on_level(path: usize) {
         }
         level_path.push(byte);
     }
+    day_night::level_loaded(&level_path);
     // A test/landing trip and its return are still the same Shipworks session.
     if level_path != b"Combat.seria" {
         silent_strike::leave();

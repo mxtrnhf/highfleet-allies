@@ -1,3 +1,12 @@
+# 0.3.1
+
+- Fix the **DAY / NIGHT** toggle never reaching a battle. The toggle now follows the level the
+  native loader was asked for instead of the editor-session flag, which stays set for the whole
+  Shipworks session and blocked every write.
+- Use 23.0 as the night hour, the darkest value the game itself writes; the ramps reach their
+  pure night stop at 24.0 and the game's own night battles run at 22.0.
+- Log the applied hour when a test battle starts, and warn if the game resets it mid-battle.
+
 # 0.3.0
 
 - Add a **DAY / NIGHT** toggle to the Shipworks toolbar. It selects the time of day for
