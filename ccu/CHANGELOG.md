@@ -1,5 +1,16 @@
 # 0.2.75
 
+# 0.2.76
+
+- Accept the window's confirm by element name `OK_BUTTON` as well as the action
+  name `BUY_BUY`; the click hook sees the element, so ДА did nothing.
+- A confirm with no change now closes the window instead of leaving it open
+  (clicking ДА at the owned value was a no-op).
+- Hide the shelf and tooltip sprites by scaling them to zero and pushing them
+  far outside the room; the scale alone was being rebuilt from the mesh during
+  the window, bringing the ring back. The tooltip ring comes from the markup's
+  inline `{animation=HGBB_ICON}` cell.
+
 - The native window now remembers owned crates: the campaign's stock is lent to
   the profile as an `ITEM_HGBB` count while the window is open, so the slider
   starts at what the campaign owns, and the count is removed again when the

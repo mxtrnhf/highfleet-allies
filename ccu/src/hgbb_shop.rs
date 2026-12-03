@@ -68,6 +68,7 @@ const PROFILE_ADD_ITEM: usize = 0x1_4029_3cf0;
 const PROFILE_REMOVE_ITEM: usize = 0x1_4029_3ad0;
 const PROFILE_GET_ITEM_COUNT: usize = 0x1_4028_c460;
 const CRATE_REFUSE: &CStr = c"BUY_REFUSE";
+const OK_BUTTON: &CStr = c"OK_BUTTON";
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 // Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
 // records; index 0 is ITEM_UNDEF.
@@ -222,7 +223,7 @@ pub(crate) unsafe fn on_click(name: &str, element: usize, button: usize) -> bool
         }
         return true;
     }
-    if name.as_bytes() == BUY_CONFIRM.to_bytes() {
+    if name.as_bytes() == BUY_CONFIRM.to_bytes() || name.as_bytes() == OK_BUTTON.to_bytes() {
         return confirm_native_purchase();
     }
     if name.as_bytes() == CRATE_REFUSE.to_bytes() {
@@ -313,7 +314,13 @@ unsafe fn confirm_native_purchase() -> bool {
     let order = match delta {
         d if d > 0 => hgbb_stock::buy_crates(d as u32),
         d if d < 0 => hgbb_stock::sell_crates((-d) as u32),
-        _ => Err("NO CHANGE"),
+        _ => {
+            // Nothing moved: still close the window like the native handler.
+            release_owned_seed();
+            close_native_purchase();
+            log::info!("CCU: HGBB order closed without change");
+            return true;
+        }
     };
     match order {
         Ok(receipt) => {
@@ -466,6 +473,10 @@ unsafe fn hide_background_sprites(gui: usize) {
         if sprite != 0 {
             (sprite as *mut f32).byte_add(0x68).write_unaligned(0.0);
             (sprite as *mut f32).byte_add(0x6c).write_unaligned(0.0);
+            // Scale alone is not always enough: the draw can rebuild it from
+            // the mesh. Push the sprite far outside the room as well.
+            (sprite as *mut f32).byte_add(0x58).write_unaligned(1.0e6);
+            (sprite as *mut f32).byte_add(0x5c).write_unaligned(1.0e6);
         }
     }
 }
