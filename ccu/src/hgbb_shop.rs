@@ -202,6 +202,9 @@ unsafe extern "C" fn add_crate(room: usize) {
         log::warn!("CCU: could not register {CRATE_CONTEXT:?}; no HGBB offer this visit");
         return;
     };
+    // Each city stocks its own crates in its native item list, the first time
+    // it is visited.
+    hgbb_stock::ensure_city_stocked();
     // Build the panel exactly as `supplyRoom` does for a real ammo type: the
     // parent gets the shelf sprite at the panel scale, the child is the native
     // tooltip (85x140 box, mesh colour, hidden at opacity 0).

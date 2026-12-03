@@ -1,5 +1,13 @@
 # 0.2.75
 
+# 0.2.86
+
+- City stock lives in the city's own native item list instead of a mod trigger:
+  `Ship_GetAmmoCount` reads it, `RemoveAmmoFromLocation` takes crates on a
+  purchase, `AddAmmoToLocation` returns them on a sale, and the game's save
+  keeps it. Each city is stocked once, the first time it is visited, and the
+  per-city key is only a "already stocked" marker.
+
 # 0.2.85
 
 - Per-city shop stock again, but keyed by a hash of the city name instead of
