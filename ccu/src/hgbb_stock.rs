@@ -1,8 +1,7 @@
 //! Campaign-only HGBB stock, stored in the native profile's serialized triggers.
 
-use std::mem::offset_of;
-
-use crate::native_layout::Node;
+use std::ffi::CStr;
+use std::mem::{offset_of, size_of};
 
 use highfleet::{general::EscadraString, v1_163::profile::Profile};
 
@@ -17,15 +16,21 @@ pub(crate) const CRATE_PRICE: i32 = 1;
 pub(crate) const SHOP_CRATES: u32 = 50;
 // Shop stock lives in the city's own native item list, so the game's save
 // keeps it and every city has its own offering. Only a "this city was already
-// stocked" marker is ours, keyed by a hash of the city name because the
-// location id is assigned again on load.
+// stocked" marker is ours, keyed by a hash of the city's saved level seria
+// name. `CURRENT_LOCATION` is a Location, not a Node: its item list is at
+// +0x338 and its seria name at +0x288 (`LoadCity_`, `supplyRoom`).
 const SHOP_KEY: &str = "CCU_HGBB_SHOP";
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 const SHIP_GET_AMMO_COUNT: usize = 0x1_400f_0060;
 const ADD_AMMO_TO_LOCATION: usize = 0x1_4011_0470;
 const REMOVE_AMMO_FROM_LOCATION: usize = 0x1_4011_05b0;
 const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
-pub(crate) const HGBB_ITEM: &str = "ITEM_HGBB";
+/// Native calls take a C string; a `&str` pointer is not terminated and made
+/// `FindAmmoIndex` miss the record.
+pub(crate) const HGBB_ITEM: &CStr = c"ITEM_HGBB";
+/// `Location` seria name: an MSVC string with its buffer at +0x288, length at
+/// +0x298 and capacity at +0x2a0, as `LoadCity_` reads it.
+const LOCATION_SERIA_NAME: usize = 0x288;
 const LOCATION_KEY_PREFIX: &str = "HB_";
 const LOCATION_KEY_DIGITS: usize = 11;
 const KEY_DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
@@ -92,10 +97,32 @@ pub(crate) unsafe fn profile() -> Option<usize> {
 /// or mutation of its native trigger map may intervene. The key fits inline.
 unsafe fn trigger_value(profile: usize, name: &str, create: bool) -> Option<Option<*mut f32>> {
     let map = profile + offset_of!(Profile, trigger);
-    let head: usize = read(map + MAP_HEAD);
+    if !readable_span(map, MAP_BUCKET_COUNT + size_of::<usize>()) {
+        return None;
+    }
+
+    // SAFETY: the short key is inline and owns no allocator storage. The insert
+    // helper may move it, but the linked cell and its value remain game-owned.
+    let mut key = EscadraString::from(name);
+    if create {
+        // The native helper allocates the bucket array for a map that was never
+        // written, so it needs no bucket validation from us.
+        let get_or_insert: unsafe extern "C" fn(usize, *mut EscadraString) -> *mut f32 =
+            std::mem::transmute(CREATE_TRIGGER_VALUE);
+        let value = get_or_insert(map, &mut key);
+        return (plausible(value as usize) && readable_span(value as usize, size_of::<f32>()))
+            .then_some(Some(value));
+    }
+
     let buckets: usize = read(map + MAP_BUCKETS);
-    let mask: usize = read(map + MAP_MASK);
     let bucket_count: usize = read(map + MAP_BUCKET_COUNT);
+    if bucket_count == 0 || buckets == 0 {
+        // A map that was never written has no bucket array yet, so no key can
+        // be stored in it.
+        return Some(None);
+    }
+    let head: usize = read(map + MAP_HEAD);
+    let mask: usize = read(map + MAP_MASK);
     let bucket_bytes = bucket_count.checked_mul(2 * size_of::<usize>())?;
     if !plausible(head)
         || !bucket_count.is_power_of_two()
@@ -106,26 +133,17 @@ unsafe fn trigger_value(profile: usize, name: &str, create: bool) -> Option<Opti
         return None;
     }
 
-    // SAFETY: the short key is inline and owns no allocator storage. The insert
-    // helper may move it, but the linked cell and its value remain game-owned.
-    let mut key = EscadraString::from(name);
-    let value = if create {
-        let get_or_insert: unsafe extern "C" fn(usize, *mut EscadraString) -> *mut f32 =
-            std::mem::transmute(CREATE_TRIGGER_VALUE);
-        get_or_insert(map, &mut key)
-    } else {
-        let hash = name.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
-        });
-        let find: unsafe extern "C" fn(usize, *mut [usize; 2], *const EscadraString, u64) -> usize =
-            std::mem::transmute(FIND_TRIGGER);
-        let mut result = [0; 2];
-        find(map, &mut result, &key, hash);
-        if result[1] == 0 {
-            return Some(None);
-        }
-        (result[1] + TRIGGER_VALUE) as *mut f32
-    };
+    let hash = name.bytes().fold(0xcbf29ce484222325u64, |hash, byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    });
+    let find: unsafe extern "C" fn(usize, *mut [usize; 2], *const EscadraString, u64) -> usize =
+        std::mem::transmute(FIND_TRIGGER);
+    let mut result = [0; 2];
+    find(map, &mut result, &key, hash);
+    if result[1] == 0 {
+        return Some(None);
+    }
+    let value = (result[1] + TRIGGER_VALUE) as *mut f32;
     (plausible(value as usize) && readable_span(value as usize, size_of::<f32>()))
         .then_some(Some(value))
 }
@@ -137,22 +155,28 @@ unsafe fn stored_count(value: *const f32, limit: u32) -> Option<u32> {
     (count >= 0.0 && count <= limit as f32 && count.fract() == 0.0).then_some(count as u32)
 }
 
-/// Read the live location's `Node::name` as UTF-8.
+/// Read the current city's saved level seria name as UTF-8.
+///
+/// `CURRENT_LOCATION` is a `Location`, whose seria name sits at +0x288 with the
+/// usual MSVC string layout; it is saved with the campaign, so it identifies a
+/// city across sessions.
 ///
 /// # Safety
 /// `location` is the live supplies location on the game thread.
-unsafe fn location_name(location: usize) -> String {
-    let offset = offset_of!(Node, name);
-    let length = read::<u64>(location + offset + 0x10) as usize;
-    if length == 0 || length > 32 {
+unsafe fn location_seria_name(location: usize) -> String {
+    let length = read::<u64>(location + LOCATION_SERIA_NAME + 0x10) as usize;
+    if length == 0 || length > 64 {
         return String::new();
     }
-    let max_length = read::<u64>(location + offset + 0x18);
-    let pointer = if max_length > 15 {
-        read::<usize>(location + offset)
+    let capacity = read::<u64>(location + LOCATION_SERIA_NAME + 0x18);
+    let pointer = if capacity > 15 {
+        read::<usize>(location + LOCATION_SERIA_NAME)
     } else {
-        location + offset
+        location + LOCATION_SERIA_NAME
     };
+    if !plausible(pointer) || !readable_span(pointer, length) {
+        return String::new();
+    }
     let mut bytes = Vec::with_capacity(length);
     for index in 0..length {
         bytes.push(read::<u8>(pointer + index));
@@ -160,8 +184,8 @@ unsafe fn location_name(location: usize) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Per-city stock key: a hash of the city name, in the same trigger map the
-/// campaign stock uses. Falls back to the campaign-wide key when the name is
+/// Per-city stock key: a hash of the city's seria name, in the same trigger map
+/// the campaign stock uses. Falls back to the campaign-wide key when the name is
 /// unavailable, so the stock still persists.
 ///
 /// # Safety
@@ -171,7 +195,7 @@ unsafe fn shop_key() -> Option<String> {
     if !plausible(location) {
         return Some(SHOP_KEY.to_string());
     }
-    let name = location_name(location);
+    let name = location_seria_name(location);
     if name.is_empty() {
         return Some(SHOP_KEY.to_string());
     }
@@ -218,13 +242,26 @@ unsafe fn hgbb_index() -> Option<i32> {
 /// Game thread with the live supplies location and the HGBB record present.
 pub(crate) unsafe fn ensure_city_stocked() {
     let location: usize = read(CURRENT_LOCATION);
-    let Some(profile) = profile() else { return };
-    let Some(index) = hgbb_index() else { return };
-    if !plausible(location) || city_stock() > 0 {
+    let Some(profile) = profile() else {
+        log::warn!("CCU: HGBB stocking skipped: no campaign profile");
+        return;
+    };
+    let Some(index) = hgbb_index() else {
+        log::warn!("CCU: HGBB stocking skipped: ITEM_HGBB is not in the ammo table");
+        return;
+    };
+    if !plausible(location) {
+        log::warn!("CCU: HGBB stocking skipped: no current location");
+        return;
+    }
+    let stock = city_stock();
+    if stock > 0 {
+        log::info!("CCU: HGBB this city already offers {stock} crates");
         return;
     }
     let Some(key) = shop_key() else { return };
     if trigger_value(profile, &key, false).flatten().is_some() {
+        log::info!("CCU: HGBB this city was stocked before ({key}); not restocking");
         return;
     }
     let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
@@ -233,7 +270,7 @@ pub(crate) unsafe fn ensure_city_stocked() {
     if let Some(marker) = trigger_value(profile, &key, true).flatten() {
         marker.write_unaligned(1.0);
     }
-    log::info!("CCU: stocked {SHOP_CRATES} HGBB crates in this city");
+    log::info!("CCU: stocked {SHOP_CRATES} HGBB crates in this city ({key})");
 }
 
 /// # Safety
@@ -295,19 +332,26 @@ pub(crate) unsafe fn buy_crates(quantity: u32) -> Result<Receipt, &'static str> 
     let campaign_stock = trigger_value(profile, STOCK_KEY, true)
         .flatten()
         .ok_or("HGBB STOCK UNAVAILABLE")?;
+    let rounds = stored_count(campaign_stock, STOCK_LIMIT).ok_or("HGBB STOCK UNAVAILABLE")?;
     let cash = (profile + offset_of!(Profile, cash)) as *mut i32;
-    let total_rounds = stored_count(campaign_stock, STOCK_LIMIT).ok_or("HGBB STOCK UNAVAILABLE")?
-        + quantity * CRATE_ROUNDS;
-    // The city's own item list keeps the offering, so the game's save persists it.
+    // The city's own item list keeps the offering, so the game's save persists
+    // it. The native call reports a clamped delta, so the applied amount comes
+    // from the list itself.
+    let before = city_stock();
     let remove: unsafe extern "C" fn(usize, *const u8, i32) -> i32 =
         std::mem::transmute(REMOVE_AMMO_FROM_LOCATION);
-    let taken = remove(location, HGBB_ITEM.as_ptr().cast(), quantity as i32);
-    if taken != quantity as i32 {
+    let reported = remove(location, HGBB_ITEM.as_ptr().cast(), quantity as i32);
+    let crates_left = city_stock();
+    let applied = before.saturating_sub(crates_left);
+    if applied == 0 {
         return Err("AVAILABLE QUANTITY CHANGED");
     }
-    let crates_left = quote.crates_left - quantity;
-    cash.write_unaligned(cash.read_unaligned() - quantity as i32 * CRATE_PRICE);
+    let total_rounds = rounds + applied * CRATE_ROUNDS;
+    cash.write_unaligned(cash.read_unaligned() - applied as i32 * CRATE_PRICE);
     campaign_stock.write_unaligned(total_rounds as f32);
+    log::info!(
+        "CCU: HGBB took {applied} crates (asked {quantity}, native reported {reported}); city has {crates_left} left"
+    );
     Ok(Receipt {
         rounds: total_rounds,
         crates_left,
@@ -321,7 +365,6 @@ pub(crate) unsafe fn buy_crates(quantity: u32) -> Result<Receipt, &'static str> 
 /// before changing cash, city stock, or campaign stock.
 pub(crate) unsafe fn sell_crates(quantity: u32) -> Result<Receipt, &'static str> {
     let profile = profile().ok_or("SHOP UNAVAILABLE")?;
-    let quote = quote_for(profile, "").ok_or("SHOP UNAVAILABLE")?;
     if quantity == 0 {
         return Err("SELECT AT LEAST ONE CRATE");
     }
@@ -333,17 +376,28 @@ pub(crate) unsafe fn sell_crates(quantity: u32) -> Result<Receipt, &'static str>
     let campaign_stock = trigger_value(profile, STOCK_KEY, true)
         .flatten()
         .ok_or("HGBB STOCK UNAVAILABLE")?;
+    let rounds = stored_count(campaign_stock, STOCK_LIMIT).ok_or("HGBB STOCK UNAVAILABLE")?;
     let cash = (profile + offset_of!(Profile, cash)) as *mut i32;
-    let rounds = stored_count(campaign_stock, STOCK_LIMIT).ok_or("HGBB STOCK UNAVAILABLE")?
-        - quantity * CRATE_ROUNDS;
+    // `AddAmmoToLocation` applies the whole amount but reports a delta clamped to
+    // the crates the city already had, and 0 when it creates the item, so the
+    // applied amount comes from the list itself.
+    let before = city_stock();
     let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
         std::mem::transmute(ADD_AMMO_TO_LOCATION);
-    if add(location, index, quantity as i32) != quantity as i32 {
+    let reported = add(location, index, quantity as i32);
+    let crates_left = city_stock();
+    let applied = crates_left.saturating_sub(before);
+    if applied == 0 {
         return Err("AVAILABLE QUANTITY CHANGED");
     }
-    let crates_left = quote.crates_left + quantity;
-    cash.write_unaligned(cash.read_unaligned() + quantity as i32 * CRATE_PRICE);
+    let rounds = rounds
+        .checked_sub(applied * CRATE_ROUNDS)
+        .ok_or("NOT ENOUGH HGBB CRATES")?;
+    cash.write_unaligned(cash.read_unaligned() + applied as i32 * CRATE_PRICE);
     campaign_stock.write_unaligned(rounds as f32);
+    log::info!(
+        "CCU: HGBB returned {applied} crates (asked {quantity}, native reported {reported}); city has {crates_left} left"
+    );
     Ok(Receipt {
         rounds,
         crates_left,

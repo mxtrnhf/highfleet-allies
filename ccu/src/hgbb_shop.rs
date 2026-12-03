@@ -322,8 +322,10 @@ unsafe fn open_native_purchase() {
     };
     let stock = quote.limit();
     if stock == 0 {
-        log::debug!("CCU: HGBB shop unavailable: {}", quote.unavailable_reason());
-        refresh_offer_label(None);
+        // The offer exists; only this order is impossible. Keep the real count
+        // on the shelf label instead of claiming the shop is unavailable.
+        log::info!("CCU: HGBB order refused: {}", quote.unavailable_reason());
+        refresh_offer_label(Some(quote.crates_left));
         return;
     }
     let Some(index) = ensure_ammo_record() else {

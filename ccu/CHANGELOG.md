@@ -1,5 +1,26 @@
 # 0.2.75
 
+# 0.2.88
+
+- Fixed the shop reading zero crates: the native `Ship_GetAmmoCount`,
+  `FindAmmoIndex` and `Location_ChangeAmmoCountByName` calls were given a
+  `&str` pointer, which is not NUL-terminated, so the record was never found.
+  The city was never stocked and the shelf read SOLD OUT. The name is now a
+  `&CStr`.
+- The per-city marker is keyed by the city's saved level seria name at
+  `CURRENT_LOCATION + 0x288`. `CURRENT_LOCATION` is a `Location`, not a `Node`,
+  so the earlier key read unrelated bytes and was never stable.
+- A profile whose trigger map has never been written is treated as holding no
+  value instead of failing the quote, and inserting a trigger no longer
+  depends on our bucket validation.
+- Purchases and sales take the applied amount from the city's own item list.
+  `AddAmmoToLocation` and `Location_ChangeAmmoCountByName` report a delta
+  clamped to the crates the city already had, and 0 when they create the item,
+  so requiring the reported value to match blocked every sale to a city with
+  fewer crates than were sold.
+- Clicking the shelf with no stock now keeps the real reason on the label
+  (SOLD OUT, NOT ENOUGH GOLD, HGBB STOCK FULL) instead of SHOP UNAVAILABLE.
+
 # 0.2.87
 
 - Temporary: a city is stocked with 50 HGBB crates instead of 100 the first
