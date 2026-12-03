@@ -178,7 +178,7 @@ unsafe extern "C" fn add_crate(room: usize) {
         &CRATE_SHELF_ANCHOR,
         CRATE_STAGE_BUMP,
     );
-    let Some(offer) = find_offer() else {
+    let Some(offer) = find_offer_in(room) else {
         log::warn!("CCU: native builder returned no HGBB panel");
         return;
     };
@@ -280,6 +280,14 @@ unsafe fn open_native_purchase() {
             add(profile, CRATE_CONTEXT.as_ptr().cast(), owned as i32);
         }
     }
+    if let Some(profile) = hgbb_stock::profile() {
+        let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
+            std::mem::transmute(PROFILE_GET_ITEM_COUNT);
+        log::info!(
+            "CCU: HGBB seeded profile owned {owned}, profile now reports {}",
+            count(profile, CRATE_CONTEXT.as_ptr().cast()),
+        );
+    }
     let location = read::<usize>(CURRENT_LOCATION);
     if location != 0 {
         let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
@@ -323,6 +331,18 @@ unsafe fn confirm_native_purchase() -> bool {
         0
     };
     let owned = hgbb_stock::owned_crates() as i32;
+    log::info!(
+        "CCU: HGBB confirm value {wanted} (raw {selected}), owned {owned}, min {:.2}, max {:.2}",
+        read::<f32>(slider + 0xa84),
+        read::<f32>(slider + 0xa88),
+    );
+    // A zero reading with a non-zero owned count means the window never took
+    // the seeded ownership; treat it as "no change" instead of selling it all.
+    let wanted = if wanted == 0 && owned > 0 {
+        owned
+    } else {
+        wanted
+    };
     let delta = wanted - owned;
     let order = match delta {
         d if d > 0 => hgbb_stock::buy_crates(d as u32),
@@ -580,6 +600,35 @@ unsafe fn find_offer() -> Option<usize> {
         }
     }
     None
+}
+
+/// Newest `SUPPLIES_AMMO` child of `room` carrying our marker.
+///
+/// The global name lookup can return a panel from a previous room build that
+/// was already destroyed, which is why the child disappeared after a rebuild.
+///
+/// # Safety
+/// `room` is the live supplies-room GUI on the game thread.
+unsafe fn find_offer_in(room: usize) -> Option<usize> {
+    let head = read::<usize>(room + offset_of!(Node, children));
+    if head == 0 || !plausible(head) {
+        return None;
+    }
+    let mut node = read::<usize>(head);
+    let mut newest = None;
+    let mut visited = 0;
+    while node != 0 && node != head && visited < 64 {
+        visited += 1;
+        let child = read::<usize>(node + 0x10);
+        node = read::<usize>(node);
+        if !plausible(child) || !gui::cstr_is(child + gui::GUI_NAME, CRATE.to_bytes()) {
+            continue;
+        }
+        if gui_string(child, offset_of!(Gui, gui_s1)).as_bytes() == CRATE_MARKER.to_bytes() {
+            newest = Some(child);
+        }
+    }
+    newest
 }
 
 /// # Safety

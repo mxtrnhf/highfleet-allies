@@ -1,5 +1,17 @@
 # 0.2.75
 
+# 0.2.78
+
+- Find the panel among the room's direct children and take the newest match.
+  After a room rebuild the global name lookup returned a destroyed panel, so the
+  tooltip child was never found again.
+- Log the profile item count right after seeding ownership, and the window's
+  value/min/max plus our owned count at confirm. The log showed the window read
+  owned 0 while the campaign owned 472, which turned every confirm into a
+  472-crate sale.
+- Treat a zero reading with non-zero owned as "no change" so the window cannot
+  try to sell the whole stock while that reading is wrong.
+
 # 0.2.77
 
 - Diagnostic only: log the identifier, element, button and parent name of any
