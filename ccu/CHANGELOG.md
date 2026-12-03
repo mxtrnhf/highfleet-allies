@@ -1,3 +1,18 @@
+# 0.2.72
+
+- Open the game's own trading window (`Shipworks_BuyAndSellShips`
+  `0x1401d1740`) for `ITEM_HGBB` instead of the hand-built purchase panel.
+- Seed the city stock around that single call so the slider has a range, then
+  remove it again: the Item is created and deleted inside one callback, so no
+  native item reaches the save.
+- Intercept the window's `BUY_BUY` confirm and run the existing
+  `hgbb_stock::buy_crates` transaction, then destroy `BUY_PNL` and rebuild the
+  room. The window is presentation only; the HGBB economy is unchanged.
+- Delete the hand-built panel: `open_purchase`, `add_control`, `add_slider`,
+  `update_slider`, `purchase_total`, `selected_crates`, `find_child`,
+  `set_label`, `close_purchase`, `attach_child`, the slider seam and their
+  constants.
+
 # 0.2.71
 
 - Make the whole tooltip rectangle the hover target, like a vanilla ammo panel:
