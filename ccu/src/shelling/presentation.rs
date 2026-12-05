@@ -125,6 +125,19 @@ static FOREGROUND_STAGE_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Last zoom applied by the shelling camera. Depth offsets need the same value
 /// when a flight is scheduled outside the render callback.
 static FRAME_ZOOM_BITS: AtomicU32 = AtomicU32::new(0);
+/// World y just above the top edge of the framed viewport, as captured on the render seam.
+/// Real shells spawn there so they enter the frame from above.
+static SKY_ENTRY_Y_BITS: AtomicU32 = AtomicU32::new(0);
+
+/// World y just above the top edge of the framed viewport, or `None` before the first draw.
+///
+/// The value is only meaningful while the raid's own camera frames the scene; it is refreshed
+/// on every battle draw.
+pub(super) fn sky_entry_y() -> Option<f32> {
+    let bits = SKY_ENTRY_Y_BITS.load(Ordering::Relaxed);
+    let value = f32::from_bits(bits);
+    (bits != 0 && value.is_finite()).then_some(value)
+}
 
 /// Per-impact particle opacity/brightness scale. Squaring the unit roll biases the
 /// result toward the low end, leaving the near-1.0 flashes rare and distinct.
@@ -863,7 +876,11 @@ impl SkyEntry {
         }
         let top = y + fast_y + slow_y - origin_y / zoom;
         let above_top = top - TRACER_ENTRY_MARGIN_PX / zoom;
-        above_top.is_finite().then_some(Self { above_top, zoom })
+        if !above_top.is_finite() {
+            return None;
+        }
+        SKY_ENTRY_Y_BITS.store(above_top.to_bits(), Ordering::Relaxed);
+        Some(Self { above_top, zoom })
     }
 
     /// Draw a descending shell along the barrage's original straight-line approach.

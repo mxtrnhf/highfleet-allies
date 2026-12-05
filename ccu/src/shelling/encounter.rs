@@ -91,13 +91,15 @@ const MAX_IN_FLIGHT: usize = 48;
 /// Ceiling on the real shells one raid spawns. A barrage of thousands of rounds at close range
 /// would otherwise resolve every round as a hit; the surplus is dropped and logged.
 const MAX_REAL_SHELLS: u32 = 240;
-/// Distance from the aim point to the spawn point of a real shell, in world units. At the
-/// vanilla 700 u/s muzzle speed this is roughly two seconds of visible descent.
-const SHELL_SPAWN_DISTANCE: f32 = 1_300.0;
-/// Sideways scatter of the spawn point, so two shells of one salvo do not share a path.
-const SHELL_SPAWN_SCATTER: f32 = 60.0;
-/// Muzzle speed the spawn distance is turned into a flight time with.
-const SHELL_NOMINAL_SPEED: f64 = 700.0;
+/// How far above the aim point a shell spawns when the framed viewport is not known yet. The
+/// camera leaves at least 1,200 world units of sky above the ground, so this is always off screen.
+const SHELL_FALLBACK_RISE: f32 = 1_600.0;
+/// Sideways scatter of the entry point, so two shells of one salvo do not share a path.
+const SHELL_SPAWN_SCATTER: f32 = 120.0;
+/// Shortest and longest pause between two real shells. The gap shrinks as the barrage resolves
+/// more shells, so a heavy barrage stays watchable without dragging on.
+const REAL_SHELL_GAP_MAX: f64 = 0.22;
+const REAL_SHELL_GAP_MIN: f64 = 0.05;
 /// Fraction of a module's radius a shell may be aimed away from its centre.
 const AIM_JITTER_SHARE: f32 = 0.6;
 /// After the last shell lands, let secondary explosions, fires and sinking play out.
@@ -189,6 +191,8 @@ struct Raid {
     intensity: f32,
     random: u64,
     next_at: f64,
+    /// Earliest moment the next real shell may be spawned.
+    next_real_at: f64,
     time: f64,
     finish_at: Option<f64>,
     closing: Option<Closing>,
@@ -572,6 +576,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         intensity: ground_left as f32 / MAX_GROUND_ROUNDS as f32,
         random: volume.seed.rotate_right(23).max(1),
         next_at: f64::INFINITY,
+        next_real_at: f64::NEG_INFINITY,
         time: now,
         finish_at: None,
         closing: None,
@@ -985,9 +990,10 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         return None;
     }
     let ranging = raid.ground_scheduled < RANGING_GROUND_ROUNDS && ground_left > 0;
-    // Real shells keep their share of the cadence whatever the cosmetic budget is.
-    let real_chance = if ranging || ground_left == 0 {
-        f64::from(real_left != 0)
+    // Real shells keep their share of the cadence whatever the cosmetic budget is, and they never
+    // follow each other closer than the spacing below.
+    let real_chance = if ranging || ground_left == 0 || now < raid.next_real_at {
+        f64::from(real_left != 0 && now >= raid.next_real_at)
     } else {
         f64::from(real_left) / f64::from(real_left + ground_left)
     };
@@ -996,6 +1002,10 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         .scheduled_shells
         .is_multiple_of(WHISTLE_EVERY_NTH_SHELL);
     if raid.sample() < real_chance && spawn_real_shell(raid, now) {
+        // Space the real shells out: a few shells land far apart, a heavy barrage tightens up.
+        let gap =
+            (6.0 / (f64::from(real_left) + 6.0)).clamp(REAL_SHELL_GAP_MIN, REAL_SHELL_GAP_MAX);
+        raid.next_real_at = now + gap * (0.8 + 0.4 * raid.sample());
         // A real shell is drawn and detonated by the game; only its whistle is ours.
         let depth = Depth::Near;
         raid.space_next_launch(now);
@@ -1091,21 +1101,21 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
         (raid.sample() as f32 - 0.5) * radius * AIM_JITTER_SHARE,
     ];
     let target = [position[0] + jitter[0], position[1] + jitter[1]];
+    // Enter from just above the framed viewport, on the same line the cosmetic tracers use, so a
+    // real shell and a miss of the same salvo read as one battery.
+    let top = presentation::sky_entry_y()
+        .filter(|&top| top < target[1] - SHELL_FALLBACK_RISE * 0.5)
+        .unwrap_or(target[1] - SHELL_FALLBACK_RISE);
+    let rise = target[1] - top;
     let [offset_x, offset_y] = approach_offset(raid.incoming_direction);
-    let length = offset_x.hypot(offset_y);
-    if length <= 0.0 {
+    if offset_y >= 0.0 {
         raid.shells[index] -= 1;
         return false;
     }
-    let unit = [offset_x / length, offset_y / length];
-    let perpendicular = [-unit[1], unit[0]];
-    let distance = SHELL_SPAWN_DISTANCE * (0.9 + 0.25 * raid.sample() as f32);
     let sideways = (raid.sample() as f32 - 0.5) * 2.0 * SHELL_SPAWN_SCATTER;
-    let origin = [
-        target[0] + unit[0] * distance + perpendicular[0] * sideways,
-        target[1] + unit[1] * distance + perpendicular[1] * sideways,
-    ];
-    let flight = f64::from(distance) / SHELL_NOMINAL_SPEED;
+    let origin = [target[0] + offset_x * (rise / -offset_y) + sideways, top];
+    // The same descent time as a cosmetic shell, so both read at one speed on screen.
+    let flight = FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS;
     // The shell is spent either way, so a failed spawn can never stall the barrage.
     raid.shells[index] -= 1;
     if shell::spawn(origin, target, flight).is_none() {

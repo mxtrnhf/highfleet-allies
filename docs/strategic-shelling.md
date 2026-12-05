@@ -70,7 +70,14 @@ ship from that ship's hull size and the firing distance, then spawns those
 shells as **real 180 mm HE shells** (`shelling/shell.rs`). Each one is aimed at
 a live module of its ship, offset by a fraction of that module's radius, so a
 salvo walks across the hull instead of every shell going for the centre. The
-shells come down along the barrage's approach direction from above the frame.
+shells enter on the same line as the cosmetic tracers, from just above the
+framed viewport (`sky_entry_y`, captured on the battle render seam), and take
+the same 0.6 s to come down, so real and cosmetic rounds of one salvo read as
+one battery. Their launch speed is therefore several times the vanilla 700 u/s
+muzzle speed; `speedFactor` carries it. Real shells are spaced apart: at least
+0.05 s and up to 0.22 s between two of them, tightening as the barrage resolves
+more shells, and each entry point is scattered sideways by up to 120 world units
+so two shells never share a path.
 From there the game's own rules do the work: a shell arms after about 20 world
 units of flight, detonates on contact, and its blast runs the stock
 `Body_AreaDamageFromBlast` pass. Modules burn, break off and sink in real time.

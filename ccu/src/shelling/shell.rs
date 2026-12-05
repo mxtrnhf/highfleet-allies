@@ -308,7 +308,9 @@ pub(super) unsafe fn spawn(origin: Point, target: Point, flight_seconds: f64) ->
         (velocity[1] / magnitude) as f32,
     ];
     let speed_factor = magnitude / speed;
-    if !(0.05..=4.0).contains(&speed_factor) {
+    // The raid launches from above the frame and wants the same on-screen descent as its cosmetic
+    // shells, which is several times the vanilla muzzle speed.
+    if !(0.05..=8.0).contains(&speed_factor) {
         return None;
     }
 

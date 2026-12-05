@@ -1,3 +1,13 @@
+# 0.3.1
+
+- Real shells now enter from just above the framed viewport, on the same line as
+  the cosmetic tracers, and take the same 0.6 s to come down, so real and fake
+  rounds of one salvo read as one battery. Their launch speed is several times
+  the vanilla muzzle speed to cover the frame in that time.
+- Real shells are spaced apart: 0.05 s to 0.22 s between two of them, tightening
+  as the barrage resolves more shells, and each entry point is scattered sideways
+  so two shells never share a path.
+
 # 0.3.0
 
 - Shelling range is now a flat 100 km. Altitude no longer extends it.
