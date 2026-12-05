@@ -130,6 +130,9 @@ pub(super) struct Bombardment {
     pub rounds: u32,
     /// Firing distance in kilometres; the per-ship hit chance is resolved from it and the hulls.
     pub distance_km: f32,
+    /// Fire-control multiplier fixed by the map order. The tactical raid reuses it so the visible
+    /// shell count matches the preview.
+    pub hit_multiplier: f64,
     pub seed: u64,
     /// Horizontal incoming side from the firing fleet's strategic bearing (-1.0 = left, +1.0 = right).
     pub incoming_direction: f32,
@@ -522,8 +525,13 @@ unsafe extern "C" fn after_setup() -> u8 {
         .iter()
         .map(|hull| hull.map_or(0.0, Hull::size_m))
         .collect();
-    let mut shells =
-        estimate::shells_on_ships(volume.seed, volume.rounds, volume.distance_km, &sizes);
+    let mut shells = estimate::shells_on_ships(
+        volume.seed,
+        volume.rounds,
+        volume.distance_km,
+        &sizes,
+        volume.hit_multiplier,
+    );
     let resolved: u32 = shells.iter().sum();
     if resolved > MAX_REAL_SHELLS {
         for count in &mut shells {
@@ -547,9 +555,10 @@ unsafe extern "C" fn after_setup() -> u8 {
         strike::preserve_garrison_damage(ship);
     }
     log::info!(
-        "CCU: shelling barrage plan: {} rounds at {:.0} km, {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull sizes {sizes:?} m",
+        "CCU: shelling barrage plan: {} rounds at {:.0} km (fire control x{:.2}), {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull sizes {sizes:?} m",
         volume.rounds,
         volume.distance_km,
+        volume.hit_multiplier,
         planned,
         defenders.len(),
         ground_left,

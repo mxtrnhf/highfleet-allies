@@ -1,3 +1,10 @@
+# 0.3.3
+
+- Shelling now uses the firing fleet's ground radar picture. When the fleet's radar is on,
+  ground mode is set, and the target city lies inside the FCR tracking range (and inside the
+  selected sector when sector mode is active), each shell's hit chance is multiplied by 1.25.
+  The preview and the tactical raid use the same multiplier.
+
 # 0.3.2
 
 - Real shells now fly at the engine's actual projectile speed limit. Box2D clamps

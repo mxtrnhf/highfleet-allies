@@ -37,16 +37,26 @@ metres and inversely proportional to the firing distance in kilometres. This
 is a **balance proposal**, not measured ballistics:
 
 ```latex
-p = \min\left(1,\; 0.02 \cdot \frac{L}{D}\right)
+p = \min\left(1,\; 0.02 \cdot M \cdot \frac{L}{D}\right)
 ```
 
-`L` is the target hull's longer bounding-box side in metres and `D` the firing
-distance in kilometres. One world unit is treated as one metre: the game never
+`L` is the target hull's longer bounding-box side in metres, `D` the firing
+distance in kilometres, and `M` the fire-control multiplier. One world unit is
+treated as one metre: the game never
 shows a length in metres, and 1 unit ≈ 1 m is the scale that makes world
 gravity (9.82 u/s²) and the ships' airspeeds physical. With the current
 coefficient a 120 m hull takes about 2.4 shells per 100 rounds at 100 km, 4.8 at
 50 km and 24 at 10 km, and the chance saturates at about 2.4 km. A 264 m hull
 takes about 10.6 shells per 100 rounds at 50 km and a 50 m hull about 2.
+
+The fleet's ground radar sets `M`. It is `1` normally and `1.25` when the firing
+fleet has a working fire-control radar (`teleTracking` above zero), the radar is
+on, ground mode is set, the target city is inside the FCR tracking range, and
+the city is inside the selected sector when sector mode is active. A pure radio
+radar gives detection but no tracking, so it does not earn the bonus. The preview
+marks a bonus with `| FCR`; the tactical raid resolves the same multiplier, so
+the visible shell count matches the preview. This is a flat balance value, not a
+measured radar improvement.
 
 The map preview is a **generic estimate**: it assumes the 120 m reference hull
 and says so in the label. The real count is resolved once the raid has loaded
@@ -354,6 +364,11 @@ cities alone.
   should increase with rounds while ETA stays the same and matches the first map burst.
   The label must say the count is for the 120 m reference hull. Change the
   distance and check a target just inside and outside the 100 km range.
+- With an FCR fleet, turn the radar on, set ground mode, and pick a city inside
+  the tracking range: the preview should show `| FCR` and about 25% more expected
+  hits. Turn ground mode off or move the city outside the tracking range and the
+  marker and bonus should disappear. With sector mode on, a city outside the
+  selected sector must not get the bonus.
 - Press **FIRE** while the fleet is moving. Change its orders or altitude
   and confirm they still work. The countdown must advance with time
   compression and the gunfire must stop when another fleet is selected.

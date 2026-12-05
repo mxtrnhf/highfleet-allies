@@ -65,6 +65,21 @@ const CALIBER_180_MM: i32 = 25;
 const MAP_POSITION: usize = 0x150;
 const MAP_ALTITUDE: usize = 0x168;
 const ESCADRA_READ_SPAN: usize = MAP_ALTITUDE + size_of::<f32>();
+// Escadra radar and sensor block. `radarOn` is written by UpdateStrategicFleet from the fleet
+// radar maximum and `radarMode` (1 off, 2 short pulse, 3 continuous). `teleRadar`/`teleTracking`
+// are the `MAXSS` aggregates over ships; the radar scope draws `teleRadar` and
+// `Escadra_UpdateRadarContacts` uses `teleTracking` for high-quality intel. See
+// hf_notes/docs/findings/ships/sensors-and-crew.md.
+const MAP_RADAR_ON: usize = 0x42c;
+const MAP_RADAR_SECTOR: usize = 0x44c;
+const MAP_RADAR_SECTOR_ON: usize = 0x450;
+const MAP_RADAR_GROUND_ON: usize = 0x451;
+const MAP_TELE_RADAR: usize = 0x4d0;
+const MAP_TELE_TRACKING: usize = 0x4d4;
+const ESCADRA_RADAR_SPAN: usize = MAP_TELE_TRACKING + size_of::<f32>();
+/// Half-width of the ground-radar sector, matching the 0.5 rad test in
+/// `Escadra_UpdateRadarContacts` (`0x1401ba7ab`) and the sweep bounce in `MapMode_DrawRadarSweep`.
+const RADAR_SECTOR_HALF_ANGLE: f32 = 0.5;
 // GetPropertyLinkedObject inspects the Property's +0x100/+0x108 child-list header.
 const LIVE_PROPERTY_SPAN: usize = offset_of!(Node, children) + size_of::<ShipProperties>();
 // FireGun (0x140032f4a) reads the mount's RPM here, immediately beyond the modeled prefix.
@@ -148,6 +163,62 @@ struct Fleet {
     identity: (usize, i64),
     position: [f32; 2],
     battery: Battery,
+    radar: Radar,
+}
+
+/// Scalar snapshot of the fleet's map radar. Only game-owned fields are copied; no pointer or
+/// reference outlives the read. A pure radio contributes to `detection_range_km`; an FCR also
+/// contributes to `fcr_range_km` through its tracking stat.
+#[derive(Clone, Copy, Default)]
+struct Radar {
+    on: bool,
+    ground_on: bool,
+    sector_on: bool,
+    sector_angle: f32,
+    detection_range_km: f32,
+    fcr_range_km: f32,
+}
+
+impl Radar {
+    /// The fire-control multiplier for a target. A town must be inside the fleet's ground-mode
+    /// FCR picture: radar on, ground mode set, FCR tracking range present, and inside the selected
+    /// sector when sector mode is active.
+    fn hit_multiplier(&self, origin: [f32; 2], target: [f32; 2]) -> f64 {
+        if !self.on || !self.ground_on {
+            return 1.0;
+        }
+        // `teleRadar` is the scope/detection radius and `teleTracking` the FCR radius. Both are
+        // kilometres on the strategic map; FCR parts carry equal radar and tracking, but a modded
+        // part may differ, so the smaller of the two still bounds the picture.
+        let range = self.fcr_range_km.min(self.detection_range_km).max(0.0);
+        if range <= 0.0 {
+            return 1.0;
+        }
+        let dx = target[0] - origin[0];
+        let dy = target[1] - origin[1];
+        let distance = dx.hypot(dy);
+        if !distance.is_finite() || distance > range {
+            return 1.0;
+        }
+        if self.sector_on {
+            // Mirror Escadra_UpdateRadarContacts: it compares `radarSector - -atan2(-dx, -dy)`
+            // against the half-width, so the pass test is `abs(radarSector + bearing) <= 0.5`.
+            let bearing = (-dx).atan2(-dy);
+            if (self.sector_angle + bearing).abs() > RADAR_SECTOR_HALF_ANGLE {
+                return 1.0;
+            }
+        }
+        estimate::RADAR_HIT_MULTIPLIER
+    }
+}
+
+/// Clamp a scalar radar range field into a non-negative kilometre value.
+fn finite_km(value: f32) -> f32 {
+    if value.is_finite() {
+        value.max(0.0)
+    } else {
+        0.0
+    }
 }
 
 #[derive(Default)]
@@ -194,6 +265,9 @@ struct Barrage {
     /// Firing distance in kilometres, fixed when the order is given. The raid resolves the real
     /// shell count from it and the defenders' hull sizes.
     distance_km: f32,
+    /// Fire-control multiplier fixed when the order is given; the tactical raid resolves its
+    /// per-ship chances with the same value.
+    hit_multiplier: f64,
     /// Map-display hit chance for the reference hull; the raid does not consume it.
     hit_chance: f64,
     effective_hits: u32,
@@ -335,7 +409,7 @@ unsafe extern "C" fn test_preview(distance_km: f32, rounds: u32, out: *mut Shell
     if out.is_null() || !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
         return 0;
     }
-    let Some(solution) = estimate::estimate(distance_km, rounds) else {
+    let Some(solution) = estimate::estimate(distance_km, rounds, 1.0) else {
         return 0;
     };
     let range_km = estimate::range_km();
@@ -409,6 +483,7 @@ unsafe extern "C" fn test_start(
             seed,
             incoming_direction,
             target_side,
+            hit_multiplier: 1.0,
         },
     )
     .into()
@@ -632,13 +707,22 @@ unsafe fn fleet_ships(fleet: usize) -> Option<Vec<usize>> {
 /// and its property links remain owned by the game and valid for this synchronous read.
 unsafe fn selected_fleet() -> Option<Fleet> {
     let fleet: usize = read(PLAYER_ESCADRA);
-    if !plausible(fleet) || !readable_span(fleet, ESCADRA_READ_SPAN) {
+    if !plausible(fleet) || !readable_span(fleet, ESCADRA_RADAR_SPAN) {
         return None;
     }
     let position: [f32; 2] = read(fleet + MAP_POSITION);
     if !position.iter().all(|coordinate| coordinate.is_finite()) {
         return None;
     }
+    let sector_angle: f32 = read(fleet + MAP_RADAR_SECTOR);
+    let radar = Radar {
+        on: read::<f32>(fleet + MAP_RADAR_ON) != 0.0,
+        ground_on: read::<u8>(fleet + MAP_RADAR_GROUND_ON) != 0,
+        sector_on: read::<u8>(fleet + MAP_RADAR_SECTOR_ON) != 0 && sector_angle.is_finite(),
+        sector_angle,
+        detection_range_km: finite_km(read(fleet + MAP_TELE_RADAR)),
+        fcr_range_km: finite_km(read(fleet + MAP_TELE_TRACKING)),
+    };
     let mut battery = Battery::default();
     for ship in fleet_ships(fleet)? {
         if !is_ship(ship) {
@@ -658,6 +742,7 @@ unsafe fn selected_fleet() -> Option<Fleet> {
         identity: (fleet, read(fleet + offset_of!(Node, id))),
         position,
         battery,
+        radar,
     })
 }
 
@@ -783,10 +868,11 @@ pub(crate) unsafe fn tick() {
             barrage.effective_hits = effective.len() as u32;
             barrage.start_clock = Some(clock);
             log::info!(
-                "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits at {:?}",
+                "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits (x{:.2} fire control) at {:?}",
                 barrage.firing_seconds / 60.0,
                 barrage.rounds, battery.mounts, battery.barrels,
-                f64::from(barrage.rounds) * barrage.hit_chance, barrage.city,
+                f64::from(barrage.rounds) * barrage.hit_chance,
+                barrage.hit_multiplier, barrage.city,
             );
             visual::begin(
                 barrage.origin,
@@ -822,6 +908,7 @@ pub(crate) unsafe fn tick() {
                     } else {
                         1.0
                     },
+                    hit_multiplier: barrage.hit_multiplier,
                 };
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
@@ -967,7 +1054,8 @@ pub(crate) unsafe fn tick() {
                         return "0 ROUNDS | SELECT AN AMOUNT".into();
                     }
                     let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-                    match estimate(distance, rounds) {
+                    let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+                    match estimate(distance, rounds, hit_multiplier) {
                         Some(Estimate::OutOfRange {
                             distance_km,
                             range_km,
@@ -988,12 +1076,14 @@ pub(crate) unsafe fn tick() {
                             } else {
                                 String::new()
                             };
+                            let fire_control = if hit_multiplier > 1.0 { " | FCR" } else { "" };
                             format!(
-                                "{} HGBB | ETA {:.1}M | {:.1} HITS ON {reference:.0}M SHIP{}",
+                                "{} HGBB | ETA {:.1}M | {:.1} HITS ON {reference:.0}M SHIP{}{}",
                                 rounds,
                                 first_impact_minutes,
                                 expected_hits,
                                 chance,
+                                fire_control,
                                 reference = estimate::REFERENCE_SHIP_M,
                             )
                         }
@@ -1281,7 +1371,11 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             return true;
         }
         let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-        if !matches!(estimate(distance, rounds), Some(Estimate::InRange { .. })) {
+        let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+        if !matches!(
+            estimate(distance, rounds, hit_multiplier),
+            Some(Estimate::InRange { .. })
+        ) {
             menu.notice(now, "OUT OF RANGE");
             return true;
         };
@@ -1295,7 +1389,8 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             return true;
         };
         let firing_seconds = fleet.battery.firing_seconds(rounds);
-        let hit_chance = estimate::round_hit_chance(distance, estimate::REFERENCE_SHIP_M);
+        let hit_chance =
+            estimate::round_hit_chance(distance, estimate::REFERENCE_SHIP_M, hit_multiplier);
         let seed = clock.to_bits()
             ^ (fleet.identity.1 as u64).rotate_left(17)
             ^ u64::from(city[0].to_bits()).rotate_left(32)
@@ -1312,6 +1407,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             rounds,
             spent_rounds: 0,
             distance_km: distance,
+            hit_multiplier,
             hit_chance,
             effective_hits: 0,
             next_report: Instant::now() + WallDuration::from_millis(sound::shelling_prelude_ms()),
