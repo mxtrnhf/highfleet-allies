@@ -92,6 +92,10 @@ const BUILD_AMMO_REGISTER: usize = 0x1_401c_bb30;
 /// Where `supplyRoom` places the register: `Gui_BuildAmmoPurchasePanel(gui, {800, 650})`.
 const REGISTER_SCREEN_POS: [f32; 2] = [800.0, 650.0];
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
+// `supplyRoom`'s first 16 bytes (`mov rax,rsp`, three register saves and
+// `push rbp`) are replayed verbatim before the HGBB-record callback. The
+// `push rbp` leaves RSP 16-byte aligned for the call bridge.
+const SUPPLY_ROOM_ENTRY_STOLEN: usize = 16;
 const PROFILE_ADD_ITEM: usize = 0x1_4029_3cf0;
 const PROFILE_REMOVE_ITEM: usize = 0x1_4029_3ad0;
 const PROFILE_GET_ITEM_COUNT: usize = 0x1_4028_c460;
@@ -177,6 +181,19 @@ fn install_res_block(marker: &[u8], block: &[u8], name: &str) {
 /// # Safety
 /// Serialized initialization against the verified Steam 1.163 image.
 pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
+    // The vanilla register build runs before `SHOP_BUILD_SEAM`. A campaign
+    // saved with an HGBB profile item would index past the ammo vector on the
+    // first supplies entry, so create the record at room entry instead.
+    session
+        .patch_call(
+            SUPPLY_ROOM,
+            ensure_hgbb_record as *const (),
+            SUPPLY_ROOM_ENTRY_STOLEN,
+            true,
+            ReturnType::None,
+        )
+        .map_err(|error| error.to_string())?;
+
     let mut build = Trampoline::new();
     build.absolute_call(SHOW_CURSOR_TOOLTIP as *const ());
     build.preserved_call(
@@ -191,6 +208,18 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .map_err(|error| error.to_string())?;
 
     Ok(())
+}
+
+/// Creates the HGBB ammo record before the vanilla supplies register reads the
+/// profile's saved `ITEM_HGBB` entry. Without it, the saved index points past
+/// the live ammo vector and `Gui_BuildAmmoPurchasePanel` copies a garbage
+/// `item_name` length, throwing an unhandled `std::length_error`.
+///
+/// # Safety
+/// Runs at the game-thread `supplyRoom` entry with the ammo table loaded and a
+/// live campaign profile.
+unsafe extern "C" fn ensure_hgbb_record() {
+    let _ = ensure_ammo_record();
 }
 
 /// # Safety

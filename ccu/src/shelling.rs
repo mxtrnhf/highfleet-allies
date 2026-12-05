@@ -755,6 +755,7 @@ pub(crate) unsafe fn tick() {
         }
         return;
     }
+    crate::objective_text::clear_of_hud();
     let active = map_ready();
     let Ok(mut menu) = MENU.try_lock() else {
         return;

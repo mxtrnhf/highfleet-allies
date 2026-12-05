@@ -1,3 +1,32 @@
+# 0.2.94
+
+- Cities that already carry HGBB stock get the name-keyed marker on entry, so
+  selling a city out and returning no longer restocks it after the key change.
+
+# 0.2.93
+
+- Fixed the crash on entering the supplies room with a saved HGBB item. The
+  vanilla ammo register is built before CCU's `supplyRoom` seam, so a profile
+  carrying `ITEM_HGBB` indexed an ammo record that did not exist in this
+  session; `Gui_BuildAmmoPurchasePanel` then copied a garbage string length and
+  `CopyString` threw an unhandled `std::length_error`. The record is now created
+  at `supplyRoom` entry, before the register.
+- Fixed per-city HGBB stock collapsing to one city. The stock marker was keyed
+  by the level seria name at `Location + 0x288`, which is
+  `City_generated.seria` for every generated city, so only the first visited
+  city was ever stocked. It is keyed by the city's `Node::name` again.
+
+# 0.2.92
+
+- Raised the terminal objective-text nudge from 20 to 23 GUI units.
+
+# 0.2.91
+
+- The terminal objective list (`TERMINAL_SCORES`, whose heading is
+  `TERMINAL_TARKHANS`) is nudged 20 GUI units down so the cockpit HUD no
+  longer covers "ВСТРЕТИТЬСЯ С ТАРХАНАМИ:". The nudge is idempotent and
+  reapplied whenever the terminal rebuilds the element.
+
 # 0.2.75
 
 # 0.2.90

@@ -14,6 +14,7 @@ use hf_mod_support::{
 
 mod hgbb_shop;
 mod hgbb_stock;
+mod objective_text;
 mod shelling;
 mod sound;
 

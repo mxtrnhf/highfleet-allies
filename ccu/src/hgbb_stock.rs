@@ -8,6 +8,7 @@ use highfleet::{general::EscadraString, v1_163::profile::Profile};
 use crate::{
     memory::readable_span,
     native::{plausible, read, GetProfileFn, GET_PROFILE},
+    native_layout::Node,
 };
 
 pub(crate) const CRATE_ROUNDS: u32 = 250;
@@ -16,9 +17,9 @@ pub(crate) const CRATE_PRICE: i32 = 1;
 pub(crate) const SHOP_CRATES: u32 = 50;
 // Shop stock lives in the city's own native item list, so the game's save
 // keeps it and every city has its own offering. Only a "this city was already
-// stocked" marker is ours, keyed by a hash of the city's saved level seria
-// name. `CURRENT_LOCATION` is a Location, not a Node: its item list is at
-// +0x338 and its seria name at +0x288 (`LoadCity_`, `supplyRoom`).
+// stocked" marker is ours, keyed by a hash of the city name because the
+// location id is assigned again on load. `CURRENT_LOCATION` is a `Location`,
+// whose `Node::name` is the stable, unique city name.
 const SHOP_KEY: &str = "CCU_HGBB_SHOP";
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 const SHIP_GET_AMMO_COUNT: usize = 0x1_400f_0060;
@@ -27,9 +28,6 @@ const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
 /// Native calls take a C string; a `&str` pointer is not terminated and made
 /// `FindAmmoIndex` miss the record.
 pub(crate) const HGBB_ITEM: &CStr = c"ITEM_HGBB";
-/// `Location` seria name: an MSVC string with its buffer at +0x288, length at
-/// +0x298 and capacity at +0x2a0, as `LoadCity_` reads it.
-const LOCATION_SERIA_NAME: usize = 0x288;
 const LOCATION_KEY_PREFIX: &str = "HB_";
 const LOCATION_KEY_DIGITS: usize = 11;
 const KEY_DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
@@ -48,6 +46,7 @@ const TRIGGER_VALUE: usize = 0x30;
 
 const _: () = {
     assert!(LOCATION_KEY_PREFIX.len() + LOCATION_KEY_DIGITS <= 15);
+    assert!(offset_of!(Node, name) == 0xc8);
     assert!(offset_of!(Profile, cash) == 0x2a8);
     assert!(offset_of!(Profile, trigger) == 0x3f0);
     assert!(size_of::<EscadraString>() == 0x20 && STOCK_KEY.len() <= 15);
@@ -154,24 +153,26 @@ unsafe fn stored_count(value: *const f32, limit: u32) -> Option<u32> {
     (count >= 0.0 && count <= limit as f32 && count.fract() == 0.0).then_some(count as u32)
 }
 
-/// Read the current city's saved level seria name as UTF-8.
+/// Read the current city's `Node::name` as UTF-8.
 ///
-/// `CURRENT_LOCATION` is a `Location`, whose seria name sits at +0x288 with the
-/// usual MSVC string layout; it is saved with the campaign, so it identifies a
-/// city across sessions.
+/// `CURRENT_LOCATION` is a `Location`; its `Node` prefix carries the city name
+/// (UR, HATTUSA, ...), which is stable across sessions and unique per city. The
+/// level seria name at +0x288 is `City_generated.seria` for every generated
+/// city, so it cannot identify a city.
 ///
 /// # Safety
 /// `location` is the live supplies location on the game thread.
-unsafe fn location_seria_name(location: usize) -> String {
-    let length = read::<u64>(location + LOCATION_SERIA_NAME + 0x10) as usize;
+unsafe fn location_name(location: usize) -> String {
+    let offset = offset_of!(Node, name);
+    let length = read::<u64>(location + offset + 0x10) as usize;
     if length == 0 || length > 64 {
         return String::new();
     }
-    let capacity = read::<u64>(location + LOCATION_SERIA_NAME + 0x18);
+    let capacity = read::<u64>(location + offset + 0x18);
     let pointer = if capacity > 15 {
-        read::<usize>(location + LOCATION_SERIA_NAME)
+        read::<usize>(location + offset)
     } else {
-        location + LOCATION_SERIA_NAME
+        location + offset
     };
     if !plausible(pointer) || !readable_span(pointer, length) {
         return String::new();
@@ -183,8 +184,8 @@ unsafe fn location_seria_name(location: usize) -> String {
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
-/// Per-city stock key: a hash of the city's seria name, in the same trigger map
-/// the campaign stock uses. Falls back to the campaign-wide key when the name is
+/// Per-city stock key: a hash of the city name, in the same trigger map the
+/// campaign stock uses. Falls back to the campaign-wide key when the name is
 /// unavailable, so the stock still persists.
 ///
 /// # Safety
@@ -194,7 +195,7 @@ unsafe fn shop_key() -> Option<String> {
     if !plausible(location) {
         return Some(SHOP_KEY.to_string());
     }
-    let name = location_seria_name(location);
+    let name = location_name(location);
     if name.is_empty() {
         return Some(SHOP_KEY.to_string());
     }
@@ -254,11 +255,18 @@ pub(crate) unsafe fn ensure_city_stocked() {
         return;
     }
     let stock = city_stock();
+    let Some(key) = shop_key() else { return };
     if stock > 0 {
+        // A city stocked before the key change has no name-keyed marker yet.
+        // Record it now so selling out does not restock the city later.
+        if trigger_value(profile, &key, false).flatten().is_none() {
+            if let Some(marker) = trigger_value(profile, &key, true).flatten() {
+                marker.write_unaligned(1.0);
+            }
+        }
         log::info!("CCU: HGBB this city already offers {stock} crates");
         return;
     }
-    let Some(key) = shop_key() else { return };
     if trigger_value(profile, &key, false).flatten().is_some() {
         log::info!("CCU: HGBB this city was stocked before ({key}); not restocking");
         return;
