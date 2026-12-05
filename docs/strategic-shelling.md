@@ -71,13 +71,15 @@ shells as **real 180 mm HE shells** (`shelling/shell.rs`). Each one is aimed at
 a live module of its ship, offset by a fraction of that module's radius, so a
 salvo walks across the hull instead of every shell going for the centre. The
 shells enter on the same line as the cosmetic tracers, from just above the
-framed viewport (`sky_entry_y`, captured on the battle render seam), and take
-the same 0.6 s to come down, so real and cosmetic rounds of one salvo read as
-one battery. Their launch speed is therefore several times the vanilla 700 u/s
-muzzle speed; `speedFactor` carries it. Real shells are spaced apart: at least
-0.05 s and up to 0.22 s between two of them, tightening as the barrage resolves
-more shells, and each entry point is scattered sideways by up to 120 world units
-so two shells never share a path.
+framed viewport (`sky_entry_y`, captured on the battle render seam), and cross
+the frame at the engine's projectile speed limit: Box2D clamps every body to
+2.0 m per 0.02 s step (`b2Island_Solve`, `0x140323be0`), i.e. 2000 world units/s,
+so asking for more just gets capped. Both the real shells and the cosmetic
+tracers therefore derive their descent from that ceiling, and the frame is
+zoomed so the sky above the ships is short enough for the crossing to stay
+quick. Real shells are spaced apart: at least 0.05 s and up to 0.22 s between two
+of them, tightening as the barrage resolves more shells, and each entry point is
+scattered sideways by up to 120 world units so two shells never share a path.
 From there the game's own rules do the work: a shell arms after about 20 world
 units of flight, detonates on contact, and its blast runs the stock
 `Body_AreaDamageFromBlast` pass. Modules burn, break off and sink in real time.

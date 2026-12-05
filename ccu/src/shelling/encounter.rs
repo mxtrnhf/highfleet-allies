@@ -114,11 +114,14 @@ const WARNING_IMPACT_SECONDS: f64 = INCOMING_WHISTLE_SECONDS - 0.5;
 /// shell enters the viewport for the final 0.6 s, landing as the cue ends.
 const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
 const AFTERMATH_SECONDS: f64 = 1.8;
-// Tactical raid tracer descent duration (seconds from top of sky to impact).
-// Increase FLIGHT_SECONDS_BASE for slower, more readable descending shells; decrease for faster shells.
-// The warning round uses the base descent but a fixed whistle-synced impact time.
-const FLIGHT_SECONDS_BASE: f64 = 0.60;
-const FLIGHT_JITTER_SECONDS: f64 = 0.12;
+// Tactical raid tracer descent. A shell cannot exceed the Box2D per-step translation clamp
+// (2.0 m per 0.02 s step = 100 m/s = 2000 world units/s, `b2Island_Solve` 0x140323be0), so both
+// the real shells and the cosmetic tracers are driven at that ceiling. The descent is then the
+// path length divided by this speed, not a fixed duration.
+const SHELL_MAX_SPEED: f64 = 2_000.0;
+const FLIGHT_SECONDS_MIN: f64 = 0.30;
+const FLIGHT_SECONDS_MAX: f64 = 1.20;
+const FLIGHT_JITTER_SECONDS: f64 = 0.05;
 /// Repeating salvo-size rhythm: single ranging round, followed by heavy overlapping battery volleys.
 const SALVO_PATTERN: [u8; 7] = [1, 4, 6, 3, 7, 5, 6];
 
@@ -908,14 +911,15 @@ unsafe fn barrage_tick(now: f64) -> u8 {
                 .frame
                 .as_ref()
                 .map_or(point, |frame| frame.depth_point(point, depth, &raid.hulls));
+            let descent = descent_seconds(sky_top(point), point, raid.incoming_direction);
             raid.flights.push(Flight {
                 near_miss,
                 opening: true,
                 depth,
                 point,
-                // Same descent time as every other shell; the round waits above
+                // Same descent speed as every other shell; the round waits above
                 // the viewport while the whistle plays.
-                fired_at: impact_at - FLIGHT_SECONDS_BASE,
+                fired_at: impact_at - descent,
                 lands_at: impact_at,
                 cue,
             });
@@ -1029,15 +1033,17 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         .frame
         .as_ref()
         .map_or(point, |frame| frame.depth_point(point, depth, hulls));
-    // A whistling shell keeps the normal visible descent but lands when the
-    // 3.44 s cue ends, so it waits above the viewport until the last 0.6 s.
+    // At the engine's shell speed ceiling, like the real shells. A whistling
+    // round keeps that descent but lands when the 3.44 s cue ends, so it waits
+    // above the viewport until the last stretch.
+    let descent = descent_seconds(sky_top(point), point, raid.incoming_direction);
     let (fired_at, lands_at) = if whistle {
         let lands_at = now + INCOMING_WHISTLE_SECONDS;
-        (lands_at - FLIGHT_SECONDS_BASE, lands_at)
+        (lands_at - descent, lands_at)
     } else {
         (
             now,
-            now + FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS,
+            now + descent + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS,
         )
     };
     let cue = raid.roll();
@@ -1054,11 +1060,36 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
     whistle.then_some(depth)
 }
 
+/// World y just above the framed viewport for a shell aimed at `target`.
+///
+/// Before the first battle draw there is no captured top edge, so a fixed rise well above the
+/// frame is used; it is always off screen.
+fn sky_top(target: Point) -> f32 {
+    presentation::sky_entry_y()
+        .filter(|&top| top < target[1] - 200.0)
+        .unwrap_or(target[1] - SHELL_FALLBACK_RISE)
+}
+
+/// Longest possible descent: the path from the frame top to `target`, at the engine's shell
+/// speed ceiling. Both real shells and cosmetic tracers use this, so they read at one speed.
+fn descent_seconds(top: f32, target: Point, direction: f32) -> f64 {
+    let rise = (target[1] - top).max(1.0);
+    let [offset_x, offset_y] = approach_offset(direction);
+    let drift = if offset_y < 0.0 {
+        offset_x * (rise / -offset_y)
+    } else {
+        0.0
+    };
+    let path = (drift * drift + rise * rise).sqrt();
+    (f64::from(path) / SHELL_MAX_SPEED).clamp(FLIGHT_SECONDS_MIN, FLIGHT_SECONDS_MAX)
+}
+
 /// Spawn one real 180 mm shell at the next defender that still has shells to take.
 ///
 /// The aim point is a live module of that ship, offset by a fraction of the module's radius, so
 /// the shells of one salvo walk across the hull instead of all striking the centre. The shell
-/// comes down along the barrage's approach direction from above the frame.
+/// comes down along the barrage's approach direction from above the frame, at the engine's speed
+/// ceiling.
 ///
 /// Returns false when no shell could be spawned; the round is then played as a ground miss.
 unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
@@ -1103,9 +1134,7 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     let target = [position[0] + jitter[0], position[1] + jitter[1]];
     // Enter from just above the framed viewport, on the same line the cosmetic tracers use, so a
     // real shell and a miss of the same salvo read as one battery.
-    let top = presentation::sky_entry_y()
-        .filter(|&top| top < target[1] - SHELL_FALLBACK_RISE * 0.5)
-        .unwrap_or(target[1] - SHELL_FALLBACK_RISE);
+    let top = sky_top(target);
     let rise = target[1] - top;
     let [offset_x, offset_y] = approach_offset(raid.incoming_direction);
     if offset_y >= 0.0 {
@@ -1114,8 +1143,8 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     }
     let sideways = (raid.sample() as f32 - 0.5) * 2.0 * SHELL_SPAWN_SCATTER;
     let origin = [target[0] + offset_x * (rise / -offset_y) + sideways, top];
-    // The same descent time as a cosmetic shell, so both read at one speed on screen.
-    let flight = FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS;
+    // At the engine's shell speed ceiling; the native speed jitter only delays a shell.
+    let flight = descent_seconds(top, target, raid.incoming_direction);
     // The shell is spent either way, so a failed spawn can never stall the barrage.
     raid.shells[index] -= 1;
     if shell::spawn(origin, target, flight).is_none() {

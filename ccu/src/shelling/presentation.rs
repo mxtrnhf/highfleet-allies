@@ -29,12 +29,15 @@ const GROUND_HEIGHT_AT: usize = 0x1_402e_e0c0;
 const GROUND_POINT_COUNT: usize = 0x1_4800_ee1c;
 const SPAWN_EXPLOSION_FX: usize = 0x1_401c_7270;
 // Cap zoom-in for small test barrages so the whole staged ship and its CEP
-// remain visible instead of filling the frame with one hull.
-const MAX_ZOOM: f32 = 0.85;
+// remain visible instead of filling the frame with one hull. The raised cap also
+// shortens the world distance a shell crosses, which keeps real barrages quick.
+const MAX_ZOOM: f32 = 1.15;
 const FRAME_SIDE_PADDING: f32 = 140.0;
 // Leave most of the frame to sky. The vertical fit includes this much terrain
 // above the framed ground, pushing the landscape and ships far down the screen.
-const SKY_HEADROOM: f32 = 1_400.0;
+// Smaller values zoom in and shorten the shells' visible descent; the camera
+// still keeps the ships on the lower 5% and the rest sky.
+const SKY_HEADROOM: f32 = 800.0;
 const GROUND_SCREEN_FRACTION: f32 = 0.95;
 const SHAKE_SCALE: f32 = 0.65;
 // Fraction of a hull's width beyond the near band that walking shots may reach.

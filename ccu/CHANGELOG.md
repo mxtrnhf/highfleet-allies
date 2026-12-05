@@ -1,3 +1,14 @@
+# 0.3.2
+
+- Real shells now fly at the engine's actual projectile speed limit. Box2D clamps
+  every body to 2.0 m per 0.02 s step, i.e. 2000 world units/s, so the previous
+  aims above that were silently capped and the shells arrived about 1.5x later
+  than the cosmetic tracers. Both now descend at that ceiling, so one barrage has
+  one speed.
+- The raid camera zooms in a little more (sky headroom 1400 -> 800, zoom cap
+  0.85 -> 1.15). There is less sky to cross, which makes the shells quicker while
+  keeping them off screen and keeping the defenders in frame.
+
 # 0.3.1
 
 - Real shells now enter from just above the framed viewport, on the same line as
