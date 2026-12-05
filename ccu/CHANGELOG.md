@@ -1,3 +1,21 @@
+# 0.3.0
+
+- Shelling range is now a flat 100 km. Altitude no longer extends it.
+- New hit model: one shell's chance of landing on a ship is proportional to the ship's
+  size in metres and inversely proportional to the firing distance in kilometres,
+  `min(1, 0.02 * size_m / distance_km)`. A 120 m hull takes about 2.4 shells per 100
+  rounds at 100 km, 4.8 at 50 km and 24 at 10 km. The map preview keeps a generic
+  estimate for a 120 m reference hull and says so; the raid resolves the real count
+  per ship from the defenders' own hull sizes. The coefficient is a proposal and is
+  meant to be tuned.
+- Shelling damage is now applied by the game. The raid spawns the resolved shells as
+  real 180 mm HE shells aimed at live modules of the defenders, and the stock
+  collision, detonation and blast rules do the damage while the player watches it.
+  The self-simulated HE damage, the cosmetic hull-impact replay and the blackout
+  hand-off that wrote final part HP are gone; cosmetic ground misses remain.
+- The garrison's assembled ship records are now preserved from the start of the raid,
+  because real damage lands during it.
+
 # 0.2.94
 
 - Cities that already carry HGBB stock get the name-keyed marker on entry, so

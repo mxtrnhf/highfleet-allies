@@ -5,6 +5,7 @@
 mod encounter;
 mod estimate;
 mod presentation;
+mod shell;
 mod strike;
 mod visual;
 
@@ -146,7 +147,6 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
 struct Fleet {
     identity: (usize, i64),
     position: [f32; 2],
-    altitude: f32,
     battery: Battery,
 }
 
@@ -191,6 +191,10 @@ struct Barrage {
     battery: Battery,
     rounds: u32,
     spent_rounds: u32,
+    /// Firing distance in kilometres, fixed when the order is given. The raid resolves the real
+    /// shell count from it and the defenders' hull sizes.
+    distance_km: f32,
+    /// Map-display hit chance for the reference hull; the raid does not consume it.
     hit_chance: f64,
     effective_hits: u32,
     next_report: Instant,
@@ -297,9 +301,7 @@ pub(crate) fn configure(enabled: bool) {
     ENABLED.store(enabled, Relaxed);
 }
 
-/// Shipworks uses the campaign balance model at cruise altitude so its distance
-/// control can cover the same 270–450 km envelope.
-const TEST_ALTITUDE_M: f32 = 9_000.0;
+/// Shipworks uses the same distance-only balance model as the campaign map.
 const TEST_MAX_FLEETS: usize = 16;
 const TEST_MAX_ROUNDS: u32 = 10_000;
 
@@ -333,10 +335,10 @@ unsafe extern "C" fn test_preview(distance_km: f32, rounds: u32, out: *mut Shell
     if out.is_null() || !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
         return 0;
     }
-    let Some(solution) = estimate::estimate(distance_km, TEST_ALTITUDE_M, rounds) else {
+    let Some(solution) = estimate::estimate(distance_km, rounds) else {
         return 0;
     };
-    let range_km = estimate::range_km(TEST_ALTITUDE_M);
+    let range_km = estimate::range_km();
     let preview = match solution {
         Estimate::OutOfRange {
             distance_km,
@@ -395,17 +397,15 @@ unsafe extern "C" fn test_start(
         return 0;
     }
     let fleets = std::slice::from_raw_parts(fleets, count);
-    let chance = estimate::round_hit_chance(distance_km, TEST_ALTITUDE_M);
-    let hits = estimate::effective_rounds(seed, rounds, chance).len() as u32;
     log::info!(
-        "CCU: Shipworks shelling test: {rounds} rounds at {distance_km:.0} km, {hits} effective hits, {} target fleets",
+        "CCU: Shipworks shelling test: {rounds} rounds at {distance_km:.0} km, {} target fleets",
         fleets.len()
     );
     encounter::start_from_test(
         fleets,
         encounter::Bombardment {
-            hits,
             rounds,
+            distance_km,
             seed,
             incoming_direction,
             target_side,
@@ -636,8 +636,7 @@ unsafe fn selected_fleet() -> Option<Fleet> {
         return None;
     }
     let position: [f32; 2] = read(fleet + MAP_POSITION);
-    let altitude: f32 = read(fleet + MAP_ALTITUDE);
-    if !position.iter().all(|coordinate| coordinate.is_finite()) || !altitude.is_finite() {
+    if !position.iter().all(|coordinate| coordinate.is_finite()) {
         return None;
     }
     let mut battery = Battery::default();
@@ -658,7 +657,6 @@ unsafe fn selected_fleet() -> Option<Fleet> {
     (battery.mounts != 0).then(|| Fleet {
         identity: (fleet, read(fleet + offset_of!(Node, id))),
         position,
-        altitude,
         battery,
     })
 }
@@ -814,11 +812,10 @@ pub(crate) unsafe fn tick() {
         match remaining(barrage, clock) {
             Some(left) if active && left <= 0.0 => {
                 let city = barrage.city;
-                let hits = barrage.effective_hits;
                 let volume = encounter::Bombardment {
-                    hits,
                     target_side: -1.0,
                     rounds: barrage.rounds,
+                    distance_km: barrage.distance_km,
                     seed: barrage.seed,
                     incoming_direction: if barrage.origin[0] <= city[0] {
                         -1.0
@@ -829,9 +826,9 @@ pub(crate) unsafe fn tick() {
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
                 drop(menu);
-                let message = if hits == 0 {
-                    "BARRAGE: NO EFFECTIVE HITS"
-                } else {
+                // The raid resolves the real shell count from the defenders' own hull sizes, so a
+                // preview with no expected hit still opens the scene.
+                let message = {
                     let fleets = strike::garrison_fleets(city);
                     if fleets.is_empty() {
                         "BARRAGE: NO GARRISON"
@@ -841,7 +838,7 @@ pub(crate) unsafe fn tick() {
                         "BOMBARDMENT COULD NOT START"
                     }
                 };
-                log::info!("CCU: {message} at {city:?} ({hits} effective hits)");
+                log::info!("CCU: {message} at {city:?}");
                 if let Ok(mut menu) = MENU.try_lock() {
                     menu.notice(wall_now, message);
                 }
@@ -970,7 +967,7 @@ pub(crate) unsafe fn tick() {
                         return "0 ROUNDS | SELECT AN AMOUNT".into();
                     }
                     let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-                    match estimate(distance, fleet.altitude, rounds) {
+                    match estimate(distance, rounds) {
                         Some(Estimate::OutOfRange {
                             distance_km,
                             range_km,
@@ -984,15 +981,20 @@ pub(crate) unsafe fn tick() {
                             any_hit_percent,
                         }) => {
                             // The expected count is the scaling quantity; a near-certain
-                            // "any hit" percentage can round to 100 at high volumes.
+                            // "any hit" percentage can round to 100 at high volumes. The count
+                            // is for the reference hull; the raid resolves the real one per ship.
                             let chance = if any_hit_percent < 99.5 {
                                 format!(" | {any_hit_percent:.0}%")
                             } else {
                                 String::new()
                             };
                             format!(
-                                "{} HGBB | ETA {:.1}M | {:.1} HITS{}",
-                                rounds, first_impact_minutes, expected_hits, chance
+                                "{} HGBB | ETA {:.1}M | {:.1} HITS ON {reference:.0}M SHIP{}",
+                                rounds,
+                                first_impact_minutes,
+                                expected_hits,
+                                chance,
+                                reference = estimate::REFERENCE_SHIP_M,
                             )
                         }
                         None => "INVALID FIRING SOLUTION".into(),
@@ -1279,10 +1281,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             return true;
         }
         let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-        if !matches!(
-            estimate(distance, fleet.altitude, rounds),
-            Some(Estimate::InRange { .. })
-        ) {
+        if !matches!(estimate(distance, rounds), Some(Estimate::InRange { .. })) {
             menu.notice(now, "OUT OF RANGE");
             return true;
         };
@@ -1296,7 +1295,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             return true;
         };
         let firing_seconds = fleet.battery.firing_seconds(rounds);
-        let hit_chance = estimate::round_hit_chance(distance, fleet.altitude);
+        let hit_chance = estimate::round_hit_chance(distance, estimate::REFERENCE_SHIP_M);
         let seed = clock.to_bits()
             ^ (fleet.identity.1 as u64).rotate_left(17)
             ^ u64::from(city[0].to_bits()).rotate_left(32)
@@ -1312,6 +1311,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             battery: fleet.battery,
             rounds,
             spent_rounds: 0,
+            distance_km: distance,
             hit_chance,
             effective_hits: 0,
             next_report: Instant::now() + WallDuration::from_millis(sound::shelling_prelude_ms()),

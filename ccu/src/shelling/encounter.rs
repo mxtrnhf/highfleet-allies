@@ -23,10 +23,9 @@ use crate::{
 };
 
 use super::{
-    estimate::round_roll,
-    is_ship,
-    presentation::{self, Frame, GroundMisses, Hull, Point},
-    strike, Depth,
+    estimate, is_ship,
+    presentation::{self, approach_offset, Frame, GroundMisses, Hull, Point},
+    shell, strike, Depth,
 };
 
 const SIDE_A: usize = 0x1_43a1_58e0;
@@ -52,11 +51,6 @@ const BATTLE_RENDER: usize = 0x1_4030_50a0;
 const BATTLE_RENDER_CALL: usize = 0x1_4030_0d7d;
 const COMBAT_EVENTS: usize = 0x1_4029_a7d0;
 const COMBAT_EVENTS_CALL: usize = 0x1_4030_93fa;
-// SomethingVideoTask presents once here, after its final compositing flush.
-const PRESENT_CALL: usize = 0x1_4031_81fc;
-const GFX_PRESENT: usize = 0x1_4008_5e80;
-const CLEAR_BACK_BUFFER: usize = 0x1_4008_36f0;
-const RENDER_DISABLED: usize = 0x1c5;
 // Gui_CreateBlackOverlay: mode 1 starts transparent at state 0 (fade toward the target).
 const CREATE_BLACKOUT: usize = 0x1_401c_a120;
 type CreateBlackoutFn = unsafe extern "win64" fn(u8, f32, u32, f32, usize, i32, u8) -> usize;
@@ -86,15 +80,28 @@ const OPAQUE_ALPHA: f32 = 0.999;
 const FADE_OUT_STATE: i32 = 2;
 const OPAQUE_STATE: i32 = 3;
 const CREATURE_BOUNDS_WIDTH: usize = 0x1848;
-const _: () = assert!(CREATURE_BOUNDS_WIDTH + size_of::<f32>() <= size_of::<Creature>());
+const CREATURE_BOUNDS_HEIGHT: usize = 0x184c;
+const _: () = assert!(CREATURE_BOUNDS_HEIGHT + size_of::<f32>() <= size_of::<Creature>());
 const MAX_DEFENDERS: usize = 4; // Native setup limit.
-const MAX_VISIBLE_HITS_PER_DEFENDER: usize = 8;
-const SIMULATED_HITS_PER_TICK: usize = 8;
 const MAX_GROUND_ROUNDS: u32 = 180;
 const WIDE_MISS_INTERVAL: u32 = 10;
 // Opening ranging rounds: wide, hesitant misses before the battery finds the range.
 const RANGING_GROUND_ROUNDS: u32 = 4;
 const MAX_IN_FLIGHT: usize = 48;
+/// Ceiling on the real shells one raid spawns. A barrage of thousands of rounds at close range
+/// would otherwise resolve every round as a hit; the surplus is dropped and logged.
+const MAX_REAL_SHELLS: u32 = 240;
+/// Distance from the aim point to the spawn point of a real shell, in world units. At the
+/// vanilla 700 u/s muzzle speed this is roughly two seconds of visible descent.
+const SHELL_SPAWN_DISTANCE: f32 = 1_300.0;
+/// Sideways scatter of the spawn point, so two shells of one salvo do not share a path.
+const SHELL_SPAWN_SCATTER: f32 = 60.0;
+/// Muzzle speed the spawn distance is turned into a flight time with.
+const SHELL_NOMINAL_SPEED: f64 = 700.0;
+/// Fraction of a module's radius a shell may be aimed away from its centre.
+const AIM_JITTER_SHARE: f32 = 0.6;
+/// After the last shell lands, let secondary explosions, fires and sinking play out.
+const SHELL_SETTLE_SECONDS: f64 = 4.0;
 /// `Media/Snd/ARTILLERY/incoming_whistle_1.ogg` is 3.44 s long. The warning round
 /// uses the same visible descent as every other shell and lands 0.5 s before the
 /// cue tail; it waits above the viewport while the whistle builds.
@@ -105,7 +112,6 @@ const WARNING_IMPACT_SECONDS: f64 = INCOMING_WHISTLE_SECONDS - 0.5;
 /// shell enters the viewport for the final 0.6 s, landing as the cue ends.
 const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
 const AFTERMATH_SECONDS: f64 = 1.8;
-const DAMAGE_SETTLE_SECONDS: f64 = 0.5;
 // Tactical raid tracer descent duration (seconds from top of sky to impact).
 // Increase FLIGHT_SECONDS_BASE for slower, more readable descending shells; decrease for faster shells.
 // The warning round uses the base descent but a fixed whistle-synced impact time.
@@ -116,8 +122,9 @@ const SALVO_PATTERN: [u8; 7] = [1, 4, 6, 3, 7, 5, 6];
 
 #[derive(Clone, Copy)]
 pub(super) struct Bombardment {
-    pub hits: u32,
     pub rounds: u32,
+    /// Firing distance in kilometres; the per-ship hit chance is resolved from it and the hulls.
+    pub distance_km: f32,
     pub seed: u64,
     /// Horizontal incoming side from the firing fleet's strategic bearing (-1.0 = left, +1.0 = right).
     pub incoming_direction: f32,
@@ -127,21 +134,17 @@ pub(super) struct Bombardment {
     pub target_side: f32,
 }
 
-impl Bombardment {
-    fn ground_rounds(self) -> u32 {
-        let misses = self.rounds.saturating_sub(self.hits);
-        // Compress thousands of real misses into a short scene without making a single gun
-        // and a full battery look alike.
-        let volume_bands = (1 + misses / 25).ilog2();
-        // The cosmetic budget follows the barrage, independently of the hull effects we show.
-        let representative = (18 + 14 * volume_bands).max(self.hits.saturating_mul(6));
-        representative.min(MAX_GROUND_ROUNDS).min(misses.max(18))
-    }
+/// Cosmetic ground rounds for one barrage: the misses, compressed into a short scene without
+/// making a single gun and a full battery look alike.
+fn ground_rounds(rounds: u32, hits: u32) -> u32 {
+    let misses = rounds.saturating_sub(hits);
+    let volume_bands = (1 + misses / 25).ilog2();
+    let representative = (18 + 14 * volume_bands).max(hits.saturating_mul(6));
+    representative.min(MAX_GROUND_ROUNDS).min(misses.max(18))
 }
 
 #[derive(Clone, Copy)]
 struct Flight {
-    ground: bool,
     near_miss: bool,
     /// The early warning/ranging round; it gets the heavier opening impact.
     opening: bool,
@@ -161,16 +164,19 @@ enum Cadence {
 }
 
 struct Raid {
-    effective_hits: u32,
-    seed: u64,
     incoming_direction: f32,
-    target_side: f32,
-    damage: Vec<strike::DefenderDamage>,
-    contacts: Vec<Point>,
-    simulation_done: bool,
-    opening_hulls: Vec<Hull>,
-    next_visible_hit: usize,
-    shown_hits: u32,
+    /// Defender creature pointers, borrowed for this raid only and revalidated before each use.
+    defenders: Vec<usize>,
+    /// The defenders' hulls as captured at setup, for the cosmetic depth offsets.
+    hulls: Vec<Hull>,
+    /// Real shells still to spawn, one entry per defender.
+    shells: Vec<u32>,
+    /// Real shells the hit model resolved, before the raid cap.
+    resolved_shells: u32,
+    spawned_shells: u32,
+    failed_shells: u32,
+    /// When the last spawned shell is expected to land.
+    last_landing: Option<f64>,
     ground_impacts: u32,
     near_misses: u32,
     ground_spots: GroundMisses,
@@ -180,7 +186,6 @@ struct Raid {
     scheduled_shells: u32,
     ground_left: u32,
     ground_scheduled: u32,
-    hit_burst: u8,
     intensity: f32,
     random: u64,
     next_at: f64,
@@ -190,8 +195,6 @@ struct Raid {
     overlay: Option<usize>,
     flights: Vec<Flight>,
     frame: Option<Frame>,
-    destroyed: usize,
-    hull_hp_lost: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -202,15 +205,8 @@ enum Closing {
         force_at: f64,
         start_alpha: f32,
     },
-    WaitingForBlackFrame,
-    BlackFramePresented,
-    SettlingUntil(f64),
-}
-
-impl Closing {
-    fn covers_screen(self) -> bool {
-        !matches!(self, Self::FadingToBlack { .. })
-    }
+    /// The cover is opaque: the raid is over and the native teardown may run.
+    Opaque,
 }
 
 /// Live kill-cue suppression. The raid arms it at native setup, and teardown keeps it
@@ -219,6 +215,7 @@ static KILL_SUPPRESSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 static KILL_SUPPRESSION_UNTIL: AtomicU64 = AtomicU64::new(0);
 static SUPPRESSED_KILL_CUES: AtomicU32 = AtomicU32::new(0);
 static LAST_KILL_LOG: AtomicU64 = AtomicU64::new(0);
+static SHELL_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 impl Raid {
     fn roll(&mut self) -> u32 {
@@ -280,6 +277,10 @@ impl Raid {
             0.0
         };
         (base + long) * tempo
+    }
+
+    fn real_shells_left(&self) -> u32 {
+        self.shells.iter().sum()
     }
 }
 
@@ -361,10 +362,9 @@ unsafe fn start_inner(
         push_link(SIDE_A, fleet);
     }
     log::info!(
-        "CCU: shelling raid loading: {} effective map hits from {} rounds; {} representative ground rounds; {} defender fleets",
-        volume.hits,
+        "CCU: shelling raid loading: {} rounds at {:.0} km; {} defender fleets",
         volume.rounds,
-        volume.ground_rounds(),
+        volume.distance_km,
         fleets.len(),
     );
     load(c"Missile.seria".as_ptr(), 0, 0);
@@ -380,7 +380,7 @@ unsafe fn push_link(vector: usize, node: usize) {
     let copy: unsafe extern "C" fn(usize, *const usize) -> usize = std::mem::transmute(LINK_COPY);
     let grow: unsafe extern "C" fn(usize, usize, *const usize) -> usize =
         std::mem::transmute(LINK_VEC_GROW);
-    let unlink: unsafe extern "C" fn(*mut usize) = std::mem::transmute(LINK_UNLINK);
+    let unlink: unsafe extern "C" fn(*mut usize) -> usize = std::mem::transmute(LINK_UNLINK);
     construct(scratch.as_mut_ptr(), node);
     let end = read::<usize>(vector + size_of::<usize>());
     let capacity = read::<usize>(vector + 2 * size_of::<usize>());
@@ -478,13 +478,6 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .detour_trampoline(COMBAT_EVENTS_CALL, 5, overlay)
         .map_err(|err| err.to_string())?;
 
-    let mut present = Trampoline::new();
-    present.absolute_call(present_frame as *const ());
-    present.relative_jump(PRESENT_CALL + 5);
-    session
-        .detour_trampoline(PRESENT_CALL, 5, present)
-        .map_err(|err| err.to_string())?;
-
     for &call in &KILL_RADIO_CALLS {
         let mut kill_radio = Trampoline::new();
         kill_radio.absolute_call(suppress_kill_radio as *const ());
@@ -507,58 +500,93 @@ extern "C" fn is_raid() -> bool {
 }
 
 unsafe extern "C" fn after_setup() -> u8 {
-    if let Ok(mut state) = RAID.lock() {
-        if let State::Loading(volume) = *state {
-            let now = read::<f64>(CLOCK);
-            let ground_left = volume.ground_rounds();
-            // Allocate raid-local storage once, at native setup, not in the render callback.
-            *state = State::Active(Box::new(Raid {
-                effective_hits: volume.hits,
-                seed: volume.seed,
-                incoming_direction: if volume.incoming_direction < 0.0 {
-                    -1.0
-                } else {
-                    1.0
-                },
-                target_side: if volume.target_side < 0.0 { -1.0 } else { 1.0 },
-                damage: Vec::new(),
-                contacts: Vec::new(),
-                simulation_done: false,
-                opening_hulls: Vec::new(),
-                next_visible_hit: 0,
-                shown_hits: 0,
-                ground_impacts: 0,
-                near_misses: 0,
-                ground_spots: GroundMisses::default(),
-                opening_started: false,
-                cadence: Cadence::Idle,
-                salvo_step: 0,
-                scheduled_shells: 0,
-                ground_left,
-                ground_scheduled: 0,
-                hit_burst: 0,
-                intensity: ground_left as f32 / MAX_GROUND_ROUNDS as f32,
-                random: volume.seed.rotate_right(23).max(1),
-                next_at: f64::INFINITY,
-                time: now,
-                finish_at: None,
-                closing: None,
-                overlay: None,
-                flights: Vec::with_capacity(MAX_IN_FLIGHT),
-                frame: None,
-                destroyed: 0,
-                hull_hp_lost: 0.0,
-            }));
-            // SAFETY: the native level setup has initialized its full-screen HUD overlay.
-            hold_blackout(0.3, 1.0);
-            KILL_SUPPRESSION_ACTIVE.store(true, Ordering::Relaxed);
-            KILL_SUPPRESSION_UNTIL.store(0, Ordering::Relaxed);
-            SUPPRESSED_KILL_CUES.store(0, Ordering::Relaxed);
-            LAST_KILL_LOG.store(0, Ordering::Relaxed);
-            return 1;
+    let Ok(mut state) = RAID.lock() else {
+        return 0;
+    };
+    let State::Loading(volume) = *state else {
+        return 0;
+    };
+    let now = read::<f64>(CLOCK);
+    // Allocate raid-local storage once, at native setup, not in the render callback.
+    let defenders = defenders(volume.target_side);
+    let captured: Vec<Option<Hull>> = defenders.iter().map(|&ship| hull(ship)).collect();
+    // A defender whose bounds cannot be read takes no shells; the others keep their own chances.
+    let sizes: Vec<f32> = captured
+        .iter()
+        .map(|hull| hull.map_or(0.0, Hull::size_m))
+        .collect();
+    let mut shells =
+        estimate::shells_on_ships(volume.seed, volume.rounds, volume.distance_km, &sizes);
+    let resolved: u32 = shells.iter().sum();
+    if resolved > MAX_REAL_SHELLS {
+        for count in &mut shells {
+            *count =
+                ((u64::from(*count) * u64::from(MAX_REAL_SHELLS)) / u64::from(resolved)) as u32;
         }
+        log::warn!(
+            "CCU: shelling raid capped at {MAX_REAL_SHELLS} real shells; the hit model resolved {resolved}"
+        );
     }
-    0
+    let planned: u32 = shells.iter().sum();
+    let ground_left = ground_rounds(volume.rounds, planned);
+    let hulls: Vec<Hull> = captured.into_iter().flatten().collect();
+    let (frame, ground_spots) = Frame::capture(&hulls, ground_left)
+        .map_or((None, GroundMisses::default()), |(frame, spots)| {
+            (Some(frame), spots)
+        });
+    log_defender_roster("before the barrage");
+    // Real damage lands from here on, so the campaign records must survive the native return.
+    for &ship in &defenders {
+        strike::preserve_garrison_damage(ship);
+    }
+    log::info!(
+        "CCU: shelling barrage plan: {} rounds at {:.0} km, {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull sizes {sizes:?} m",
+        volume.rounds,
+        volume.distance_km,
+        planned,
+        defenders.len(),
+        ground_left,
+    );
+    *state = State::Active(Box::new(Raid {
+        incoming_direction: if volume.incoming_direction < 0.0 {
+            -1.0
+        } else {
+            1.0
+        },
+        defenders,
+        hulls,
+        shells,
+        resolved_shells: resolved,
+        spawned_shells: 0,
+        failed_shells: 0,
+        last_landing: None,
+        ground_impacts: 0,
+        near_misses: 0,
+        ground_spots,
+        opening_started: false,
+        cadence: Cadence::Idle,
+        salvo_step: 0,
+        scheduled_shells: 0,
+        ground_left,
+        ground_scheduled: 0,
+        intensity: ground_left as f32 / MAX_GROUND_ROUNDS as f32,
+        random: volume.seed.rotate_right(23).max(1),
+        next_at: f64::INFINITY,
+        time: now,
+        finish_at: None,
+        closing: None,
+        overlay: None,
+        flights: Vec::with_capacity(MAX_IN_FLIGHT),
+        frame,
+    }));
+    SHELL_FAILURE_LOGGED.store(false, Ordering::Relaxed);
+    // SAFETY: the native level setup has initialized its full-screen HUD overlay.
+    hold_blackout(0.3, 1.0);
+    KILL_SUPPRESSION_ACTIVE.store(true, Ordering::Relaxed);
+    KILL_SUPPRESSION_UNTIL.store(0, Ordering::Relaxed);
+    SUPPRESSED_KILL_CUES.store(0, Ordering::Relaxed);
+    LAST_KILL_LOG.store(0, Ordering::Relaxed);
+    1
 }
 
 unsafe fn defenders(target_side: f32) -> Vec<usize> {
@@ -587,18 +615,21 @@ unsafe fn hull(ship: usize) -> Option<Hull> {
     if !radius.is_finite() || radius <= 0.0 {
         return None;
     }
-    // CalculateStats (1.163, 0x14007ff93) stores the full bounding-box width here.
+    // CalculateStats (1.163, 0x14007ff93) stores the full bounding-box width and height here.
     // SAFETY: defenders() supplies a live tactical Creature on this game thread.
-    let width: f32 = read(ship + CREATURE_BOUNDS_WIDTH);
-    let width = if width.is_finite() && width > 0.0 {
-        width
-    } else {
-        0.0
+    let extent = |offset: usize| {
+        let value: f32 = read(ship + offset);
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            0.0
+        }
     };
     Some(Hull {
         center,
         radius,
-        width,
+        width: extent(CREATURE_BOUNDS_WIDTH),
+        height: extent(CREATURE_BOUNDS_HEIGHT),
     })
 }
 
@@ -648,7 +679,7 @@ unsafe fn fade_blackout_out(rate: f32) {
 
 /// Create a fresh stock BLACK overlay armed to fade to opaque over `seconds`.
 ///
-/// The level-load overlay can be unlinked before the replay ends, so polling the singleton
+/// The level-load overlay can be unlinked before the barrage ends, so polling the singleton
 /// is unreliable. Creating the element with mode 1 gives a private pointer at alpha 0 and
 /// state 0; logic id 10000 then ramps it toward 1.0 by `dt / seconds` per tick.
 ///
@@ -678,9 +709,6 @@ unsafe fn blackout_alpha(overlay: usize) -> Option<f32> {
 
 /// Advance the fade-to-black handoff, falling back to an immediate opaque cover if the
 /// native transition does not run or does not complete in time.
-///
-/// # Safety
-/// Runs on the raid game thread while the native scene and its overlay are alive.
 unsafe fn handle_blackout_fade(
     overlay: Option<usize>,
     now: f64,
@@ -718,112 +746,66 @@ unsafe fn handle_blackout_fade(
 }
 
 unsafe extern "C" fn tick() -> u8 {
-    let phase = RAID.lock().ok().and_then(|state| match &*state {
-        State::Active(raid) => Some((raid.simulation_done, raid.closing)),
+    let closing = RAID.lock().ok().and_then(|state| match &*state {
+        State::Active(raid) => Some(raid.closing),
         _ => None,
     });
-    match phase {
-        None => {
-            let stock: unsafe extern "C" fn() -> u8 = std::mem::transmute(MISSILE_TICK);
-            stock()
-        }
-        Some((false, _)) => {
-            simulate_damage();
+    let Some(closing) = closing else {
+        let stock: unsafe extern "C" fn() -> u8 = std::mem::transmute(MISSILE_TICK);
+        return stock();
+    };
+    let now = read::<f64>(CLOCK);
+    if !now.is_finite() {
+        return 1;
+    }
+    match closing {
+        Some(Closing::FadingToBlack {
+            started,
+            force_at,
+            start_alpha,
+        }) => {
+            let overlay = RAID.lock().ok().and_then(|state| match &*state {
+                State::Active(raid) => raid.overlay,
+                _ => None,
+            });
+            if handle_blackout_fade(overlay, now, started, force_at, start_alpha) {
+                if let Ok(mut state) = RAID.lock() {
+                    if let State::Active(raid) = &mut *state {
+                        raid.closing = Some(Closing::Opaque);
+                    }
+                }
+            }
             1
         }
-        Some((true, closing)) => {
-            let now = read::<f64>(CLOCK);
-            if !now.is_finite() {
-                return 1;
-            }
-            match closing {
-                Some(Closing::FadingToBlack {
-                    started,
-                    force_at,
-                    start_alpha,
-                }) => {
-                    if let Ok(mut state) = RAID.lock() {
-                        if let State::Active(raid) = &mut *state {
-                            if handle_blackout_fade(
-                                raid.overlay,
-                                now,
-                                started,
-                                force_at,
-                                start_alpha,
-                            ) {
-                                raid.closing = Some(Closing::WaitingForBlackFrame);
-                            }
-                        }
-                    }
-                    1
-                }
-                Some(Closing::WaitingForBlackFrame) => 1,
-                Some(Closing::BlackFramePresented) => {
-                    commit_damage(now);
-                    1
-                }
-                Some(Closing::SettlingUntil(until)) if now >= until => {
-                    log_defender_roster("after cached damage, before native return");
-                    0
-                }
-                Some(Closing::SettlingUntil(_)) => 1,
-                None => {
-                    if replay_tick(now) == 0 {
-                        if let Ok(mut state) = RAID.lock() {
-                            if let State::Active(raid) = &mut *state {
-                                // SAFETY: the native raid scene still owns the GUI root.
-                                let overlay = begin_blackout_fade(FADE_TO_BLACK_SECONDS);
-                                raid.overlay = overlay;
-                                let start_alpha = overlay
-                                    .and_then(|overlay| blackout_alpha(overlay))
-                                    .unwrap_or(0.0);
-                                raid.closing = Some(Closing::FadingToBlack {
-                                    started: now,
-                                    force_at: now
-                                        + f64::from(FADE_TO_BLACK_SECONDS)
-                                        + FADE_TIMEOUT_MARGIN_SECONDS,
-                                    start_alpha,
-                                });
-                                log::info!(
-                                    "CCU: shelling replay ended; fading to black over {FADE_TO_BLACK_SECONDS:.1}s before applying damage (overlay={overlay:?}, alpha={start_alpha:.3})"
-                                );
-                            }
-                        }
-                    }
-                    1
-                }
-            }
+        // The cover is opaque and every shell has landed: hand the scene back to the game.
+        Some(Closing::Opaque) => {
+            log_defender_roster("after the barrage, before native return");
+            0
         }
-    }
-}
-
-/// Clear the final back buffer after the compositor flush and before the actual swap.
-/// The game thread may only commit after a successful Present of that black frame.
-unsafe extern "C" fn present_frame(engine: usize) {
-    let cover = RAID.lock().is_ok_and(|state| {
-        matches!(&*state, State::Active(raid) if raid.closing.is_some_and(Closing::covers_screen))
-    });
-    if !cover || read::<u8>(engine + RENDER_DISABLED) != 0 {
-        let present: unsafe extern "C" fn(usize) = std::mem::transmute(GFX_PRESENT);
-        present(engine);
-        return;
-    }
-    // SAFETY: this is the stock video-thread present call with the live HGE renderer.
-    // The clear helper targets the swap-chain view, not an intermediate render target.
-    // When rendering is enabled Gfx_Present tail-calls IDXGISwapChain::Present,
-    // passing its HRESULT back in EAX.
-    let clear: unsafe extern "C" fn(usize, f32, f32, f32, f32) =
-        std::mem::transmute(CLEAR_BACK_BUFFER);
-    let present: unsafe extern "C" fn(usize) -> i32 = std::mem::transmute(GFX_PRESENT);
-    clear(engine, 0.0, 0.0, 0.0, 1.0);
-    if present(engine) == 0 {
-        if let Ok(mut state) = RAID.lock() {
-            if let State::Active(raid) = &mut *state {
-                if matches!(raid.closing, Some(Closing::WaitingForBlackFrame)) {
-                    log::info!("CCU: shelling black frame presented");
-                    raid.closing = Some(Closing::BlackFramePresented);
+        None => {
+            if barrage_tick(now) == 0 {
+                if let Ok(mut state) = RAID.lock() {
+                    if let State::Active(raid) = &mut *state {
+                        // SAFETY: the native raid scene still owns the GUI root.
+                        let overlay = begin_blackout_fade(FADE_TO_BLACK_SECONDS);
+                        raid.overlay = overlay;
+                        let start_alpha = overlay
+                            .and_then(|overlay| blackout_alpha(overlay))
+                            .unwrap_or(0.0);
+                        raid.closing = Some(Closing::FadingToBlack {
+                            started: now,
+                            force_at: now
+                                + f64::from(FADE_TO_BLACK_SECONDS)
+                                + FADE_TIMEOUT_MARGIN_SECONDS,
+                            start_alpha,
+                        });
+                        log::info!(
+                            "CCU: shelling barrage ended; fading to black over {FADE_TO_BLACK_SECONDS:.1}s (overlay={overlay:?}, alpha={start_alpha:.3})"
+                        );
+                    }
                 }
             }
+            1
         }
     }
 }
@@ -832,7 +814,7 @@ unsafe extern "C" fn present_frame(engine: usize) {
 ///
 /// Native 0x1b cues come from `Body_DieExplode` and five `ShipStatusCheck` branches
 /// (low thrust, no fuel, no power, critical parts). The confirmation is a response to
-/// the shelled garrison dying, so it is wrong for the spectator replay. Suppression ends
+/// the shelled garrison dying, so it is wrong for the spectator raid. Suppression ends
 /// a few seconds after the native return so status checks during teardown stay quiet.
 unsafe extern "C" fn suppress_kill_radio(code: i32) {
     let now = read::<f64>(CLOCK);
@@ -863,112 +845,14 @@ fn kill_radio_phase() -> &'static str {
         .map_or("raid teardown", |state| match &*state {
             State::Active(raid) => match raid.closing {
                 Some(Closing::FadingToBlack { .. }) => "the fade to black",
-                Some(Closing::WaitingForBlackFrame) | Some(Closing::BlackFramePresented) => {
-                    "the blackout handoff"
-                }
-                Some(Closing::SettlingUntil(_)) => "damage application or settling",
-                None if raid.simulation_done => "the replay",
-                None => "simulation setup",
+                Some(Closing::Opaque) => "the blackout handoff",
+                None => "the barrage",
             },
             _ => "raid teardown",
         })
 }
 
-/// Resolve effective hits under the loading blackout, before scheduling any replay flights.
-///
-/// # Safety
-/// Called by the native raid tick with live defenders, outside the native physics traversal.
-/// Native state is only read when capturing the opening ships.
-unsafe fn simulate_damage() {
-    let Ok(mut state) = RAID.lock() else {
-        return;
-    };
-    let State::Active(raid) = &mut *state else {
-        return;
-    };
-    if raid.contacts.is_empty() {
-        log_defender_roster("before replay");
-        let ships = defenders(raid.target_side);
-        raid.opening_hulls = ships.iter().filter_map(|&ship| hull(ship)).collect();
-        if let Some((frame, ground_spots)) = Frame::capture(&raid.opening_hulls, raid.ground_left) {
-            raid.frame = Some(frame);
-            raid.ground_spots = ground_spots;
-        }
-        raid.damage = ships
-            .into_iter()
-            .map(|ship| strike::DefenderDamage::capture(ship))
-            .collect();
-    }
-    let resolved = raid.contacts.len() as u32;
-    let total = raid.effective_hits;
-    for index in (resolved..total).take(SIMULATED_HITS_PER_TICK) {
-        let report = (index as usize)
-            .checked_rem(raid.damage.len())
-            .and_then(|start| {
-                let (before, after) = raid.damage.split_at_mut(start);
-                let roll = round_roll(raid.seed.rotate_left(31), index);
-                after
-                    .iter_mut()
-                    .chain(before)
-                    .find_map(|ship| ship.simulate_hit(roll, raid.incoming_direction))
-            });
-        let Some(report) = report else {
-            raid.simulation_done = true;
-            break;
-        };
-        raid.contacts.push(report.point);
-        raid.destroyed += report.destroyed;
-        raid.hull_hp_lost += report.hull_hp_lost;
-    }
-    if raid.simulation_done || raid.contacts.len() == total as usize {
-        raid.simulation_done = true;
-        log::info!(
-            "CCU: shelling simulation complete before replay: {}/{total} effective hits resolved, {} parts removed, {:.0} hull HP lost",
-            raid.contacts.len(), raid.destroyed, raid.hull_hp_lost,
-        );
-    }
-}
-
-/// Apply the already calculated outcome under blackout and let native removal settle.
-///
-/// # Safety
-/// The raid owns this native scene on the game thread through the return deadline.
-unsafe fn commit_damage(now: f64) {
-    let (damage, overlay, target_side) = {
-        let Ok(mut state) = RAID.lock() else {
-            return;
-        };
-        let State::Active(raid) = &mut *state else {
-            return;
-        };
-        if !matches!(raid.closing, Some(Closing::BlackFramePresented)) {
-            return;
-        }
-        raid.closing = Some(Closing::SettlingUntil(now + DAMAGE_SETTLE_SECONDS));
-        (
-            std::mem::take(&mut raid.damage),
-            raid.overlay,
-            raid.target_side,
-        )
-    };
-    // Keep the black through the native removal and return; the fade to black already
-    // finished, so pinning the stock overlay opaque cannot hide a visible transition.
-    // SAFETY: the raid still owns the native scene and its full-screen overlay.
-    if let Some(overlay) = overlay {
-        hold_blackout_on(overlay, 0.05, 1.0);
-    }
-    log_defender_roster("after replay, before cached damage");
-    let mut planned = 0;
-    let mut changed = 0;
-    for ship in damage {
-        let (ship_planned, ship_changed) = ship.commit(&defenders(target_side));
-        planned += ship_planned;
-        changed += ship_changed;
-    }
-    log::info!("CCU: shelling simulation outcome applied after replay: {changed}/{planned} native part changes written");
-}
-
-/// Record every roster entry, including inactive ships that the damage resolver skips.
+/// Record every roster entry, including inactive ships that the barrage skipped.
 unsafe fn log_defender_roster(phase: &str) {
     let ships = roster();
     log::info!(
@@ -991,8 +875,10 @@ unsafe fn log_defender_roster(phase: &str) {
     }
 }
 
-/// Play sampled hit coordinates and cosmetic ground effects without touching the defenders.
-unsafe fn replay_tick(now: f64) -> u8 {
+/// Run the barrage: spawn the real shells on their cadence and play the cosmetic ground rounds.
+///
+/// Returns 0 once every shell has landed and the scene has settled.
+unsafe fn barrage_tick(now: f64) -> u8 {
     let Ok(mut state) = RAID.lock() else {
         return 1;
     };
@@ -1013,11 +899,11 @@ unsafe fn replay_tick(now: f64) -> u8 {
         let impact_at = now + WARNING_IMPACT_SECONDS;
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
             let depth = Depth::Near;
-            let point = raid.frame.as_ref().map_or(point, |frame| {
-                frame.depth_point(point, depth, &raid.opening_hulls)
-            });
+            let point = raid
+                .frame
+                .as_ref()
+                .map_or(point, |frame| frame.depth_point(point, depth, &raid.hulls));
             raid.flights.push(Flight {
-                ground: true,
                 near_miss,
                 opening: true,
                 depth,
@@ -1031,10 +917,6 @@ unsafe fn replay_tick(now: f64) -> u8 {
         }
         raid.next_at = impact_at;
     }
-    let visible_total = raid
-        .contacts
-        .len()
-        .min(raid.opening_hulls.len().max(1) * MAX_VISIBLE_HITS_PER_DEFENDER);
     let mut landed = [None; MAX_IN_FLIGHT];
     let mut slots = landed.iter_mut();
     raid.flights.retain_mut(|flight| {
@@ -1048,26 +930,28 @@ unsafe fn replay_tick(now: f64) -> u8 {
     });
     let mut whistle_depth = None;
     if now >= raid.next_at && raid.flights.len() < MAX_IN_FLIGHT {
-        whistle_depth = schedule_round(raid, visible_total, now);
+        whistle_depth = schedule_round(raid, now);
     }
-    if raid.next_visible_hit >= visible_total && raid.ground_left == 0 && raid.flights.is_empty() {
+    if raid.real_shells_left() == 0
+        && raid.ground_left == 0
+        && raid.flights.is_empty()
+        && raid
+            .last_landing
+            .is_none_or(|landing| now >= landing + SHELL_SETTLE_SECONDS)
+    {
         raid.finish_at = Some(now + AFTERMATH_SECONDS);
     }
     let intensity = raid.intensity;
     for flight in landed.iter().flatten() {
-        if flight.ground {
-            raid.ground_impacts += 1;
-            raid.near_misses += u32::from(flight.near_miss);
-        } else {
-            raid.shown_hits += 1;
-        }
+        raid.ground_impacts += 1;
+        raid.near_misses += u32::from(flight.near_miss);
     }
     drop(state);
 
     if play_wind {
         // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI
         // root; the whistle is timed to the warning round's flight so both end together.
-        log::info!("CCU: shelling replay started: {visible_total} sampled hull impacts");
+        log::info!("CCU: shelling barrage started");
         sound::shelling_incoming_whistle(sound::WARNING_WHISTLE_VOLUME);
         sound::shelling_wind();
         fade_blackout_out(0.7);
@@ -1081,7 +965,7 @@ unsafe fn replay_tick(now: f64) -> u8 {
         if flight.point.iter().all(|coordinate| coordinate.is_finite()) {
             presentation::impact(
                 flight.point,
-                flight.ground,
+                true,
                 intensity,
                 flight.cue,
                 flight.opening,
@@ -1092,102 +976,162 @@ unsafe fn replay_tick(now: f64) -> u8 {
     1
 }
 
-/// Sample recorded contacts across the whole barrage and mix in cosmetic ground
-/// bursts. Returns the round's depth when it also starts an incoming whistle.
-unsafe fn schedule_round(raid: &mut Raid, total: usize, now: f64) -> Option<Depth> {
-    while raid.next_visible_hit < total || raid.ground_left != 0 {
-        let hits_left = total - raid.next_visible_hit;
-        let ground_left = raid.ground_left as usize;
-        let remaining = hits_left + ground_left;
-        if remaining == 0 {
-            break;
-        }
-        let total_events = total + ground_left + raid.ground_scheduled as usize;
-        let progress = 1.0 - remaining as f64 / total_events.max(1) as f64;
-        let ranging = raid.ground_scheduled < RANGING_GROUND_ROUNDS && ground_left > 0;
-        let hit_ratio = hits_left as f64 / remaining as f64;
-        // Breathe at the edges and put the weight of the barrage in the middle.
-        let arc = (std::f64::consts::PI * progress).sin();
-        let mut hit_chance = (hit_ratio * (0.35 + 1.25 * arc)).clamp(0.0, 1.0);
-        if ranging {
-            hit_chance = 0.0;
-        } else if raid.hit_burst > 0 && hits_left > 0 {
-            raid.hit_burst -= 1;
-            hit_chance = 1.0;
-        }
-        if remaining == hits_left {
-            hit_chance = 1.0;
-        } else if remaining == ground_left {
-            hit_chance = 0.0;
-        }
-        let ground = raid.sample() >= hit_chance;
-        let (point, near_miss) = if ground {
-            let prefer_near = !ranging && !raid.ground_left.is_multiple_of(WIDE_MISS_INTERVAL);
-            raid.ground_left -= 1;
-            raid.ground_scheduled += 1;
-            let spot_roll = raid.roll();
-            let Some(spot) = raid.ground_spots.take(prefer_near, spot_roll) else {
-                continue;
-            };
-            spot
-        } else {
-            // Group real hits into short brackets so the guns feel like they found
-            // the range instead of dripping one hit at a time.
-            if raid.hit_burst == 0 && raid.sample() < 0.5 {
-                raid.hit_burst = 1 + (raid.roll() % 2) as u8;
-            }
-            let index = raid.next_visible_hit * raid.contacts.len() / total;
-            raid.next_visible_hit += 1;
-            let Some(&point) = raid.contacts.get(index) else {
-                continue;
-            };
-            (point, false)
-        };
-        raid.scheduled_shells += 1;
-        let whistle = raid
-            .scheduled_shells
-            .is_multiple_of(WHISTLE_EVERY_NTH_SHELL);
-        // Ground rounds get a depth layer; hull hits stay on the ships but use
-        // the near scaling so real damage keeps its weight.
-        let depth = if ground {
-            Depth::from_roll(raid.roll())
-        } else {
-            Depth::Near
-        };
-        let point = if ground {
-            let hulls = &raid.opening_hulls;
-            raid.frame
-                .as_ref()
-                .map_or(point, |frame| frame.depth_point(point, depth, hulls))
-        } else {
-            point
-        };
-        // A whistling shell keeps the normal visible descent but lands when the
-        // 3.44 s cue ends, so it waits above the viewport until the last 0.6 s.
-        let (fired_at, lands_at) = if whistle {
-            let lands_at = now + INCOMING_WHISTLE_SECONDS;
-            (lands_at - FLIGHT_SECONDS_BASE, lands_at)
-        } else {
-            (
-                now,
-                now + FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS,
-            )
-        };
-        let cue = raid.roll();
-        raid.flights.push(Flight {
-            ground,
-            near_miss,
-            opening: false,
-            depth,
-            point,
-            fired_at,
-            lands_at,
-            cue,
-        });
+/// Schedule the next round of the barrage: a real shell or a cosmetic ground miss.
+/// Returns the round's depth when it also starts an incoming whistle.
+unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
+    let real_left = raid.real_shells_left();
+    let ground_left = raid.ground_left;
+    if real_left == 0 && ground_left == 0 {
+        return None;
+    }
+    let ranging = raid.ground_scheduled < RANGING_GROUND_ROUNDS && ground_left > 0;
+    // Real shells keep their share of the cadence whatever the cosmetic budget is.
+    let real_chance = if ranging || ground_left == 0 {
+        f64::from(real_left != 0)
+    } else {
+        f64::from(real_left) / f64::from(real_left + ground_left)
+    };
+    raid.scheduled_shells += 1;
+    let whistle = raid
+        .scheduled_shells
+        .is_multiple_of(WHISTLE_EVERY_NTH_SHELL);
+    if raid.sample() < real_chance && spawn_real_shell(raid, now) {
+        // A real shell is drawn and detonated by the game; only its whistle is ours.
+        let depth = Depth::Near;
         raid.space_next_launch(now);
         return whistle.then_some(depth);
     }
-    None
+    if ground_left == 0 {
+        raid.space_next_launch(now);
+        return None;
+    }
+    let prefer_near = !ranging && !raid.ground_left.is_multiple_of(WIDE_MISS_INTERVAL);
+    raid.ground_left -= 1;
+    raid.ground_scheduled += 1;
+    let spot_roll = raid.roll();
+    let Some((point, near_miss)) = raid.ground_spots.take(prefer_near, spot_roll) else {
+        raid.space_next_launch(now);
+        return None;
+    };
+    let depth = Depth::from_roll(raid.roll());
+    let hulls = &raid.hulls;
+    let point = raid
+        .frame
+        .as_ref()
+        .map_or(point, |frame| frame.depth_point(point, depth, hulls));
+    // A whistling shell keeps the normal visible descent but lands when the
+    // 3.44 s cue ends, so it waits above the viewport until the last 0.6 s.
+    let (fired_at, lands_at) = if whistle {
+        let lands_at = now + INCOMING_WHISTLE_SECONDS;
+        (lands_at - FLIGHT_SECONDS_BASE, lands_at)
+    } else {
+        (
+            now,
+            now + FLIGHT_SECONDS_BASE + (raid.sample() - 0.5) * FLIGHT_JITTER_SECONDS,
+        )
+    };
+    let cue = raid.roll();
+    raid.flights.push(Flight {
+        near_miss,
+        opening: false,
+        depth,
+        point,
+        fired_at,
+        lands_at,
+        cue,
+    });
+    raid.space_next_launch(now);
+    whistle.then_some(depth)
+}
+
+/// Spawn one real 180 mm shell at the next defender that still has shells to take.
+///
+/// The aim point is a live module of that ship, offset by a fraction of the module's radius, so
+/// the shells of one salvo walk across the hull instead of all striking the centre. The shell
+/// comes down along the barrage's approach direction from above the frame.
+///
+/// Returns false when no shell could be spawned; the round is then played as a ground miss.
+unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
+    // Prefer the defender with the most shells left, so a large ship keeps taking fire while a
+    // small one still gets its share. Dead defenders hand their shells to the survivors.
+    let Some(index) = next_target(raid) else {
+        // Nothing is left to shoot at; drop the remaining shells so the barrage can end.
+        let dropped = raid.real_shells_left();
+        if dropped != 0 {
+            raid.shells.iter_mut().for_each(|count| *count = 0);
+            log::info!(
+                "CCU: shelling barrage dropped {dropped} shells: no defender is left standing"
+            );
+        }
+        return false;
+    };
+    let ship = raid.defenders[index];
+    let points = strike::aim_points(ship);
+    if points.is_empty() {
+        // Every module of this ship is gone; pass its remaining shells on.
+        let remaining = raid.shells[index];
+        raid.shells[index] = 0;
+        let heir = raid
+            .defenders
+            .iter()
+            .enumerate()
+            .filter(|&(other, &defender)| {
+                other != index && is_ship(defender) && crate::native::live_ship(defender)
+            })
+            .max_by_key(|&(other, _)| raid.shells[other])
+            .map(|(other, _)| other);
+        if let Some(heir) = heir {
+            raid.shells[heir] = raid.shells[heir].saturating_add(remaining);
+        }
+        return false;
+    }
+    let (position, radius) = points[raid.roll() as usize % points.len()];
+    let jitter = [
+        (raid.sample() as f32 - 0.5) * radius * AIM_JITTER_SHARE,
+        (raid.sample() as f32 - 0.5) * radius * AIM_JITTER_SHARE,
+    ];
+    let target = [position[0] + jitter[0], position[1] + jitter[1]];
+    let [offset_x, offset_y] = approach_offset(raid.incoming_direction);
+    let length = offset_x.hypot(offset_y);
+    if length <= 0.0 {
+        raid.shells[index] -= 1;
+        return false;
+    }
+    let unit = [offset_x / length, offset_y / length];
+    let perpendicular = [-unit[1], unit[0]];
+    let distance = SHELL_SPAWN_DISTANCE * (0.9 + 0.25 * raid.sample() as f32);
+    let sideways = (raid.sample() as f32 - 0.5) * 2.0 * SHELL_SPAWN_SCATTER;
+    let origin = [
+        target[0] + unit[0] * distance + perpendicular[0] * sideways,
+        target[1] + unit[1] * distance + perpendicular[1] * sideways,
+    ];
+    let flight = f64::from(distance) / SHELL_NOMINAL_SPEED;
+    // The shell is spent either way, so a failed spawn can never stall the barrage.
+    raid.shells[index] -= 1;
+    if shell::spawn(origin, target, flight).is_none() {
+        raid.failed_shells += 1;
+        if !SHELL_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
+            log::warn!(
+                "CCU: shelling could not spawn a real shell (scene root or 180 mm ammo record unavailable)"
+            );
+        }
+        return false;
+    }
+    raid.spawned_shells += 1;
+    raid.last_landing = Some(now + flight);
+    true
+}
+
+/// The index of the live defender with the most shells still to take.
+unsafe fn next_target(raid: &Raid) -> Option<usize> {
+    raid.defenders
+        .iter()
+        .enumerate()
+        .filter(|&(index, &ship)| {
+            raid.shells[index] != 0 && is_ship(ship) && crate::native::live_ship(ship)
+        })
+        .max_by_key(|&(index, _)| raid.shells[index])
+        .map(|(index, _)| index)
 }
 
 extern "C" fn after_teardown() {
@@ -1203,16 +1147,13 @@ extern "C" fn after_teardown() {
         .ok()
         .map(|mut state| std::mem::replace(&mut *state, State::Idle));
     if let Some(State::Active(raid)) = raid {
-        let applied = raid.contacts.len() as u32;
         log::info!(
-            "CCU: shelling raid native return completed: {applied}/{} effective hits resolved ({} shown, {} unshown), {} unresolved, {} ground misses shown ({} near ships), {} parts removed, {suppressed} kill cues suppressed",
-            raid.effective_hits,
-            raid.shown_hits,
-            applied.saturating_sub(raid.shown_hits),
-            raid.effective_hits.saturating_sub(applied),
+            "CCU: shelling raid native return completed: {}/{} real shells spawned ({} failed), {} cosmetic ground misses shown ({} near ships), {suppressed} kill cues suppressed",
+            raid.spawned_shells,
+            raid.resolved_shells.min(MAX_REAL_SHELLS),
+            raid.failed_shells,
             raid.ground_impacts,
             raid.near_misses,
-            raid.destroyed
         );
     }
 }

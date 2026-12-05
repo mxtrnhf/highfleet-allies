@@ -1,16 +1,35 @@
 //! Campaign balance model for HGBB; all distances and times are on the strategic map.
+//!
+//! The hit model is a **proposal**, not measured ballistics: one shell's chance of landing on a
+//! ship is proportional to the ship's size in metres and inversely proportional to the distance
+//! in kilometres.
+//!
+//! ```latex
+//! p = \min\left(1,\; K \cdot \frac{L}{D}\right)
+//! ```
+//!
+//! `L` is the target hull's longer bounding-box side in metres (1 world unit is treated as
+//! 1 metre), `D` the firing distance in kilometres and `K = 0.02` the balance coefficient. With
+//! `K = 0.02` a 120 m hull takes about 2.4 shells per 100 rounds at 100 km, 4.8 at 50 km and
+//! 24 at 10 km; the chance saturates at about 2.4 km. A 264 m hull takes about 10.6 shells per
+//! 100 rounds at 50 km and a 50 m hull about 2.
 
-const LANDED_RANGE_KM: f32 = 270.0;
-const CRUISE_RANGE_KM: f32 = 450.0;
-const CRUISE_ALTITUDE_M: f32 = 9_000.0;
-/// Chance that one shell damages a useful target inside the city. The remaining
-/// rounds fall inside the built-up area but miss anything worth counting.
-const CLOSE_ROUND_HIT_CHANCE: f64 = 0.02;
-const EDGE_ROUND_HIT_CHANCE: f64 = 0.005;
+const MAX_RANGE_KM: f32 = 100.0;
+/// Balance coefficient of the hit model, in kilometres per metre.
+pub(super) const HIT_COEFFICIENT: f64 = 0.02;
+/// World units per metre for hull sizes. The game never shows a length in metres; 1 unit ≈ 1 m is
+/// the scale that makes world gravity (9.82 u/s²) and the ships' airspeeds physical.
+pub(super) const METRES_PER_WORLD_UNIT: f32 = 1.0;
+/// Hull size the map preview assumes, in metres. The real shell count is resolved per ship from
+/// the actual hulls once the raid has loaded its defenders.
+pub(super) const REFERENCE_SHIP_M: f64 = 120.0;
+/// Below this distance every shell lands; it only keeps the division finite.
+const MIN_DISTANCE_KM: f64 = 0.5;
 const SECONDS_PER_MINUTE: f64 = 60.0;
 // Strategic map pacing, not tactical projectile speed. Equal distances mean equal ETAs.
 const MAP_SHELL_SPEED_KM_PER_SECOND: f64 = 1.0;
 const MIN_FLIGHT_SECONDS: f64 = 5.0;
+
 pub(super) fn flight_seconds(distance_km: f32) -> f64 {
     (f64::from(distance_km) / MAP_SHELL_SPEED_KM_PER_SECOND).max(MIN_FLIGHT_SECONDS)
 }
@@ -51,26 +70,35 @@ pub(super) enum Estimate {
     },
 }
 
-pub(super) fn range_km(altitude_m: f32) -> f32 {
-    let altitude_fraction = (altitude_m / CRUISE_ALTITUDE_M).clamp(0.0, 1.0);
-    LANDED_RANGE_KM + (CRUISE_RANGE_KM - LANDED_RANGE_KM) * altitude_fraction
+/// Maximum firing distance in kilometres. The envelope is flat: altitude no longer extends it.
+pub(super) fn range_km() -> f32 {
+    MAX_RANGE_KM
 }
 
-/// Produces a firing preview. Altitude extends reach without changing travel speed.
-pub(super) fn estimate(distance_km: f32, altitude_m: f32, rounds: u32) -> Option<Estimate> {
-    if !distance_km.is_finite() || distance_km < 0.0 || !altitude_m.is_finite() || rounds == 0 {
+/// One shell's chance of landing on a hull of `size_m` metres at `distance_km`.
+pub(super) fn round_hit_chance(distance_km: f32, size_m: f64) -> f64 {
+    if !distance_km.is_finite() || !size_m.is_finite() || size_m <= 0.0 {
+        return 0.0;
+    }
+    let distance = f64::from(distance_km).max(MIN_DISTANCE_KM);
+    (HIT_COEFFICIENT * size_m / distance).clamp(0.0, 1.0)
+}
+
+/// Produces a firing preview for the reference hull.
+pub(super) fn estimate(distance_km: f32, rounds: u32) -> Option<Estimate> {
+    if !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
         return None;
     }
-    let range_km = range_km(altitude_m);
+    let range_km = range_km();
     if distance_km > range_km {
         return Some(Estimate::OutOfRange {
             distance_km,
             range_km,
         });
     }
-    let round_chance = round_hit_chance(distance_km, altitude_m);
+    let round_chance = round_hit_chance(distance_km, REFERENCE_SHIP_M);
     // Independent rounds: the chance of at least one hit rises with volume while
-    // the expected number of hits is the quantity combat resolution consumes.
+    // the expected number of hits is the quantity the raid consumes.
     let any_hit = 1.0 - (1.0 - round_chance).powi(i32::try_from(rounds).unwrap_or(i32::MAX));
     Some(Estimate::InRange {
         rounds,
@@ -80,17 +108,46 @@ pub(super) fn estimate(distance_km: f32, altitude_m: f32, rounds: u32) -> Option
     })
 }
 
-/// Independent probability for one actual round, shared by the preview and firing simulation.
-pub(super) fn round_hit_chance(distance_km: f32, altitude_m: f32) -> f64 {
-    let range_fraction = (distance_km / range_km(altitude_m)).clamp(0.0, 1.0);
-    CLOSE_ROUND_HIT_CHANCE
-        - (CLOSE_ROUND_HIT_CHANCE - EDGE_ROUND_HIT_CHANCE) * f64::from(range_fraction.powi(2))
+/// How many shells land on each ship of one barrage.
+///
+/// Every round is resolved on its own: it lands on ship `i` with that ship's chance, or it
+/// misses. When the ships together cover more than the whole dispersion pattern the chances are
+/// scaled down, so a barrage can never land more shells than it fired. `sizes_m` holds one hull
+/// size per ship, in the order the caller wants the counts back.
+pub(super) fn shells_on_ships(
+    seed: u64,
+    rounds: u32,
+    distance_km: f32,
+    sizes_m: &[f32],
+) -> Vec<u32> {
+    let mut chances: Vec<f64> = sizes_m
+        .iter()
+        .map(|&size| round_hit_chance(distance_km, f64::from(size)))
+        .collect();
+    let total: f64 = chances.iter().sum();
+    if total > 1.0 {
+        for chance in &mut chances {
+            *chance /= total;
+        }
+    }
+    let mut counts = vec![0_u32; sizes_m.len()];
+    for index in 0..rounds {
+        let mut remaining = unit_roll(seed, index);
+        for (ship, &chance) in counts.iter_mut().zip(&chances) {
+            if remaining < chance {
+                *ship += 1;
+                break;
+            }
+            remaining -= chance;
+        }
+    }
+    counts
 }
 
-/// Resolve effective rounds once. Both the strike and the map display use these results.
+/// Resolve effective rounds for the map display. Both the strike and the map display use these.
 pub(super) fn effective_rounds(seed: u64, rounds: u32, chance: f64) -> Vec<u32> {
     (0..rounds)
-        .filter(|&index| (round_roll(seed, index) >> 40) as f64 / f64::from(1u32 << 24) < chance)
+        .filter(|&index| unit_roll(seed, index) < chance)
         .collect()
 }
 
@@ -101,7 +158,12 @@ pub(super) fn launched_rounds(elapsed: f64, period: f64, rounds: u32) -> u32 {
         .min(rounds)
 }
 
-/// Deterministic per-round sample, independent of presentation and its random draws.
+/// Deterministic per-round sample in `[0, 1)`, independent of presentation and its random draws.
+fn unit_roll(seed: u64, index: u32) -> f64 {
+    (round_roll(seed, index) >> 40) as f64 / f64::from(1u32 << 24)
+}
+
+/// Deterministic per-round hash.
 pub(super) fn round_roll(seed: u64, index: u32) -> u64 {
     let mut value = seed ^ f64::from(index).to_bits() ^ u64::from(index).wrapping_mul(0x9e37_79b9);
     value ^= value >> 30;

@@ -232,7 +232,9 @@ fn shade_alpha(color: u32, scale: f32) -> u32 {
 pub(super) struct Hull {
     pub center: Point,
     pub radius: f32,
+    /// Full bounding-box width (x) and height (y) in world units, as `CalculateStats` stores them.
     pub width: f32,
+    pub height: f32,
 }
 
 impl Hull {
@@ -244,6 +246,14 @@ impl Hull {
         } else {
             self.radius
         }
+    }
+
+    /// The ship's size in metres for the hit model: its longer bounding-box side.
+    ///
+    /// The game never shows a length in metres. One world unit is treated as one metre, the scale
+    /// that makes world gravity (9.82 u/s²) and the ships' airspeeds physical.
+    pub(super) fn size_m(self) -> f32 {
+        self.width.max(self.height) * super::estimate::METRES_PER_WORLD_UNIT
     }
 }
 

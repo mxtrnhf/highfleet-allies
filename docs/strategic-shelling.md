@@ -9,7 +9,7 @@ visits and saves. HGBB belongs to the campaign stockpile and does not appear
 in tactical ammunition selectors.
 
 With ACES also installed, standalone Shipworks exposes **A.C.E. → SHELLING**.
-That test panel uses the same range and hit model at cruise altitude, lets you
+That test panel uses the same range and hit model, lets you
 pick the shell count with the campaign step buttons and the firing distance,
 and stages the current roster in the spectator barrage. Its **DMG VIEW** shows
 the captured module panels after the raid. See [Shipworks test encounters](shipworks-test-allies.md).
@@ -23,68 +23,88 @@ rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
 sizes, and reload times. This is a strategic pacing estimate and skips
-tactical crew/perk modifiers. The range (270 km landed, 450 km at cruise
-altitude), travel time and hit model are provisional **game balance** values,
-not real-world ballistics. ETA is the first round's flight time at a fixed
+tactical crew/perk modifiers. The range is a flat **100 km**; altitude no
+longer extends it. ETA is the first round's flight time at a fixed
 strategic speed of 1 km/s (five seconds minimum). It depends only on the
-distance when the fire order is issued, not on the firing window, battery
-size or altitude. Subsequent fleet movement changes tracer origins, not
-the barrage's arrival schedule or hit odds.
+distance when the fire order is issued, not on the firing window or battery
+size. Subsequent fleet movement changes tracer origins, not the barrage's
+arrival schedule or hit odds.
 
-Each shell has a small, range-dependent chance of damaging a useful target
-inside the city; most rounds land in the built-up area and count for nothing.
-The label shows **expected hits**, which grows with rounds, and appends the
-chance of at least one hit while that chance is below 99.5%. That chance is
-`1 - (1 - p)^rounds`, so longer barrages always land at least as many expected
-hits.
+## Hit model
+
+One shell's chance of landing on a ship is proportional to the ship's size in
+metres and inversely proportional to the firing distance in kilometres. This
+is a **balance proposal**, not measured ballistics:
+
+```latex
+p = \min\left(1,\; 0.02 \cdot \frac{L}{D}\right)
+```
+
+`L` is the target hull's longer bounding-box side in metres and `D` the firing
+distance in kilometres. One world unit is treated as one metre: the game never
+shows a length in metres, and 1 unit ≈ 1 m is the scale that makes world
+gravity (9.82 u/s²) and the ships' airspeeds physical. With the current
+coefficient a 120 m hull takes about 2.4 shells per 100 rounds at 100 km, 4.8 at
+50 km and 24 at 10 km, and the chance saturates at about 2.4 km. A 264 m hull
+takes about 10.6 shells per 100 rounds at 50 km and a 50 m hull about 2.
+
+The map preview is a **generic estimate**: it assumes the 120 m reference hull
+and says so in the label. The real count is resolved once the raid has loaded
+its defenders, from each ship's own hull size, so the raid log and the preview
+can differ. Each round is resolved on its own: it lands on a ship with that
+ship's chance, or it misses. When the ships together would cover more than the
+whole dispersion pattern the chances are scaled down, so a barrage can never
+land more shells than it fired. A raid spawns at most 240 real shells; the
+surplus is dropped and logged.
 
 **FIRE prepares a single firing plan.** After the servo and crew cues, the
-campaign clock starts the firing window. Each round has an effective-hit result
-from the range-dependent probability shown by the preview. The map display
-samples that plan. Its tracers travel from the fleet's position at launch and
-do not follow it after launch. All effective rounds count when the last shell
-arrives, even if time compression jumped past their visible impacts.
-Rounds are deducted when they launch. The last shells are still in flight
+campaign clock starts the firing window. The map display samples that plan: its
+tracers travel from the fleet's position at launch and do not follow it after
+launch, and the orange bursts mark the preview's expected hits for the reference
+hull. Rounds are deducted when they launch. The last shells are still in flight
 when the firing window ends. The map shows **LANDING** until they arrive.
 
-At the end of an uninterrupted barrage with effective hits and a hostile
-garrison, the tactical scene copies the defenders' starting module positions
-and health and resolves effective rounds against those copies under the BLACK
-overlay. After the simulation completes, the overlay fades out as the opening
-whistle starts. The replay shows the pre-barrage ships. The fixed shot gives
-most of the frame to the sky: 3,000 world units of headroom above the framed
-landscape, with sampled ground at 95% of the viewport height. The camera is
-framed on the defender hulls only; cosmetic miss/CEP points no longer inflate
-the vertical span, so the ships stay readable while most of the frame above
-them is sky. There is no artificial foreground band.
-The native impact effect supplies flash, smoke and flying debris. Per-impact
-opacity/brightness scaling is currently paused
+At the end of an uninterrupted barrage with a hostile garrison, the tactical
+scene opens on the defenders. The raid resolves how many shells land on each
+ship from that ship's hull size and the firing distance, then spawns those
+shells as **real 180 mm HE shells** (`shelling/shell.rs`). Each one is aimed at
+a live module of its ship, offset by a fraction of that module's radius, so a
+salvo walks across the hull instead of every shell going for the centre. The
+shells come down along the barrage's approach direction from above the frame.
+From there the game's own rules do the work: a shell arms after about 20 world
+units of flight, detonates on contact, and its blast runs the stock
+`Body_AreaDamageFromBlast` pass. Modules burn, break off and sink in real time.
+Nothing is written to part HP afterwards, and no module is protected.
+No player ship is deployed, and no campaign missile is spawned or consumed.
+
+The fixed shot gives most of the frame to the sky: 1,400 world units of headroom
+above the framed landscape, with sampled ground at 95% of the viewport height.
+The camera is framed on the defender hulls only; cosmetic miss/CEP points do not
+inflate the vertical span, so the ships stay readable while most of the frame
+above them is sky. There is no artificial foreground band.
+Cosmetic ground misses keep the stock impact effect for flash, smoke and flying
+debris. Per-impact opacity/brightness scaling is currently paused
 (`SHELLING_FX_OPACITY_ENABLED = false`), so bursts keep stock FX colours; the
 walker and its `FX+0x1dc..+0x1f8` RGBA scale remain available for re-enabling.
-Ground bursts still roll 0.5x, 1x or 2x visual size at equal odds; hull hits
-keep their size. Foreground bursts promote their flash bodies to stage `0x30`
-so the generated ground sprite cannot hide them. The flash body's light stays
-stock, keeping the scene lighting vanilla; ordinary combat explosions are
-untouched.
+Ground bursts still roll 0.5x, 1x or 2x visual size at equal odds. Foreground
+bursts promote their flash bodies to stage `0x30` so the generated ground sprite
+cannot hide them. The flash body's light stays stock, keeping the scene
+lighting vanilla; ordinary combat explosions are untouched.
 Cosmetic dirt strikes are organised as short salvo clusters that walk across
 the position in an elongated CEP pattern: each cluster lands three rounds at one range bracket,
 and consecutive brackets alternate short and long. A 0.75 hull-width silhouette
 gap keeps every miss visibly clear of the ship, the near band is 0.75 hull
 widths deep and walking corrections reach about 2.6 hull widths. No burst is
-placed under any hull, so only real hits overlap a hull. One in ten salvos is a
+placed under any hull, so only real shells overlap a hull. One in ten salvos is a
 wide walking correction farther out. All tracers
 use the original approach angle. The raid log counts ground bursts near the
-ships. The replay opens with a few wide ranging rounds, holds the first real
-hits for the middle of the barrage, and groups them into short brackets before
-a quiet aftermath. Before the first ranging cluster, one warning round uses the
-same 0.60 s descent as every other shell. It waits above the viewport while the
+ships. The barrage opens with a few wide ranging rounds before the real shells
+begin. Before the first ranging cluster, one warning round uses the
+same 0.60 s descent as every other cosmetic shell. It waits above the viewport while the
 whistle builds, enters around 2.34 s, and lands at 2.94 s, 0.5 s before its
 3.44-second `incoming_whistle_1.ogg` cue ends. That opening blast is visibly
 larger and uses a heavier three-layer bass impact. The ordinary barrage then
-resumes. Every 10th scheduled shell also carries the whistle: the 3.44 s cue
-starts while the shell is still above the viewport, and the shell enters for its
-normal 0.6 s descent and lands as the cue ends. These barrage cues play quieter
-than the opening warning and follow the round's depth. Ground bursts use four
+resumes. Every 10th scheduled shell also carries the whistle. Ground bursts use four
 faked depth bands: far rounds search up to about 2.4 hull widths for a higher
 clear terrain point, so the burst is a real ground hit on the distant ridge
 instead of a free-air explosion, then run smaller and dimmer with the thin
@@ -93,46 +113,38 @@ instead of a free-air explosion, then run smaller and dimmer with the thin
 weight with the low echo. Foreground rounds sit 10% of the viewport below their
 base point in the dark strip in front of the terrain, at 2.2x size with the
 close clipped explosion and an always-on low echo. Tracer width, alpha and
-length scale with the same bands. Hull hits keep their point on the ships and
-use the near scaling, and the opening warning is near. `Missile.seria` has only
+length scale with the same bands. `Missile.seria` has only
 the fullscreen `background_mid_01` backdrop; the visible ridges are generated
 terrain, so the far band lands on that silhouette rather than behind a separate
-background sprite. The replay samples up to 180 ground strikes. Misses are
-cosmetic and do not consume an effective strategic hit. Cosmetic misses use
-smaller, dimmer impacts and quieter muffled samples than real hull hits. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
-with an uneven human-paced pause between groups. The replay uses a sample
-of the simulation's recorded impact coordinates and applies no damage. Native
-defender setup deploys up to four ships, and the replay's visible hull impacts
-are capped at eight times the number of defenders. The raid log distinguishes
-visible, unshown and unresolved hits.
-The incoming sightline resolves the first exposed module, then HE damage
-falls off from that point and armour reduces exposure behind it. Any real
-module can be hit, including bridges, engines and other critical parts.
-Zero-HP parts use silent native removal; a critical loss can kill a ship.
-No player ship is deployed, and no campaign missile is spawned or consumed.
+background sprite. The raid samples up to 180 ground strikes. Misses are
+cosmetic and never damage anything. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
+with an uneven human-paced pause between groups. Native
+defender setup deploys up to four ships.
+
 The tactical mix is deliberately much louder, with frequent stock samples
 whose transients are already clipped, mixed with metal impacts and cracks.
-The barrage palette is now bass-heavy: ground misses use `explosion_big_far`,
-hull hits layer `explosion_big` with `explosion_med_far`, and both are pitched
-down so the impacts carry weight at the spectator camera distance.
+The barrage palette is bass-heavy: ground misses use `explosion_big_far`,
+pitched down so the impacts carry weight at the spectator camera distance. Real
+shells bring their own stock detonation effect and sound.
 
-After the replay, the stock BLACK overlay fades the scene to black over one
-second, then the video task presents a fully black frame before the game thread
-transfers precomputed final HP and part losses to the actual defenders. The
-cover remains through teardown. The native kill-confirmation cue is suppressed
-at all six queue sites (`Body_DieExplode` and the five `ShipStatusCheck` "lost
-ship" branches) and stays suppressed for five seconds after the native return,
-because status checks can run during the handoff. Native missile-scene teardown
-returns survivors to the campaign. The raid disables unloading on the linked
-garrison to preserve full ship records. No damage is queued
-for normal enemy combat spawns. `shelling simulation complete before replay` records
-the damage totals, `shelling campaign damage retained` records the unload opt-out, and
-`shelling raid native return completed` records the teardown and the number of
-suppressed kill cues. The log includes `shelling replay ended; fading to black`,
-`shelling blackout reached opaque` with the observed duration and alpha,
-`shelling black frame presented`, defender IDs, driver state, HP and part
-counts before the replay and around damage application. `ALLY SPAWN` includes
-absolute part counts and HP; a template can lose parts and still show 100% HP.
+After the last shell has landed and the scene has settled, the stock BLACK
+overlay fades to opaque over one second and the raid hands the scene back to
+the game. The cover remains through teardown. The native kill-confirmation cue
+is suppressed at all six queue sites (`Body_DieExplode` and the five
+`ShipStatusCheck` "lost ship" branches) and stays suppressed for five seconds
+after the native return, because status checks can run during the handoff.
+Native missile-scene teardown returns survivors to the campaign with the damage
+they actually took. The raid disables unloading on the linked garrison from the
+start of the barrage, so the damaged ships are not replaced by a fresh design.
+No damage is queued for normal enemy combat spawns. `shelling barrage plan`
+records the resolved and planned shell counts and the hull sizes,
+`shelling campaign damage retained` records the unload opt-out, and
+`shelling raid native return completed` records the teardown, the spawned,
+failed and dropped shells and the number of suppressed kill cues. The log
+includes `shelling barrage ended; fading to black`, `shelling blackout reached
+opaque` with the observed duration and alpha, and defender IDs, driver state,
+HP and part counts before and after the barrage. `ALLY SPAWN` includes absolute
+part counts and HP; a template can lose parts and still show 100% HP.
 
 ## Barrage behaviour
 
@@ -215,29 +227,59 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
   at `+0x3d4` by `dt / +0x3d0` per tick, state 1 holds that target, state 2
   ramps alpha down by `dt / +0x3d0`, and state 3 is inert. The raid holds the
   `BLACK` cover opaque (`state 3`, alpha 1) across the level load, fades it out
-  over 0.7 s when the wind cue plays, and later fades it back in over 1 s before
-  the damage handoff. The fade-in creates a fresh element with
+  over 0.7 s when the wind cue plays, and fades it back in over 1 s once the last
+  shell has landed. The fade-in creates a fresh element with
   `Gui_CreateBlackOverlay` (`0x1401ca120`, mode 1) because the level-load
-  instance can be unlinked before the replay ends; the returned pointer is
+  instance can be unlinked before the barrage ends; the returned pointer is
   polled for alpha instead of the singleton. This hides the visible level
   assembly without a new asset.
-- At a tactical strike, `FX_SpawnExplosionDebris` (`0x1401c7270`) creates
-  the stock particles and transient effect light. Shelling does not call
-  `Body_Explode`, create a damaging projectile, or run a native blast pass.
-  The FX routine's audio tail (`0x1401c937f`) is skipped only during shelling's
-  synchronous invocation; ordinary explosions still use stock audio.
+- **Real shells.** `shelling/shell.rs` builds one shell exactly as `FireShell`
+  (`0x1400300d0`) case `0x19` does, minus the gun: `New(0xa40)`
+  (`0x140334094`), `Body::Body_Constructor(body, false)` (`0x140015ed0`),
+  `CreateShell(body, x, y, 0.375, 0.375, 6666.666, 3)` (`0x14004edd0`),
+  `Body+0x1fc = 1`, `(*(code **)(*Level_m_world + 0x50))(Level_m_world, body, 0,
+  0)` with `Level_m_world` at `0x147fc6f88`, then
+  `Body::Body_InitializeCannonShell` (`0x140052a80`) with the 180 mm HE record
+  from `FindAmmoIndex("ITEM_AMMO_180MM")` (`0x14021abb0`, table at
+  `0x143a13be0`, stride `0x188`), no owner, no firing body, no source body,
+  `player_ship = false`, light 10000, health 1, shake 30 and a spread of 0.004
+  rad instead of the vanilla 0.02. An owner-less shell has `Node::owner.id == 0`,
+  so `b2CFilter_ShouldCollide` (`0x1402858c0`) gives it no own-ship immunity;
+  `alignment = 0` keeps it neutral, so the same-side plane/bullet rule cannot
+  filter it. `Body_Explode` (`0x140029b60`) finds no player owner and applies
+  the non-player `0.66` damage scale. `FireShell`'s random launch timer at
+  `Body+0x3c0` is written as zero, so no launch grace can swallow a shell.
+  The two native calls with stack arguments are reached through assembly stubs
+  that read their arguments from a caller-owned struct and own their stack
+  frame, because stack arguments read from a Patchy callback frame are not
+  reliable (CCU 0.2.33 crashed that way; see
+  `hf_notes/docs/findings/engine/gui-shell-initializer-frame.md`).
+- A spawned shell arms through logic id 100 (`+0x38c = mass * 25` after about
+  20 world units of flight) and detonates on contact through
+  `Projectile_DetonateOnImpulse` (`0x14001d1e0`) → `Body_DieExplode`
+  (`0x140023ac0`) → `Body_Explode` → `Body_AreaDamageFromBlast`
+  (`0x14002cdc0`). World gravity is 9.82 units/s² with +y down, so the launch
+  direction and speed solve the arc from the spawn point to the aim point; the
+  native speed jitter (0.98 to 1.2) and spread only move the arrival time and a
+  few units of drop, because the trajectory still passes through the aim point.
+- Cosmetic ground misses still use `FX_SpawnExplosionDebris` (`0x1401c7270`) for
+  the stock particles and transient effect light, without `Body_Explode`, a
+  projectile or a blast pass. The FX routine's audio tail (`0x1401c937f`) is
+  skipped only during shelling's synchronous invocation; ordinary explosions
+  still use stock audio.
 - Vanilla 180 mm HE shells (`FireShell` case `0x19`) spawn with
   `lightPower = 10000`, the warm light colour `(1.0, 0.9843, 0.8235)` and a
-  fast fade (`Body_InitializeCannonShell`, `0x140052a80`). The spectator
-  tracer draws a long red-orange capsule with a deep halo and a small white-hot
-  core. Its length is fixed in screen pixels (46 px before depth scaling) and
+  fast fade (`Body_InitializeCannonShell`, `0x140052a80`). The shell body has no
+  sprite: its glow is that light. The cosmetic spectator tracer draws a long
+  red-orange capsule with a deep halo and a small white-hot core. Its length is
+  fixed in screen pixels (46 px before depth scaling) and
   divided by the live camera zoom, and each colour layer uses tapered end
   slices, so it stays compact and rounded instead of collapsing into a
   rectangle or stretching into a thin streak at replay distances. There is no
-  wake, and no damaging projectile is created.
+  wake.
 - `FX_SpawnExplosionDebris` registers each particle effect in the global FX
   list (`0x1439e5fd8`, count `0x1439e5fe0`) and links it to the stage-`0x29`
-  flash body. After the synchronous shelling spawn, the replay can scale the
+  flash body. After the synchronous shelling spawn, the raid can scale the
   new FX objects' base and target RGB/alpha fields
   (`+0x1dc..+0x1e8`/`+0x1ec..+0x1f8`) by a per-impact random 0.70-1.00 scale,
   biased low with a squared unit roll; the list delta bounds the walk, so no
@@ -249,18 +291,9 @@ absolute part counts and HP; a template can lose parts and still show 100% HP.
   body's light power (`+0x92c`) stays stock so the scene light grid is
   unchanged. Body opacity is also left stock: scaling it amplified the flash
   instead of dimming it.
-- The raid's HE approximation uses the rule documented in
-  `hf_notes/docs/findings/combat/explosion-damage-1151-vs-1163.md` and
-  `hf_notes/docs/findings/combat/blast-and-penetration.md`: stock 180 mm
-  HE has explosive power 82, radius `sqrt(82)`, and damage
-  `floor(10 * sqrt(82) * (1 - d/R)^2 * visibility)` inside that radius,
-  where `d` is distance to the part's edge. Armour casts the angular shadow it
-  covers, processed nearest first, but does not take the proxy/fragment `/5`
-  reduction: 1.163 applies that only to exploders whose meta has 0x405, and a
-  plain shell has meta 0x0d. The raid uses
-  native module centres and bounding radii, not exact collision fixtures,
-  and caps the sum of requested HP loss at 290 per representative hit.
-  No AP chain, incendiary dose or secondary native blast is invoked.
+- Hull sizes come from `Creature+0x1848` (full bounding-box width) and
+  `Creature+0x184c` (full height), both written by `CalculateStats`; the hit
+  model uses the longer side in metres.
 - Shell tracers call `Gfx_DrawWorldLine` (`0x140248ba0`) with world-space
   endpoints. The native function performs campaign projection, screen clipping
   and HGE quad submission, avoiding the invisible font-overlay path.
@@ -310,8 +343,8 @@ cities alone.
   HGBB stays out of tactical selectors.
 - Left-click a city in preview mode and adjust the round count. Expected hits
   should increase with rounds while ETA stays the same and matches the first map burst.
-  Change the distance and check a target just inside and outside range,
-  landed and airborne.
+  The label must say the count is for the 120 m reference hull. Change the
+  distance and check a target just inside and outside the 100 km range.
 - Press **FIRE** while the fleet is moving. Change its orders or altitude
   and confirm they still work. The countdown must advance with time
   compression and the gunfire must stop when another fleet is selected.
@@ -325,15 +358,16 @@ cities alone.
 - On a backup campaign save, let a barrage finish against a hostile garrison.
   Verify the camera holds the whole group near the bottom without chasing
   impacts, keeping only a softened version of the stock shake. Check the wind-only opening, the lulls between salvos,
-  and that rounds enter from above and visibly end in
-  stock flashes, smoke and flying
-  debris on hulls and dirt, and that it then returns to the map without an
-  ordinary battle. Compare a single mount and a heavy battery: the latter
-  should have more ground bursts, denser groups and a less uniform sound mix.
-  Check the preparation, impact, unload opt-out and native-return logs.
-  Re-shell the same garrison; damaged survivors should not need expansion.
-  Save/reload, then enter ordinary combat and confirm the same damage and no
-  extra hit at spawn. Also check a city with no garrison and a normal missile
+  and that the real shells visibly descend from above and end in stock
+  explosions on the hulls, with modules burning and breaking off in real time.
+  Compare the `shelling barrage plan` shell count with what actually lands: the
+  count is resolved from the defenders' hull sizes, so a large ship should take
+  more shells than a small one at the same distance. Compare a single mount and
+  a heavy battery: the latter should have more ground bursts, denser groups and
+  a less uniform sound mix. Check the plan, impact, unload opt-out and
+  native-return logs. Re-shell the same garrison; damaged survivors should not
+  need expansion. Save/reload, then enter ordinary combat and confirm the same
+  damage and no extra hit at spawn. Also check a city with no garrison and a normal missile
   attack, neither of which should open a shelling raid.
 - Compare equally sized groups of 1-180s, Sarmats and Squalls. With the same
   round count, the higher-throughput battery should finish firing sooner.
