@@ -524,6 +524,10 @@ unsafe extern "C" fn on_map_frame() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
+    // The knobs belong to the map screen itself, not to the firing plan, so they are drawn
+    // before the menu snapshot and independently of whether a fleet is selected.
+    // SAFETY: M11 runs on the game thread with the native map renderer active.
+    crate::map_knobs::draw();
     let (targeting_fleet, firing_fleet) = {
         let Ok(menu) = MENU.try_lock() else {
             return;

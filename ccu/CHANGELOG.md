@@ -1,3 +1,11 @@
+# 0.3.4
+
+- Two quarter-size copies of the stock `radio_switch_01` knob (`Media/Tex/Mapmode3.res`)
+  are now drawn over the strategic map's cockpit panels, at 1/4 of the resource's 80x82
+  size, centred on screen pixels (1377, 253) and (1417, 253) of the 1920x1080 frame.
+  They belong to the map screen itself: they are drawn on every strategic map frame,
+  whether or not the shelling menu is open.
+
 # 0.3.3
 
 - Shelling now uses the firing fleet's ground radar picture. When the fleet's radar is on,
