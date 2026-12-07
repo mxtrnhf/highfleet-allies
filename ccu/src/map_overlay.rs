@@ -94,25 +94,31 @@ const SHADOW_OFFSET: [f32; 2] = [5.0, 10.0];
 /// Knob centres in the top-left-origin virtual 1920x1080 frame.
 const KNOB_CENTERS: [[f32; 2]; 2] = [[1377.0, 253.0], [1417.0, 253.0]];
 
-/// `Animation detachment_button_plain` of `Media/Tex/Mapmode6.res` (rect 3991,474,92x43, hotspot
-/// 46,21): the button art added to `Mapmode6.png` — a wide plate with a filled inner panel, no
-/// `МОРАЛЬ` label. It has no pressed art of its own, so the pressed look is the `gui_std_click`
-/// mesh below.
-const BUTTON: &CStr = c"detachment_button_plain";
-/// Drawn at the resource's own size; the button is 92x43 with a centred hotspot.
-const BUTTON_SCALE: f32 = 1.0;
-/// Button centre in the top-left-origin virtual 1920x1080 frame. Provisional placement.
-const BUTTON_CENTER: [f32; 2] = [1303.0, 279.0];
+/// Centre of the button's inner panel in the top-left-origin virtual 1920x1080 frame.
+///
+/// The overlay no longer draws the button: it is painted into the `fleet_panel_04` art of
+/// `Media/Tex/Mapmode2.png` (rect 3445,3411,461x660, hotspot 230,330), which the game draws as a
+/// sprite of `MAPMODE_FLEET` — the way it bakes its own static buttons into that panel. Its inner
+/// panel is `Mapmode2` x 3615..3681 and y 3881..3905, so art coordinates 170..236 and 470..494 of
+/// the panel rect.
+///
+/// Screen position, from `initializeFleetMapGui?` (`0x1401e2300`): `MAPMODE_FLEET` is created at
+/// `(graphicsFrameWidth * 0.5 - 414.5, 540 - graphicsFrameHeight * 0.5)` and
+/// `Body_ProjectPointToScreen` (`0x14004ec80`) adds the screen centre, so the element sits at
+/// (1505.5, 540) at 1920x1080. `SetBackground_` puts the `fleet_panel_04` sprite at (-187, -410)
+/// relative to it, and `Sprite_PrepareRenderQuad` (`0x1402e02c0`) adds that offset to the base
+/// position. The art's top-left corner is therefore (1088.5, -200) and the inner panel lands at
+/// x 1258.5..1324.5, y 270..294.
+const BUTTON_CENTER: [f32; 2] = [1291.5, 282.0];
 /// `Distortion gui_std_click` of `Media/Dst/distortion.res` (rect 34,1,32,32, mesh 4x4): the state
 /// a standard button switches to on a press — a light grey filled rounded rect. It is the layer that
 /// makes a native button read as pressed; the button's own art never changes.
 const PRESSED_MESH: &CStr = c"gui_std_click";
-/// The inner panel of `detachment_button_plain`, measured from the art: x 9..81 and y 10..34 of its
-/// 92x43 rect, so 73x25, with its centre one pixel left of and one pixel below the art's own centre
-/// (hotspot 46,21). The mesh covers that rectangle, exactly as `TextGrid_LayoutProjected` covers the
-/// element's 75x50 rectangle under a native card, and not the whole sprite.
-const PRESSED_RECT: [f32; 2] = [73.0, 25.0];
-const PRESSED_OFFSET: [f32; 2] = [-1.0, 1.0];
+/// The inner panel of the painted button, 67x25, which is also its hit box. The mesh covers exactly
+/// that rectangle, the way `TextGrid_LayoutProjected` covers a native element's own rectangle and
+/// not the whole sprite.
+const PRESSED_RECT: [f32; 2] = [67.0, 25.0];
+const PRESSED_OFFSET: [f32; 2] = [0.0, 0.0];
 /// `Media_FindByNameAndApply(media, name)`: resolves any media resource and returns its live
 /// object; for a `Distortion` that is the `TextGrid` built by `TextGrid_CreateObject`.
 const MEDIA_FIND_BY_NAME_AND_APPLY: usize = 0x1_4017_0270;
@@ -327,10 +333,10 @@ type PlaySfxFn = unsafe extern "win64" fn(
     u8,
 ) -> f32;
 
-/// Half of the drawn knob (80x82 at `KNOB_SCALE`) and of the drawn button (92x43 at
-/// `BUTTON_SCALE`), used for the hit test.
+/// Half of the drawn knob (80x82 at `KNOB_SCALE`) and of the button's inner panel (67x25), used for
+/// the hit test.
 const KNOB_HALF: [f32; 2] = [20.0, 20.5];
-const BUTTON_HALF: [f32; 2] = [46.0, 21.5];
+const BUTTON_HALF: [f32; 2] = [33.5, 12.5];
 
 // --- the event source: what the overlay consumes never reaches the game ------------------------
 
@@ -861,8 +867,6 @@ unsafe fn draw_sprites() {
     // A missing shadow only costs the drop shadow; the knob still draws.
     let shadow = get_animation(manager, KNOB_SHADOW.as_ptr());
     let shadow = plausible(shadow).then_some(shadow);
-    let button = get_animation(manager, BUTTON.as_ptr());
-    let button = plausible(button).then_some(button);
     let render: RenderExFn = std::mem::transmute(RENDER_EX);
     let [shake_x, shake_y] = panel_shake();
     LAST_SHAKE[0].store(shake_x.to_bits(), Relaxed);
@@ -889,20 +893,16 @@ unsafe fn draw_sprites() {
         }
         render_quad(render, knob, x, y, angle, KNOB_SCALE, KNOB_TINT);
     }
-    if let Some(button) = button {
-        let (x, y) = (BUTTON_CENTER[0] + shake_x, BUTTON_CENTER[1] + shake_y);
-        render_quad(render, button, x, y, 0.0, BUTTON_SCALE, WHITE);
-        let flash = BUTTON_FLASH.load(Relaxed);
-        if flash > 0 {
-            BUTTON_FLASH.store(flash - 1, Relaxed);
-        }
-        // The button's own art never changes: the pressed look is the `gui_std_click` mesh laid
-        // over the inner panel, which is what the game's own vtable slot `+0x2c8` does for a
-        // native button. Overlaying the `button_03_check` frame instead moved the frame by a pixel
-        // (80x54 against this art's 80x53) and read as the button shifting, not being pressed.
-        if BUTTON_HELD.load(Relaxed) || flash > 0 {
-            draw_pressed_mesh(manager, [x, y]);
-        }
+    // The button is part of the panel art the game draws, so nothing is drawn for it here: the
+    // pressed look is the `gui_std_click` mesh laid over its inner panel, which is what the game's
+    // own vtable slot `+0x2c8` does for a native button.
+    let flash = BUTTON_FLASH.load(Relaxed);
+    if flash > 0 {
+        BUTTON_FLASH.store(flash - 1, Relaxed);
+    }
+    if BUTTON_HELD.load(Relaxed) || flash > 0 {
+        let centre = [BUTTON_CENTER[0] + shake_x, BUTTON_CENTER[1] + shake_y];
+        draw_pressed_mesh(manager, centre);
     }
 }
 

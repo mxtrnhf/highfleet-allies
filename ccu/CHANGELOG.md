@@ -1,3 +1,15 @@
+# 0.3.27
+
+- The overlay no longer draws the button. It is now painted into the `fleet_panel_04` art of
+  `Media/Tex/Mapmode2.png` (rect 3445,3411,461x660), which the game draws itself as a sprite of
+  `MAPMODE_FLEET` — the way it bakes its own static buttons into that panel. `detachment_button_plain`
+  is no longer resolved or drawn, and nothing in `Media/Tex/*.res` had to change for this.
+- The hit box and the pressed mesh moved onto the painted button's inner panel: `Mapmode2`
+  x 3615..3681 and y 3881..3905, which is 67x25. On screen that is x 1258.5..1324.5 and y 270..294
+  of the 1920x1080 frame — `MAPMODE_FLEET` sits at (1505.5, 540) and its `fleet_panel_04` sprite at
+  (-187, -410) from it, with the art's hotspot at 230,330. The `gui_std_click` mesh now covers
+  exactly that 67x25 rectangle, so the pressed look and the clickable area are the same box.
+
 # 0.3.26
 
 - `detachment_button_plain` follows the re-exported art: it is now rect `3991,474,92,43` with
