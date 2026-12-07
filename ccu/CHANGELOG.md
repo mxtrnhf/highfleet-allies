@@ -1,3 +1,17 @@
+# 0.3.39
+
+- Diagnostics for the raid that never leaves `Missile.seria`. The logs show a barrage that schedules
+  every round within about 17 s — 24 incoming whistles, the last at 20:47:56 — and then goes silent
+  for over a minute while the raid scene keeps rendering, with no `barrage ended; fading to black`
+  line. So `barrage_tick` never returns 0 and the SCR_MISSILE tick is never told the raid is over.
+- While a raid is live, `tick` now reports its end condition every 2 s of game clock, capped at 120
+  lines per raid: the shells still to spawn, the cosmetic rounds left, the flights in the air, the
+  last landing and the finish time, plus the spawned and failed shell counts. That says which of the
+  four conditions is stuck, or whether the tick stopped being called at all.
+- No behaviour change. The successful runs (`v0.3.18`, `v0.3.2`, and every build before `v0.3.3`)
+  all reached `shelling raid native return completed`; the failing ones (`v0.3.3`, `v0.3.38`) never
+  logged `barrage ended`.
+
 # 0.3.38
 
 - A 6-character shell counter now sits under the two knobs, drawn with the game's own counter font

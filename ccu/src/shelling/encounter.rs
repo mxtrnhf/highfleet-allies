@@ -302,6 +302,13 @@ enum State {
 
 static RAID: Mutex<State> = Mutex::new(State::Idle);
 
+/// v0.3.39 diagnostics for a raid that never reaches its end condition: the game clock of the last
+/// report, how many have been written, and their limits.
+static RAID_DIAG_AT: AtomicU64 = AtomicU64::new(0);
+static RAID_DIAG_LOGS: AtomicU32 = AtomicU32::new(0);
+const RAID_DIAG_SECONDS: f64 = 2.0;
+const RAID_DIAG_MAX: u32 = 120;
+
 /// Stage the same native side A links as a map encounter, leaving side B empty.
 /// Never retain a Rust list or raw fleet pointer across the level transition.
 ///
@@ -596,6 +603,9 @@ unsafe extern "C" fn after_setup() -> u8 {
         flights: Vec::with_capacity(MAX_IN_FLIGHT),
         frame,
     }));
+    // Every raid reports its own end condition from its first tick.
+    RAID_DIAG_AT.store(now.to_bits(), Ordering::Relaxed);
+    RAID_DIAG_LOGS.store(0, Ordering::Relaxed);
     SHELL_FAILURE_LOGGED.store(false, Ordering::Relaxed);
     // SAFETY: the native level setup has initialized its full-screen HUD overlay.
     hold_blackout(0.3, 1.0);
@@ -774,6 +784,31 @@ unsafe extern "C" fn tick() -> u8 {
     let now = read::<f64>(CLOCK);
     if !now.is_finite() {
         return 1;
+    }
+    // v0.3.39 diagnostics: a raid that scheduled every round and then never ended leaves no trace,
+    // so report the end condition while a raid is live.
+    let since = now - f64::from_bits(RAID_DIAG_AT.load(Ordering::Relaxed));
+    if since >= RAID_DIAG_SECONDS && RAID_DIAG_LOGS.load(Ordering::Relaxed) < RAID_DIAG_MAX {
+        RAID_DIAG_AT.store(now.to_bits(), Ordering::Relaxed);
+        RAID_DIAG_LOGS.store(
+            RAID_DIAG_LOGS.load(Ordering::Relaxed) + 1,
+            Ordering::Relaxed,
+        );
+        if let Ok(state) = RAID.lock() {
+            if let State::Active(raid) = &*state {
+                log::info!(
+                    "CCU: shelling raid state: now={now:.2} real_left={} ground_left={} flights={} last_landing={:?} finish_at={:?} spawned={} failed={} closing={}",
+                    raid.real_shells_left(),
+                    raid.ground_left,
+                    raid.flights.len(),
+                    raid.last_landing,
+                    raid.finish_at,
+                    raid.spawned_shells,
+                    raid.failed_shells,
+                    raid.closing.is_some(),
+                );
+            }
+        }
     }
     match closing {
         Some(Closing::FadingToBlack {
