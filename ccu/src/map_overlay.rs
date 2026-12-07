@@ -54,10 +54,7 @@
 
 use std::{
     ffi::{c_char, CStr},
-    sync::{
-        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
-        OnceLock,
-    },
+    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
 };
 
 use hf_mod_support::gui;
@@ -110,34 +107,22 @@ const KNOB_CENTERS: [[f32; 2]; 2] = [[1377.0, 253.0], [1417.0, 253.0]];
 /// position. The art's top-left corner is therefore (1088.5, -200) and the inner panel lands at
 /// x 1258.5..1324.5, y 270..294.
 const BUTTON_CENTER: [f32; 2] = [1291.5, 282.0];
-/// `Distortion gui_std` of `Media/Dst/distortion.res` (rect 1,1,32,32, mesh 4x4): a light frame with
-/// a **dark grey interior**. Laid over the button's inner panel while it is pressed it reads as the
-/// panel dropping into shadow. `gui_std_click` — the mesh a native standard button switches to — is
-/// the same frame with a *light grey* fill, which turns this button white, so it is not used here.
-const PRESSED_MESH: &CStr = c"gui_std";
-/// The inner panel of the painted button, 67x25, which is also its hit box. The mesh covers exactly
-/// that rectangle, the way `TextGrid_LayoutProjected` covers a native element's own rectangle and
-/// not the whole sprite.
+/// `Animation white16` of `Media/Tex/Midground1.res` (rect 2616,4070,16x16, hotspot 8,8): a solid
+/// white square. Stretched over the button's inner panel and tinted translucent black it is the
+/// pressed shadow.
+const SHADOW_SPRITE: &CStr = c"white16";
+/// The inner panel of the painted button, 67x25, which is also its hit box. The shadow covers exactly
+/// that rectangle.
 const PRESSED_RECT: [f32; 2] = [67.0, 25.0];
-const PRESSED_OFFSET: [f32; 2] = [0.0, 0.0];
-/// `Media_FindByNameAndApply(media, name)`: resolves any media resource and returns its live
-/// object; for a `Distortion` that is the `TextGrid` built by `TextGrid_CreateObject`.
-const MEDIA_FIND_BY_NAME_AND_APPLY: usize = 0x1_4017_0270;
-/// `TextGrid_LayoutProjected(body)`: lays the body's `mediaHandle` mesh out over the body's own
-/// rectangle and submits it. This is GUI vtable slot `+0x2c8`.
-const TEXT_GRID_LAYOUT_PROJECTED: usize = 0x1_4016_8410;
-/// The body fields `TextGrid_LayoutProjected` reads, from its disassembly at `0x140168410`.
-const BODY_SIZE_X: usize = 0x218;
-const BODY_SIZE_Y: usize = 0x21c;
-const BODY_GUI: usize = 0x91c;
-const BODY_SCALABLE: usize = 0x91d;
-const BODY_RENDER_X: usize = 0x95c;
-const BODY_RENDER_Y: usize = 0x960;
-const BODY_OPACITY: usize = 0x98c;
-const BODY_MEDIA_HANDLE: usize = 0xb78;
-const BODY_COLOUR: usize = 0xb80;
-/// Enough for every field above; the function reads nothing past `+0xb8c`.
-const SCRATCH_BODY_BYTES: usize = 0x1000;
+/// `white16` is 16x16, so these are the two scales that stretch it to `PRESSED_RECT`.
+const SHADOW_SCALE: [f32; 2] = [PRESSED_RECT[0] / 16.0, PRESSED_RECT[1] / 16.0];
+/// Translucent black vertex colour: the panel under it keeps showing through, darkened.
+const SHADOW_TINT: u32 = 0x8000_0000;
+/// The sprite's 32-bit blend value. `Render_SetBlendState` (`0x140086500`) reads it per quad, and
+/// `& 2` is what selects ordinary alpha blending instead of additive; a quad without it can only
+/// add light, which is how a dark overlay turns white.
+const SPRITE_BLEND: usize = 0x168;
+const BLEND_ALPHA: u32 = 2;
 /// How many frames the button stays visibly pressed after a click, so that a quick click still
 /// reads as one.
 const BUTTON_FLASH_FRAMES: i32 = 6;
@@ -737,48 +722,39 @@ static SHAKE_PANEL_ELEMENT: AtomicUsize = AtomicUsize::new(0);
 type GetAnimationFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
 type RenderExFn = unsafe extern "win64" fn(usize, f32, f32, f32, f32, f32);
 type SetColorFn = unsafe extern "win64" fn(usize, u32, i32);
-type MediaFindFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
-type LayoutProjectedFn = unsafe extern "win64" fn(usize);
 
-/// The scratch body `TextGrid_LayoutProjected` is called with, allocated once and never freed.
+/// Draws the pressed shadow: the solid `white16` sprite stretched over the button's inner panel and
+/// tinted translucent black.
 ///
-/// It is our own zeroed buffer, not game memory: the function only reads the fields listed above
-/// and writes nothing, so a buffer carrying those fields is all it needs.
-static SCRATCH_BODY: OnceLock<usize> = OnceLock::new();
-
-/// Draws the game's own `gui_std_click` state mesh over the button's inner panel, the way a native
-/// button's vtable slot `+0x2c8` lays it over the element's rectangle.
+/// The overlay's own quad path is used rather than the game's state mesh, so nothing about the
+/// result depends on fields of a faked element. The sprite's four corner colours and its blend value
+/// are saved and restored around the draw, so the shared resource is never left modified; the blend
+/// value gets `BLEND_ALPHA` for the draw because a quad without it can only add light.
 ///
 /// # Safety
 /// Call on the game thread inside the strategic map's render pass, with the native renderer live.
-unsafe fn draw_pressed_mesh(manager: usize, centre: [f32; 2]) {
-    let find: MediaFindFn = std::mem::transmute(MEDIA_FIND_BY_NAME_AND_APPLY);
-    let grid = find(manager, PRESSED_MESH.as_ptr());
-    if !plausible(grid) {
-        return;
+unsafe fn draw_pressed_shadow(render: RenderExFn, quad: usize, centre: [f32; 2]) {
+    let saved_colours: [u32; 4] = CORNER_COLORS.map(|offset| read(quad + offset));
+    let saved_blend = read::<u32>(quad + SPRITE_BLEND);
+    let set_color: SetColorFn = std::mem::transmute(SET_COLOR);
+    set_color(quad, SHADOW_TINT, -1);
+    (quad as *mut u32)
+        .byte_add(SPRITE_BLEND)
+        .write_unaligned(saved_blend | BLEND_ALPHA);
+    render(
+        quad,
+        centre[0],
+        centre[1],
+        0.0,
+        SHADOW_SCALE[0],
+        SHADOW_SCALE[1],
+    );
+    (quad as *mut u32)
+        .byte_add(SPRITE_BLEND)
+        .write_unaligned(saved_blend);
+    for (offset, colour) in CORNER_COLORS.iter().zip(saved_colours) {
+        (quad as *mut u32).byte_add(*offset).write_unaligned(colour);
     }
-    let body = *SCRATCH_BODY.get_or_init(|| {
-        let buffer: Box<[u8; SCRATCH_BODY_BYTES]> = Box::new([0; SCRATCH_BODY_BYTES]);
-        Box::leak(buffer) as *mut u8 as usize
-    });
-    let write = |offset: usize, value: f32| {
-        (body as *mut f32).byte_add(offset).write_unaligned(value);
-    };
-    write(BODY_SIZE_X, PRESSED_RECT[0]);
-    write(BODY_SIZE_Y, PRESSED_RECT[1]);
-    write(BODY_RENDER_X, centre[0] + PRESSED_OFFSET[0]);
-    write(BODY_RENDER_Y, centre[1] + PRESSED_OFFSET[1]);
-    write(BODY_OPACITY, 1.0);
-    write(BODY_COLOUR, 1.0);
-    write(BODY_COLOUR + 4, 1.0);
-    write(BODY_COLOUR + 8, 1.0);
-    (body as *mut u8).byte_add(BODY_GUI).write_unaligned(1);
-    (body as *mut u8).byte_add(BODY_SCALABLE).write_unaligned(0);
-    (body as *mut usize)
-        .byte_add(BODY_MEDIA_HANDLE)
-        .write_unaligned(grid);
-    let layout: LayoutProjectedFn = std::mem::transmute(TEXT_GRID_LAYOUT_PROJECTED);
-    layout(body);
 }
 
 /// The shake `Gui_ApplyMapModePanelShake` has applied to the instrument panel, in pixels.
@@ -901,8 +877,12 @@ unsafe fn draw_sprites() {
         BUTTON_FLASH.store(flash - 1, Relaxed);
     }
     if BUTTON_HELD.load(Relaxed) || flash > 0 {
-        let centre = [BUTTON_CENTER[0] + shake_x, BUTTON_CENTER[1] + shake_y];
-        draw_pressed_mesh(manager, centre);
+        // A missing shadow sprite only costs the pressed look; the button still works.
+        let shadow = get_animation(manager, SHADOW_SPRITE.as_ptr());
+        if plausible(shadow) {
+            let centre = [BUTTON_CENTER[0] + shake_x, BUTTON_CENTER[1] + shake_y];
+            draw_pressed_shadow(render, shadow, centre);
+        }
     }
 }
 

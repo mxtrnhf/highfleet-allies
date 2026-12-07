@@ -1,3 +1,16 @@
+# 0.3.29
+
+- The pressed look is a real shadow and can no longer turn white. The overlay now stretches the solid
+  `white16` sprite (`Media/Tex/Midground1.res`, rect 2616,4070,16x16, hotspot 8,8) over the button's
+  inner panel and tints it translucent black (`0x80000000`), so the panel keeps showing through,
+  darkened. The sprite's blend value gets `& 2` (ordinary alpha) for the draw and is restored
+  afterwards, along with its corner colours; a quad without that flag can only add light.
+- The `Distortion` state-mesh path is gone. It was never verified: `Media_FindByNameAndApply`
+  (`0x140170270`) is `CopyNameIntoMedia_(media, 0xb, name)` followed by the found object's vtable
+  `+0x8`, and what that returns for a `Distortion` was never checked, so the pointer written into the
+  scratch body at `+0xb78` was not known to be a `TextGrid`. The white overlay came from that path,
+  not from the cell choice.
+
 # 0.3.28
 
 - The pressed look is a shadow, not a highlight. The overlay now lays the `gui_std` `Distortion`
