@@ -1,3 +1,25 @@
+# 0.3.34
+
+- The knobs and the button no longer blink while the map zooms. The overlay used to decide whether
+  it had already drawn in a frame by comparing the frame stamp the game passes to
+  `Body_UpdateRenderTransform`, and its fallback at M11 compared the same two values — so a render
+  whose stamp was not new drew nothing at all, from either seam. The stamp is one int the map scene
+  takes once per render, from the HGE vtable `+0x108` at `0x14030b8cf`, and reuses for every pass,
+  so zooming could leave the overlay switched off for a whole render.
+- The overlay now owns its scheduling: the stage-loop callback draws whenever it sees the cursor
+  body, and M11 draws only when no draw has happened since the previous M11. A repeated stamp is
+  reported once in the log, as is a render in which M11 had to draw the overlay itself.
+- The detour moved from the entry of `Body_UpdateRenderTransform` (`0x14004dd50`) to the two calls
+  the map scene's screen-space stage loops make to it, `0x14030d2e2` and `0x14030df2e`. Each is
+  detoured in place: the callback runs with the call's own arguments, then the game's call is made
+  and execution resumes after it. The function is called from seven places in that one scene — the
+  two stage loops, the prebloom/outline loop (`0x14030ba36`), two HUD marker loops (`0x14030c0c7`,
+  `0x14030c48d`) and, once `ZOOM_LEVEL > 3`, `Map_RenderSkyLayers` (`0x1402fbdb0`) and
+  `Hud_MarkerRenderLayers` (`0x1402fd1a0`) — so a detour on the entry could submit the overlay into
+  whichever pass touched the cursor body first, and then suppress the draw that mattered.
+- The GUI list scan moved into the draw itself, so it runs once per map render instead of once per
+  frame stamp.
+
 # 0.3.33
 
 - The button is its own sprite again, and its states are an art swap like the game's. The overlay
