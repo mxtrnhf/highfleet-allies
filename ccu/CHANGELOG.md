@@ -1,3 +1,12 @@
+# 0.3.24
+
+- A press no longer makes the button disappear. `button_03_check` is a **frame with a transparent
+  interior** (71% opaque, centre alpha 0): on a native card it is drawn over the
+  `detachment_button` plate, which shows through it. v0.3.23 replaced `detachment_button_plain`
+  with it, and because that art has the panel filled (98% opaque) the swap dropped the panel and
+  left a hole. The check art is now drawn **on top of** the button while the press is held and for
+  six frames after a click, so the button stays visible and its frame recesses.
+
 # 0.3.23
 
 - The button now uses the new `detachment_button_plain` art from `Media/Tex/Mapmode6.res`

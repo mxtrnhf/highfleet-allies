@@ -827,19 +827,19 @@ unsafe fn draw_sprites() {
     }
     if let Some(button) = button {
         let (x, y) = (BUTTON_CENTER[0] + shake_x, BUTTON_CENTER[1] + shake_y);
+        render_quad(render, button, x, y, 0.0, BUTTON_SCALE, WHITE);
         let flash = BUTTON_FLASH.load(Relaxed);
         if flash > 0 {
             BUTTON_FLASH.store(flash - 1, Relaxed);
         }
-        // `genericPressButton` swaps sprite 0 rather than adding art on top, so a press replaces
-        // the button with the check art of the same frame: only the interior goes dark.
-        let pressed = BUTTON_HELD.load(Relaxed) || flash > 0;
-        let art = if pressed {
-            check.unwrap_or(button)
-        } else {
-            button
-        };
-        render_quad(render, art, x, y, 0.0, BUTTON_SCALE, WHITE);
+        // `button_03_check` is a frame with a transparent interior: on a native card it is drawn
+        // over the plate, which shows through it. Replacing the button with it would drop the
+        // filled panel and leave a hole, so a press draws it on top of the button instead.
+        if BUTTON_HELD.load(Relaxed) || flash > 0 {
+            if let Some(check) = check {
+                render_quad(render, check, x, y, 0.0, BUTTON_SCALE, WHITE);
+            }
+        }
     }
 }
 
