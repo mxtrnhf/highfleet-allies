@@ -210,6 +210,11 @@ static LAST_STAGE_STAMP: AtomicI32 = AtomicI32::new(i32::MIN);
 static STAMP_REUSED_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Whether M11 has had to draw the overlay itself, reported once.
 static M11_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
+/// The call site the cursor body's transform was last seen from, and how many changes have been
+/// reported. This is what says which pass of `VideoTask_RenderMapScene` draws the cursor, and
+/// whether more than one pass touches it.
+static LAST_CALLER: AtomicUsize = AtomicUsize::new(0);
+static CALLER_LOGS: AtomicU32 = AtomicU32::new(0);
 /// Whether the strategic-map cockpit GUI exists, from the scan every draw starts with.
 static COCKPIT_BUILT: AtomicBool = AtomicBool::new(false);
 
@@ -237,7 +242,10 @@ unsafe fn cursor_body() -> usize {
 /// rejects a conflicting patch.
 pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     let mut transform = Trampoline::new();
-    // At a function entry RSP is 8 mod 16 and [RSP] is the return address.
+    // R8 is volatile, so the call site cannot be relying on it across this call; it carries the
+    // game's return address into the callback and is restored by the bridge afterwards.
+    transform.bytes(&[0x4c, 0x8b, 0x04, 0x24]); // mov r8, [rsp]: the call site
+                                                // At a function entry RSP is 8 mod 16 and [RSP] is the return address.
     transform.bytes(&[0x48, 0x83, 0xec, 0x08]); // sub rsp, 8
     transform.preserved_call(on_body_transform as *const (), &[], &[], ReturnType::None);
     transform.bytes(&[0x48, 0x83, 0xc4, 0x08]); // add rsp, 8
@@ -270,10 +278,16 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 /// way and M11 draws the overlay inside the shaded frame instead.
 ///
 /// # Safety
-/// Called by the trampoline with the game's own `body` and `frame_stamp` in RCX and EDX.
-unsafe extern "C" fn on_body_transform(body: usize, frame: i32) {
+/// Called by the trampoline with the game's own `body` and `frame_stamp` in RCX and EDX, and the
+/// return address of the game's call in R8.
+unsafe extern "C" fn on_body_transform(body: usize, frame: i32, caller: usize) {
     if body == 0 || body != cursor_body() {
         return;
+    }
+    let previous_caller = LAST_CALLER.swap(caller, Relaxed);
+    if previous_caller != caller && CALLER_LOGS.load(Relaxed) < 24 {
+        CALLER_LOGS.store(CALLER_LOGS.load(Relaxed) + 1, Relaxed);
+        log::info!("CCU: cursor transform call site {caller:#x} (was {previous_caller:#x})");
     }
     let previous = LAST_STAGE_STAMP.swap(frame, Relaxed);
     if previous == frame && !STAMP_REUSED_LOGGED.swap(true, Relaxed) {

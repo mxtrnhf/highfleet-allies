@@ -1,3 +1,19 @@
+# 0.3.36
+
+- Diagnostics only: no behaviour change. The remaining occasional blink looks like the knob tint or
+  the drop shadow not being applied, which is an ordering problem — the overlay lands in whichever
+  pass of `VideoTask_RenderMapScene` first touches the cursor body, and the game's own
+  `MAPMODE_SHADOW` overlay (`pnl_shadows`, stage `0x3f`, `opacity = 0.75`) darkens it on top of the
+  overlay's own tint when that pass runs before stage `0x3f`.
+- The detour now carries the game's return address into the callback (in R8, which is volatile and
+  therefore free across the call) and logs the call site of every cursor transform, capped at 24
+  lines. That says which pass draws the cursor, whether more than one pass touches it, and whether a
+  pass after M11 is involved — the three things the next fix depends on.
+- `hgeSprite::SetColor` (`0x140172ae0`) was re-read to rule the tint itself out: with `corner = -1` it
+  writes only the four corner colours, and `Gfx_QuadSetGeometry` (`0x1401720e0`) writes only
+  positions, angle, cos/sin, extents and the scale sign. The overlay's save-and-restore around the
+  tint is therefore complete, and the shared `radio_switch_01` quad is left exactly as it was found.
+
 # 0.3.35
 
 - The cursor is above the overlay again. v0.3.34 moved the detour from the entry of
