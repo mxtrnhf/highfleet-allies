@@ -1,3 +1,15 @@
+# 0.3.21
+
+- The shake is no longer computed at all: it is read off a panel the game already moved.
+  `Gui_ApplyMapModePanelShake` moves each panel with `setXposYpos(panel, base + vector * factor)`,
+  where `base` is the panel's stored position at `+0x488` / `+0x48c` and `setXposYpos`
+  (`0x1400520b0`) writes the result to `+0x128` / `+0x12c`. The overlay takes
+  `position - base` of `MAPMODE_INSTRUMENTS`, one of the panels the game offsets by `vector * 0.5`,
+  so it follows the panels exactly whatever the game did this frame — no globals, no smoothing
+  factor, no state of our own, and no assumption about how many times the vector stepped. Both
+  earlier approaches computed a vector of their own (one integrated, one reconstructed from the
+  stored cache) and drifted against the panels whenever the map moved.
+
 # 0.3.20
 
 - The ESC dimming no longer depends on finding the quit menu in the GUI list. `Gui_BuildQuitMenu`

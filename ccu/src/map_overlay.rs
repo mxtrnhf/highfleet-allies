@@ -54,7 +54,7 @@
 
 use std::{
     ffi::{c_char, CStr},
-    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering::Relaxed},
+    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
 };
 
 use hf_mod_support::gui;
@@ -634,89 +634,82 @@ unsafe fn quit_shade_opacity() -> Option<f32> {
     (opacity.is_finite() && opacity > 0.0 && opacity <= 1.0).then_some(opacity)
 }
 
-/// Scans the GUI list once per frame for the strategic-map cockpit.
+/// Scans the GUI list once per frame for the strategic-map cockpit, and remembers the panel the
+/// overlay reads its shake from.
 ///
 /// # Safety
 /// Call on the game thread with the native GUI list live.
 unsafe fn scan_gui_state() {
-    let built = gui::scan_gui_list().elements.iter().any(|&element| {
-        COCKPIT_PANELS
-            .iter()
-            .any(|name| identifier_is(element + gui::GUI_NAME, name))
-    });
+    let elements = gui::scan_gui_list().elements;
+    let mut built = false;
+    let mut panel = 0;
+    for &element in &elements {
+        if identifier_is(element + gui::GUI_NAME, SHAKE_PANEL) {
+            panel = element;
+            built = true;
+        } else if !built
+            && COCKPIT_PANELS
+                .iter()
+                .any(|name| identifier_is(element + gui::GUI_NAME, name))
+        {
+            built = true;
+        }
+    }
     COCKPIT_BUILT.store(built, Relaxed);
+    SHAKE_PANEL_ELEMENT.store(panel, Relaxed);
     QUIT_MENU_OPEN.store(quit_shade_opacity().is_some(), Relaxed);
 }
 
 // --- map-mode panel shake (Gui_ApplyMapModePanelShake, 0x1402641f0) -------------------------
 
-/// `ZOOM_LEVEL`; the label at `0x1403c11cc` is a different global.
-const ZOOM_LEVEL: usize = 0x1_403c_11c4;
-const TARGET_SCREEN_X: usize = 0x1_4807_5ce8;
-const TARGET_SCREEN_Y: usize = 0x1_4807_5cec;
-const FAST_SHAKE_X: usize = 0x1_4807_5cf0;
-const FAST_SHAKE_Y: usize = 0x1_4807_5cf4;
-/// The game's own cached shake vector, written by `Gui_ApplyMapModePanelShake` every map frame
-/// behind the init guard at `0x143a2c5f0`.
-const PANEL_SHAKE_CACHED_X: usize = 0x1_43a2_c5e8;
-const PANEL_SHAKE_CACHED_Y: usize = 0x1_43a2_c5ec;
-/// The game multiplies `FAST_SHAKE_*` by ten before differencing it.
-const FAST_SHAKE_GAIN: f32 = 10.0;
-/// The game eases its cached vector toward the target by this much per frame.
-const SHAKE_SMOOTHING: f32 = 0.1;
-/// The factor `Gui_ApplyMapModePanelShake` applies to `MAPMODE_FLEET`, `MAPMODE_INSTRUMENTS`,
-/// `MAPMODE_WIRES`, `MAPMODE_CARGO_PANEL` and `MAPMODE_CARGO_OVER`. The overlay sits on that
-/// instrument cluster, and every plausible host panel uses this factor.
-const SHAKE_FACTOR: f32 = 0.5;
+/// The stored base position `Gui_ApplyMapModePanelShake` adds the shake vector to before calling
+/// `setXposYpos`: `pos = *(element + 0x488) + dx`, `*(element + 0x48c) + dy`.
+const PANEL_BASE_X: usize = 0x488;
+const PANEL_BASE_Y: usize = 0x48c;
+/// The panel the overlay reads its shake from. `MAPMODE_INSTRUMENTS` is one of the panels the game
+/// offsets by `vector * 0.5`, which is the factor the overlay sits at.
+const SHAKE_PANEL: &[u8] = b"MAPMODE_INSTRUMENTS";
+
+/// The `MAPMODE_INSTRUMENTS` element found by this frame's scan, or zero.
+static SHAKE_PANEL_ELEMENT: AtomicUsize = AtomicUsize::new(0);
 
 type GetAnimationFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
 type RenderExFn = unsafe extern "win64" fn(usize, f32, f32, f32, f32, f32);
 type SetColorFn = unsafe extern "win64" fn(usize, u32, i32);
 
-/// The current map-mode panel shake, in screen pixels.
+/// The shake `Gui_ApplyMapModePanelShake` has applied to the instrument panel, in pixels.
 ///
-/// `Gui_ApplyMapModePanelShake` computes `delta = target - cached`, applies `delta` to the panels,
-/// and only then stores `cached += delta * 0.1`. This reads the game's own stored vector and
-/// recovers the delta it used:
-///
-/// ```text
-/// cached_after = cached_before + 0.1 * (target - cached_before)
-/// delta        = target - cached_before = (target - cached_after) / 0.9
-/// ```
-///
-/// Nothing is integrated here, so the value is the same however many times the overlay is drawn in
-/// a frame. Integrating a private copy instead is what made the knobs and the button jitter against
-/// the panels whenever the map moved and the overlay was submitted twice.
+/// The function computes `delta = target - cached`, stores `cached += delta * 0.1`, and then moves
+/// each panel with `setXposYpos(panel, base + vector * factor)`, where `base` is the panel's stored
+/// position at `+0x488` / `+0x48c` and `setXposYpos` (`0x1400520b0`) writes the result to
+/// `+0x128` / `+0x12c`. The offset the overlay needs is therefore just `position - base` of a panel
+/// the game already moved: no globals, no smoothing factor, no state of our own, and no assumption
+/// about how many times the game stepped the vector. Integrating a private copy made the sprites
+/// drift against the panels, and reconstructing the delta from the stored vector still assumed one
+/// step per frame.
 ///
 /// # Safety
 /// Call on the game thread while the strategic map is up.
 unsafe fn panel_shake() -> [f32; 2] {
-    let zoom: f32 = read(ZOOM_LEVEL);
-    let target = [
-        zoom * read::<f32>(TARGET_SCREEN_X) + read::<f32>(FAST_SHAKE_X) * FAST_SHAKE_GAIN,
-        zoom * read::<f32>(TARGET_SCREEN_Y) + read::<f32>(FAST_SHAKE_Y) * FAST_SHAKE_GAIN,
-    ];
-    let cached = [
-        read::<f32>(PANEL_SHAKE_CACHED_X),
-        read::<f32>(PANEL_SHAKE_CACHED_Y),
-    ];
-    if !(zoom.is_finite() && target[0].is_finite() && target[1].is_finite()) {
+    let panel = SHAKE_PANEL_ELEMENT.load(Relaxed);
+    if panel == 0 {
         return [0.0, 0.0];
     }
-    if !(cached[0].is_finite() && cached[1].is_finite()) {
+    let (Some(x), Some(y)) = (rd::<f32>(panel + POSITION_X), rd::<f32>(panel + POSITION_Y)) else {
         return [0.0, 0.0];
-    }
-    let delta = [
-        (target[0] - cached[0]) / (1.0 - SHAKE_SMOOTHING),
-        (target[1] - cached[1]) / (1.0 - SHAKE_SMOOTHING),
-    ];
-    let length = delta[0].hypot(delta[1]);
-    if !length.is_finite() || length <= 0.0 {
+    };
+    let (Some(base_x), Some(base_y)) = (
+        rd::<f32>(panel + PANEL_BASE_X),
+        rd::<f32>(panel + PANEL_BASE_Y),
+    ) else {
         return [0.0, 0.0];
+    };
+    let shake = [x - base_x, y - base_y];
+    if shake[0].is_finite() && shake[1].is_finite() {
+        shake
+    } else {
+        [0.0, 0.0]
     }
-    // unit * powf(length, 0.5) == delta / sqrt(length)
-    let scale = SHAKE_FACTOR / length.sqrt();
-    [delta[0] * scale, delta[1] * scale]
 }
 
 // --- drawing --------------------------------------------------------------------------------
