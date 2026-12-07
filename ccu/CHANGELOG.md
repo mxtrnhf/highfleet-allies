@@ -1,3 +1,15 @@
+# 0.3.23
+
+- The button now uses the new `detachment_button_plain` art from `Media/Tex/Mapmode6.res`
+  (rect 4003,464,80x53, hotspot 40,26) in place of the `detachment_button` plate, so the `МОРАЛЬ`
+  label is gone. The art is the normal state of the `button_03` frame family — the same frame as
+  `button_03_on` with the inner panel filled — so its pressed art is `button_03_check`
+  (Static1 4011,3766,80x54), which the overlay swaps in while the press is held and for six frames
+  after a click. The `button_03_on` frame that used to sit on top of the plate is no longer drawn,
+  and the hit box follows the new size (80x53).
+- `Media/Tex/Mapmode6.res` in the test install gained the `Animation detachment_button_plain` block
+  for the art added to `Mapmode6.png`; the previous file is kept as `Mapmode6.res.bak_pre-plain-button`.
+
 # 0.3.22
 
 - The ESC shade now dims the overlay, because the overlay is drawn on the correct side of it.

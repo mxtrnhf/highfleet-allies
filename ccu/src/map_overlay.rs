@@ -91,21 +91,20 @@ const SHADOW_OFFSET: [f32; 2] = [5.0, 10.0];
 /// Knob centres in the top-left-origin virtual 1920x1080 frame.
 const KNOB_CENTERS: [[f32; 2]; 2] = [[1377.0, 253.0], [1417.0, 253.0]];
 
-/// `Animation detachment_button` of `Media/Tex/Mapmode6.res`.
-const BUTTON: &CStr = c"detachment_button";
-/// Drawn at the resource's own size; the plate is 96x85 with a centred hotspot.
+/// `Animation detachment_button_plain` of `Media/Tex/Mapmode6.res` (rect 4003,464,80x53, hotspot
+/// 40,26): the button art added to `Mapmode6.png` without the plate and its `МОРАЛЬ` label. It is
+/// the normal state of the `button_03` frame family — the same frame as `button_03_on` with the
+/// inner panel filled — so `button_03_check` is its pressed counterpart.
+const BUTTON: &CStr = c"detachment_button_plain";
+/// Drawn at the resource's own size; the button is 80x53 with a centred hotspot.
 const BUTTON_SCALE: f32 = 1.0;
 /// Button centre in the top-left-origin virtual 1920x1080 frame. Provisional placement.
 const BUTTON_CENTER: [f32; 2] = [1303.0, 279.0];
-/// `Animation button_03_on` of `Media/Tex/Static2.res` (rect 3,4038,80x54, hotspot 40,27): the
-/// frame the mission panel's ship card draws over its plate, with a transparent interior. It is
-/// base art, not a state: `setMissionBackground?` creates it together with the plate.
-const BUTTON_FRAME: &CStr = c"button_03_on";
 /// `Animation button_03_check` of `Media/Tex/Static1.res` (rect 4011,3766,80x54, hotspot 40,27):
 /// the same frame with a dark recessed interior. `Sound_UpdateRadioBandNoises` at `0x14013ea08`
 /// points the ship card's canvas sprite at it through `Gui_SetSpriteAnimation` (`0x140052a10`), so
-/// this swap — not a tint and not a mesh — is the pressed look of a button in this family. It has
-/// the same rect and hotspot as `button_03_on`, so nothing changes size when it is swapped in.
+/// this swap — not a tint and not a mesh — is the pressed look of a button in this family. It is
+/// 80x54 against this button's 80x53, so nothing visibly changes size when it is swapped in.
 const BUTTON_CHECK: &CStr = c"button_03_check";
 /// How many frames the button stays visibly pressed after a click, so that a quick click still
 /// reads as one.
@@ -303,10 +302,10 @@ type PlaySfxFn = unsafe extern "win64" fn(
     u8,
 ) -> f32;
 
-/// Half of the drawn knob (80x82 at `KNOB_SCALE`) and of the drawn button (96x85 at
+/// Half of the drawn knob (80x82 at `KNOB_SCALE`) and of the drawn button (80x53 at
 /// `BUTTON_SCALE`), used for the hit test.
 const KNOB_HALF: [f32; 2] = [20.0, 20.5];
-const BUTTON_HALF: [f32; 2] = [48.0, 42.5];
+const BUTTON_HALF: [f32; 2] = [40.0, 26.5];
 
 // --- the event source: what the overlay consumes never reaches the game ------------------------
 
@@ -796,10 +795,8 @@ unsafe fn draw_sprites() {
     let shadow = plausible(shadow).then_some(shadow);
     let button = get_animation(manager, BUTTON.as_ptr());
     let button = plausible(button).then_some(button);
-    // The frame is base art; the pressed look swaps it for the check art of the same size. A
-    // missing frame or check only costs that part of the look.
-    let frame = get_animation(manager, BUTTON_FRAME.as_ptr());
-    let frame = plausible(frame).then_some(frame);
+    // The pressed look swaps the button art for the check art of the same frame. A missing check
+    // only costs the pressed look; the button still draws.
     let check = get_animation(manager, BUTTON_CHECK.as_ptr());
     let check = plausible(check).then_some(check);
     let render: RenderExFn = std::mem::transmute(RENDER_EX);
@@ -830,18 +827,19 @@ unsafe fn draw_sprites() {
     }
     if let Some(button) = button {
         let (x, y) = (BUTTON_CENTER[0] + shake_x, BUTTON_CENTER[1] + shake_y);
-        render_quad(render, button, x, y, 0.0, BUTTON_SCALE, WHITE);
         let flash = BUTTON_FLASH.load(Relaxed);
         if flash > 0 {
             BUTTON_FLASH.store(flash - 1, Relaxed);
         }
-        // The plate always carries its frame; a press swaps the frame art for the check art, which
-        // is the same 80x54 rect, so only the interior goes dark.
+        // `genericPressButton` swaps sprite 0 rather than adding art on top, so a press replaces
+        // the button with the check art of the same frame: only the interior goes dark.
         let pressed = BUTTON_HELD.load(Relaxed) || flash > 0;
-        let frame_art = if pressed { check.or(frame) } else { frame };
-        if let Some(frame_art) = frame_art {
-            render_quad(render, frame_art, x, y, 0.0, BUTTON_SCALE, WHITE);
-        }
+        let art = if pressed {
+            check.unwrap_or(button)
+        } else {
+            button
+        };
+        render_quad(render, art, x, y, 0.0, BUTTON_SCALE, WHITE);
     }
 }
 
