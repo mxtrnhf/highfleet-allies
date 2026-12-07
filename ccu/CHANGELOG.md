@@ -1,3 +1,20 @@
+# 0.3.40
+
+- The raid no longer hangs in `Missile.seria`. The v0.3.39 state log caught it exactly: a 3000-round
+  barrage spawned 54 of its 145 real shells and then froze at `real_left=91` for the rest of the
+  session, with `ground_left=0`, `flights=0` and the last landing long settled — so the barrage's end
+  condition could never hold and the SCR_MISSILE tick was never told the raid was over.
+- The cause was a livelock in the shell hand-off. A defender with no module left to aim at passes its
+  remaining shells to another live defender, and the heir was chosen from every live ship — including
+  one that had just handed its own shells away for the same reason. Two such defenders pass the same
+  shells to each other for ever, so `real_shells_left` never reaches zero.
+- `Raid` now carries one `exhausted` flag per defender. A defender with no aim points is marked, is
+  never chosen as a target again and can never be an heir, so its shells either reach a defender that
+  still has modules or are dropped. When nothing is left to take them the shells are dropped and the
+  barrage ends; the log line is now `dropped N shells: no defender is left to take them`.
+- The end-condition report of v0.3.39 stays for this build, so a run can confirm the barrage now
+  reaches `shelling barrage ended; fading to black` and `shelling raid native return completed`.
+
 # 0.3.39
 
 - Diagnostics for the raid that never leaves `Missile.seria`. The logs show a barrage that schedules

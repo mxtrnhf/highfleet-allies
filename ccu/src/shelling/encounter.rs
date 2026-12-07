@@ -179,6 +179,12 @@ struct Raid {
     hulls: Vec<Hull>,
     /// Real shells still to spawn, one entry per defender.
     shells: Vec<u32>,
+    /// Defenders with no module left to aim at, one entry per defender.
+    ///
+    /// A defender in this state hands its shells to another and must never receive any back: two
+    /// such defenders pass the same shells to each other for ever, `real_shells_left` never reaches
+    /// zero, the barrage never ends and the game never leaves the raid level.
+    exhausted: Vec<bool>,
     /// Real shells the hit model resolved, before the raid cap.
     resolved_shells: u32,
     spawned_shells: u32,
@@ -570,6 +576,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         defenders.len(),
         ground_left,
     );
+    let defender_count = shells.len();
     *state = State::Active(Box::new(Raid {
         incoming_direction: if volume.incoming_direction < 0.0 {
             -1.0
@@ -579,6 +586,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         defenders,
         hulls,
         shells,
+        exhausted: vec![false; defender_count],
         resolved_shells: resolved,
         spawned_shells: 0,
         failed_shells: 0,
@@ -1145,7 +1153,7 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
         if dropped != 0 {
             raid.shells.iter_mut().for_each(|count| *count = 0);
             log::info!(
-                "CCU: shelling barrage dropped {dropped} shells: no defender is left standing"
+                "CCU: shelling barrage dropped {dropped} shells: no defender is left to take them"
             );
         }
         return false;
@@ -1153,7 +1161,9 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     let ship = raid.defenders[index];
     let points = strike::aim_points(ship);
     if points.is_empty() {
-        // Every module of this ship is gone; pass its remaining shells on.
+        // Every module of this ship is gone. Its shells pass to a defender that still has modules,
+        // and never back to one that has none — see `Raid::exhausted`.
+        raid.exhausted[index] = true;
         let remaining = raid.shells[index];
         raid.shells[index] = 0;
         let heir = raid
@@ -1161,7 +1171,10 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
             .iter()
             .enumerate()
             .filter(|&(other, &defender)| {
-                other != index && is_ship(defender) && crate::native::live_ship(defender)
+                other != index
+                    && !raid.exhausted[other]
+                    && is_ship(defender)
+                    && crate::native::live_ship(defender)
             })
             .max_by_key(|&(other, _)| raid.shells[other])
             .map(|(other, _)| other);
@@ -1211,7 +1224,10 @@ unsafe fn next_target(raid: &Raid) -> Option<usize> {
         .iter()
         .enumerate()
         .filter(|&(index, &ship)| {
-            raid.shells[index] != 0 && is_ship(ship) && crate::native::live_ship(ship)
+            raid.shells[index] != 0
+                && !raid.exhausted[index]
+                && is_ship(ship)
+                && crate::native::live_ship(ship)
         })
         .max_by_key(|&(index, _)| raid.shells[index])
         .map(|(index, _)| index)
