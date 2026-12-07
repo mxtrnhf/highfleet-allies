@@ -161,6 +161,40 @@ const BUTTON_FLASH_FRAMES: i32 = 6;
 /// the shadow and makes an exact constant possible.
 const KNOB_TINT: u32 = 0xff99_9999;
 
+// --- the shell counter under the knobs --------------------------------------------------------
+
+/// `LoadNameIntoMedia(manager, name)` (`0x1401703e0`): resolves a media object by name, here a
+/// font. It returns the object, although Ghidra types the function `void`.
+const LOAD_NAME_INTO_MEDIA: usize = 0x1_4017_03e0;
+/// `Font_SetGlyphParam(font, blend)` (`0x14016f0c0`): stores the blend at `+0x1028` **and** on all
+/// 256 glyph sprites, so the field must never be written on its own.
+const FONT_SET_GLYPH_PARAM: usize = 0x1_4016_f0c0;
+/// `Font_SetColor(font, ARGB)` (`0x14016f120`): stores the colour at `+0x1020` **and** re-colours
+/// all 256 glyph sprites.
+const FONT_SET_COLOR: usize = 0x1_4016_f120;
+/// `Text_DrawRotatedLabel(font, x, y, alignment, text, outWidth, outHeight, shadow, angle)`
+/// (`0x14016eb40`): draws a string glyph by glyph and returns its width. `alignment` is 0 left,
+/// 1 right, 2 centre; `x` and `y` are in the 1920x1080 frame and `y` is the top of the line.
+const FONT_RENDER: usize = 0x1_4016_eb40;
+/// The font the game gives `MAPMODE_CARGO_GOLD` and `MAPMODE_RP`, the strategic map's gold and
+/// spare-parts counters (`changeMapStateOnClick?` at `0x140270857` and `0x1402709a1`): 19x21 glyph
+/// cells with the counter background baked into the art, digits and space only.
+const COUNTER_FONT: &CStr = c"radio_20";
+/// Centre of the counter line in the top-left-origin virtual 1920x1080 frame: under the two knobs,
+/// whose centres are 40 px apart at y 253, so the line starts just below their 41 px height.
+const COUNTER_CENTER: [f32; 2] = [1397.0, 279.0];
+/// `hgeFont` fields the overlay styles and puts back: scale, colour, blend.
+const FONT_SCALE: usize = 0x100c;
+const FONT_COLOR: usize = 0x1020;
+const FONT_BLEND: usize = 0x1028;
+/// The scale and blend the notes' proven recipe uses; the colour is white because the glyphs carry
+/// their own beige-on-dark art and any tint would only darken it.
+const COUNTER_SCALE: f32 = 1.0;
+const COUNTER_BLEND: i32 = 2;
+const COUNTER_COLOR: u32 = WHITE;
+/// Characters in the counter, the same six `MAPMODE_CARGO_GOLD` starts with (`"     0"`).
+const COUNTER_DIGITS: usize = 6;
+
 /// GUI identifiers that `initializeFleetMapGui_` (`0x1401e2300`) builds together with the rest of
 /// the strategic-map GUI. Their presence in the element list is the gate: the overlay belongs to
 /// that cockpit, and it does not exist during the intro logos or the title, even though the map
@@ -624,6 +658,8 @@ unsafe fn update_input(shake: [f32; 2]) {
             play_sfx(BUTTON_SFX, BUTTON_SFX_VOLUME, 1.0);
             BUTTON_FLASH.store(BUTTON_FLASH_FRAMES, Relaxed);
             log::info!("CCU: map overlay button clicked");
+            // The panel button does what the shelling button does: open the shelling menu.
+            crate::shelling::open_menu();
         }
     }
 
@@ -909,6 +945,13 @@ unsafe fn draw_sprites() {
         }
         render_quad(render, knob, x, y, angle, KNOB_SCALE, KNOB_TINT);
     }
+    // The counter sits under the knobs and moves with them. `available` is the campaign's HGBB
+    // shells, not the crates it is stored in.
+    draw_counter(
+        COUNTER_CENTER[0] + shake_x,
+        COUNTER_CENTER[1] + shake_y,
+        crate::hgbb_stock::available(),
+    );
     // The button is its own sprite, and its states are three arts of one sheet: the pressed art while
     // the press is held and for six frames after a click, the hover art while the pointer is over it,
     // the base art otherwise. A missing state only costs that state; the base art still draws.
@@ -932,6 +975,72 @@ unsafe fn draw_sprites() {
         let art = if plausible(art) { art } else { button };
         render_quad(render, art, centre[0], centre[1], 0.0, 1.0, WHITE);
     }
+}
+
+/// Draws the shell counter under the knobs with the game's own counter font.
+///
+/// The font is a shared object every caller restyles before use, so its scale, colour and blend are
+/// saved, set with the game's own setters — which keep the 256 glyph sprites consistent — and put
+/// back afterwards. The line is the campaign's HGBB shells, right-aligned and space-padded exactly
+/// like the game's own gold counter.
+///
+/// # Safety
+/// Call on the game thread inside the strategic map's render pass, with the native renderer live.
+unsafe fn draw_counter(x: f32, y: f32, shells: u32) {
+    let load: unsafe extern "win64" fn(usize, *const c_char) -> usize =
+        std::mem::transmute(LOAD_NAME_INTO_MEDIA);
+    let font = load(read(MEDIA_RES), COUNTER_FONT.as_ptr());
+    if !plausible(font) {
+        return;
+    }
+    let saved_scale: u32 = read(font + FONT_SCALE);
+    let saved_blend: i32 = read(font + FONT_BLEND);
+    let saved_colour: u32 = read(font + FONT_COLOR);
+
+    let set_param: unsafe extern "win64" fn(usize, i32) = std::mem::transmute(FONT_SET_GLYPH_PARAM);
+    let set_colour: unsafe extern "win64" fn(usize, u32) = std::mem::transmute(FONT_SET_COLOR);
+    ((font + FONT_SCALE) as *mut u32).write_unaligned(COUNTER_SCALE.to_bits());
+    set_param(font, COUNTER_BLEND);
+    set_colour(font, COUNTER_COLOR);
+
+    let mut text = [0u8; COUNTER_DIGITS + 1];
+    text[..COUNTER_DIGITS].fill(b' ');
+    let mut value = shells;
+    let mut index = COUNTER_DIGITS;
+    loop {
+        index -= 1;
+        text[index] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 || index == 0 {
+            break;
+        }
+    }
+    let render: unsafe extern "win64" fn(
+        usize,
+        f32,
+        f32,
+        u32,
+        *const c_char,
+        *mut f32,
+        *mut f32,
+        f32,
+        f32,
+    ) -> i32 = std::mem::transmute(FONT_RENDER);
+    render(
+        font,
+        x,
+        y,
+        2,
+        text.as_ptr().cast(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        0.0,
+        0.0,
+    );
+
+    ((font + FONT_SCALE) as *mut u32).write_unaligned(saved_scale);
+    set_param(font, saved_blend);
+    set_colour(font, saved_colour);
 }
 
 /// Draws one quad through `hgeSprite::RenderEx`, applying `tint` first and restoring the quad's own

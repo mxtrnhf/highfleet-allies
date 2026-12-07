@@ -1269,6 +1269,19 @@ unsafe fn hide_button(name: &CStr, kept: &AtomicUsize, scan: &gui::GuiScan) {
     }
 }
 
+/// Opens the shelling menu exactly as a left click on `ALLY_SHELLING` does.
+///
+/// The map overlay's panel button calls this, so the two controls behave the same. `on_click` only
+/// reads `gui` on the `MAP_LOCATION` path, which a `BUTTON` click never reaches, so no element is
+/// passed.
+///
+/// # Safety
+/// Game thread with the campaign map live.
+pub(crate) unsafe fn open_menu() -> bool {
+    // `BUTTON` is ASCII, so this cannot fail; the literal only keeps a panic out of the game.
+    on_click(BUTTON.to_str().unwrap_or("ALLY_SHELLING"), 0, 1)
+}
+
 /// Handles owned controls and left-clicked city markers.
 ///
 /// # Safety

@@ -1,3 +1,21 @@
+# 0.3.38
+
+- A 6-character shell counter now sits under the two knobs, drawn with the game's own counter font
+  `radio_20` — the one `changeMapStateOnClick?` gives `MAPMODE_CARGO_GOLD` (`0x140270857`) and
+  `MAPMODE_RP` (`0x1402709a1`), whose 19x21 glyph cells carry their own background. It shows the
+  campaign's HGBB shells (`hgbb_stock::available`), not the crates they are stored in, right-aligned
+  and space-padded like the game's own gold counter, which starts as `"     0"`. The line is centred
+  under the knobs at (1397, 279) and moves with the panel shake.
+- The counter draws through the game's own font path: `LoadNameIntoMedia` (`0x1401703e0`) for the
+  font, `Font_SetGlyphParam` (`0x14016f0c0`) and `Font_SetColor` (`0x14016f120`) for the style, and
+  `Text_DrawRotatedLabel` (`0x14016eb40`) for the string. Both setters write the 256 glyph sprites as
+  well as the font's own fields, so the saved scale, blend and colour are restored through them and
+  the shared font is never left restyled.
+- The panel button now opens the shelling menu, exactly as a click on `ALLY_SHELLING` does: the
+  overlay calls `shelling::open_menu()`, which runs the same `on_click` path with the same name and
+  button. It stays inert while shelling is disabled, and it does nothing while a barrage from the
+  selected fleet is already under way — both are the native button's behaviour.
+
 # 0.3.37
 
 - The overlay is drawn from one pass and one pass only. v0.3.36 logged every call site the cursor
