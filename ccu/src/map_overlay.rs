@@ -94,12 +94,12 @@ const SHADOW_OFFSET: [f32; 2] = [5.0, 10.0];
 /// Knob centres in the top-left-origin virtual 1920x1080 frame.
 const KNOB_CENTERS: [[f32; 2]; 2] = [[1377.0, 253.0], [1417.0, 253.0]];
 
-/// `Animation detachment_button_plain` of `Media/Tex/Mapmode6.res` (rect 4003,464,80x53, hotspot
-/// 40,26): the button art added to `Mapmode6.png` without the plate and its `МОРАЛЬ` label. It is
-/// the normal state of the `button_03` frame family — the same frame as `button_03_on` with the
-/// inner panel filled — so `button_03_check` is its pressed counterpart.
+/// `Animation detachment_button_plain` of `Media/Tex/Mapmode6.res` (rect 3991,474,92x43, hotspot
+/// 46,21): the button art added to `Mapmode6.png` — a wide plate with a filled inner panel, no
+/// `МОРАЛЬ` label. It has no pressed art of its own, so the pressed look is the `gui_std_click`
+/// mesh below.
 const BUTTON: &CStr = c"detachment_button_plain";
-/// Drawn at the resource's own size; the button is 80x53 with a centred hotspot.
+/// Drawn at the resource's own size; the button is 92x43 with a centred hotspot.
 const BUTTON_SCALE: f32 = 1.0;
 /// Button centre in the top-left-origin virtual 1920x1080 frame. Provisional placement.
 const BUTTON_CENTER: [f32; 2] = [1303.0, 279.0];
@@ -107,12 +107,12 @@ const BUTTON_CENTER: [f32; 2] = [1303.0, 279.0];
 /// a standard button switches to on a press — a light grey filled rounded rect. It is the layer that
 /// makes a native button read as pressed; the button's own art never changes.
 const PRESSED_MESH: &CStr = c"gui_std_click";
-/// The inner panel of `detachment_button_plain`, measured from the art: x 9..67 and y 10..42 of its
-/// 80x53 rect, so 60x34 centred 2 px left of the art's own centre. The mesh covers that rectangle,
-/// exactly as `TextGrid_LayoutProjected` covers the element's 75x50 rectangle under a native card,
-/// and not the whole sprite.
-const PRESSED_RECT: [f32; 2] = [60.0, 34.0];
-const PRESSED_OFFSET: [f32; 2] = [-2.0, 0.0];
+/// The inner panel of `detachment_button_plain`, measured from the art: x 9..81 and y 10..34 of its
+/// 92x43 rect, so 73x25, with its centre one pixel left of and one pixel below the art's own centre
+/// (hotspot 46,21). The mesh covers that rectangle, exactly as `TextGrid_LayoutProjected` covers the
+/// element's 75x50 rectangle under a native card, and not the whole sprite.
+const PRESSED_RECT: [f32; 2] = [73.0, 25.0];
+const PRESSED_OFFSET: [f32; 2] = [-1.0, 1.0];
 /// `Media_FindByNameAndApply(media, name)`: resolves any media resource and returns its live
 /// object; for a `Distortion` that is the `TextGrid` built by `TextGrid_CreateObject`.
 const MEDIA_FIND_BY_NAME_AND_APPLY: usize = 0x1_4017_0270;
@@ -327,10 +327,10 @@ type PlaySfxFn = unsafe extern "win64" fn(
     u8,
 ) -> f32;
 
-/// Half of the drawn knob (80x82 at `KNOB_SCALE`) and of the drawn button (80x53 at
+/// Half of the drawn knob (80x82 at `KNOB_SCALE`) and of the drawn button (92x43 at
 /// `BUTTON_SCALE`), used for the hit test.
 const KNOB_HALF: [f32; 2] = [20.0, 20.5];
-const BUTTON_HALF: [f32; 2] = [40.0, 26.5];
+const BUTTON_HALF: [f32; 2] = [46.0, 21.5];
 
 // --- the event source: what the overlay consumes never reaches the game ------------------------
 

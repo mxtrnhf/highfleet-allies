@@ -1,3 +1,14 @@
+# 0.3.26
+
+- `detachment_button_plain` follows the re-exported art: it is now rect `3991,474,92,43` with
+  hotspot `46,21` in `Media/Tex/Mapmode6.res` (was `4003,464,80,53` / `40,26`). Nothing else in
+  `Mapmode6.png` moved — every declared rect still covers its art and no opaque pixel falls outside
+  one. The hit box follows the new size, and the `gui_std_click` mesh now covers the new inner
+  panel, measured from the art as x 9..81 and y 10..34 of the 92x43 rect (73x25, centred one pixel
+  left of and one pixel below the art's centre).
+- `Media/Tex/Mapmode6.res` in the test install was updated to match; the previous file is kept as
+  `Mapmode6.res.bak_pre-92x43-button`.
+
 # 0.3.25
 
 - The pressed look is the game's own state mesh again, this time over the right rectangle.
