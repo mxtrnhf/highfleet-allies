@@ -1,3 +1,18 @@
+# 0.3.37
+
+- The overlay is drawn from one pass and one pass only. v0.3.36 logged every call site the cursor
+  body is transformed from, and there are at least three: `0x140313101` in
+  `VideoTask_RenderMenuScene` — the title/menu renderer, which has none of the map's render state —
+  `0x14030d2e7` in `VideoTask_RenderMapScene`'s first stage loop, and `0x14030df33` in its second
+  loop, which only runs behind the ESC shade. The overlay took whichever touched the cursor first in
+  a frame, so the sprites were sometimes submitted into the menu scene, and sometimes into a pass
+  that runs before the game's `MAPMODE_SHADOW` overlay, which then darkened the knobs on top of the
+  overlay's own tint.
+- The detour now filters on the game's return address and draws only from `0x14030d2e7`, the pass
+  that draws the screen-space GUI and the cursor right after it. M11 stays the fallback and now
+  reports the last call site it saw, for the first eight renders in which it has to draw.
+- The call-site and reused-stamp log lines of v0.3.36 stay; both are capped.
+
 # 0.3.36
 
 - Diagnostics only: no behaviour change. The remaining occasional blink looks like the knob tint or

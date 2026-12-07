@@ -14,18 +14,20 @@
 //! draw, from several passes, and only afterwards reaches the clean screen-space seam M11
 //! (`0x14030dae4`). Anything drawn from M11 therefore lands **above** the cursor.
 //!
-//! The overlay is drawn from a detour on `Body_UpdateRenderTransform` itself: when the body is the
-//! cursor, the overlay is submitted first and the game's own cursor draw follows, so the cursor ends
-//! up above the knobs and the button while the overlay still sits above the cockpit panels. M11
-//! keeps drawing the overlay as a fallback for the renders in which the cursor body is never
-//! transformed.
+//! The overlay is drawn from a detour on `Body_UpdateRenderTransform` itself, and only when the
+//! call comes from `VideoTask_RenderMapScene`'s first stage loop (`0x14030d2e2`, return address
+//! `0x14030d2e7`): the overlay is submitted first and the game's own cursor draw follows, so the
+//! cursor ends up above the knobs and the button while the overlay still sits above the cockpit
+//! panels. M11 keeps drawing the overlay as a fallback for the renders in which that loop never
+//! reaches the cursor body.
 //!
-//! The detour is on the function's **entry**, not on one call site, because the call site that
-//! matters is not the obvious one. `VideoTask_RenderMapScene`'s two "stage loops" (`0x14030d2e2`,
-//! `0x14030df2e`) iterate the HUD marker layer tables — `g_pHudMarkerTable`, `0xea600` bytes per
-//! layer, with the counts at `g_nHudMarkerCounts` (`0x143a51160 + layer * 4`) — and the cursor body
-//! is not in them: v0.3.34 hooked exactly those two sites, the hook never fired, M11 drew the
-//! overlay, and the cursor disappeared under it.
+//! The call site is filtered, not assumed. v0.3.36 logged every call site the cursor body is
+//! transformed from, and there are at least three: `0x140313101` in `VideoTask_RenderMenuScene`
+//! (the title/menu renderer, which has none of the map's render state), `0x14030d2e7` in the map
+//! scene's first stage loop, and `0x14030df33` in its second loop, which only runs behind the ESC
+//! shade. Whichever touched the cursor first used to take the draw, so the sprites landed in the
+//! wrong scene or in a pass that runs before the game's own `MAPMODE_SHADOW` overlay — which then
+//! darkened the knobs on top of the overlay's own tint.
 //!
 //! The M11 seam already runs behind the intro logos and the title, so the overlay additionally
 //! requires the strategic-map cockpit GUI to have been built.
@@ -192,6 +194,17 @@ const IDENTIFIER_READ_LIMIT: usize = 48;
 const BODY_TRANSFORM: usize = 0x1_4004_dd50;
 /// Its first instruction, `mov [rsp+0x18], rbx`, which the detour replays after the callback.
 const BODY_TRANSFORM_PROLOGUE: [u8; 5] = [0x48, 0x89, 0x5c, 0x24, 0x18];
+/// The return address of the call to it at `0x14030d2e2`, in `VideoTask_RenderMapScene`'s first
+/// stage loop: the pass that draws the screen-space GUI, and the cursor right after it.
+///
+/// It is the only place the overlay may be submitted from, and the log of v0.3.36 is what says so.
+/// The cursor body is also transformed from `0x140313101` in `VideoTask_RenderMenuScene` — the
+/// title/menu renderer, which has none of the map's render state — and from `0x14030df33`, the map
+/// scene's second loop, which only runs behind the ESC shade. Whichever of them touches the cursor
+/// first in a frame used to take the draw, and the game's own `MAPMODE_SHADOW` overlay then
+/// darkened the knobs on top of the overlay's tint, or the sprites landed in the wrong scene
+/// altogether.
+const STAGE_LOOP_1_RETURN: usize = 0x1_4030_d2e7;
 /// The global `Link` `Gui_ShowCursorTooltip` (`0x1401c5b40`) points at the cursor body. `SetLink`
 /// (`0x140194de0`) keeps the node at `+0x8` and the cached id at `+0x10`.
 const CURSOR_LINK: usize = 0x1_403c_0d38;
@@ -208,8 +221,8 @@ static DRAWN_SINCE_M11: AtomicBool = AtomicBool::new(false);
 /// overlay no longer schedules on it; the log line is how a repeat can be confirmed from a run.
 static LAST_STAGE_STAMP: AtomicI32 = AtomicI32::new(i32::MIN);
 static STAMP_REUSED_LOGGED: AtomicBool = AtomicBool::new(false);
-/// Whether M11 has had to draw the overlay itself, reported once.
-static M11_FALLBACK_LOGGED: AtomicBool = AtomicBool::new(false);
+/// How often M11 has had to draw the overlay itself, reported for the first few renders.
+static M11_FALLBACK_LOGS: AtomicU32 = AtomicU32::new(0);
 /// The call site the cursor body's transform was last seen from, and how many changes have been
 /// reported. This is what says which pass of `VideoTask_RenderMapScene` draws the cursor, and
 /// whether more than one pass touches it.
@@ -273,9 +286,10 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 
 /// `Body_UpdateRenderTransform` detour: draws the overlay just before the game's own cursor draw.
 ///
-/// The first call in a render wins, which is the pass the cursor is drawn in; every later call in
-/// the same render leaves the overlay alone. With the ESC shade up the callback stays out of the
-/// way and M11 draws the overlay inside the shaded frame instead.
+/// Only the call from `VideoTask_RenderMapScene`'s first stage loop counts — see
+/// [`STAGE_LOOP_1_RETURN`]. Every other pass that touches the cursor body is reported and then
+/// left alone. With the ESC shade up the callback stays out of the way and M11 draws the overlay
+/// inside the shaded frame instead.
 ///
 /// # Safety
 /// Called by the trampoline with the game's own `body` and `frame_stamp` in RCX and EDX, and the
@@ -292,6 +306,9 @@ unsafe extern "C" fn on_body_transform(body: usize, frame: i32, caller: usize) {
     let previous = LAST_STAGE_STAMP.swap(frame, Relaxed);
     if previous == frame && !STAMP_REUSED_LOGGED.swap(true, Relaxed) {
         log::info!("CCU: map render reused frame stamp {frame}");
+    }
+    if caller != STAGE_LOOP_1_RETURN {
+        return;
     }
     if shade_pass_active() {
         return;
@@ -826,8 +843,12 @@ pub(crate) unsafe fn draw() {
     if DRAWN_SINCE_M11.swap(false, Relaxed) {
         return;
     }
-    if !M11_FALLBACK_LOGGED.swap(true, Relaxed) {
-        log::info!("CCU: map overlay drawn from M11, the stage loop did not reach the cursor");
+    if M11_FALLBACK_LOGS.load(Relaxed) < 8 {
+        M11_FALLBACK_LOGS.store(M11_FALLBACK_LOGS.load(Relaxed) + 1, Relaxed);
+        log::info!(
+            "CCU: map overlay drawn from M11; last cursor call site {:#x}",
+            LAST_CALLER.load(Relaxed)
+        );
     }
     draw_sprites();
 }
