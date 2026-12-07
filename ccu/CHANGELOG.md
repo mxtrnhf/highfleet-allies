@@ -1,3 +1,24 @@
+# 0.3.33
+
+- The button is its own sprite again, and its states are an art swap like the game's. The overlay
+  draws `button_artillery` at rest, `button_artillery_on` while the pointer is over it and
+  `button_artillery_check` while the press is held and for six frames after a click. All three are
+  `Animation`s of one sheet in `Media/Tex_Extra` (`button_artillery.png`, 258x41, hotspot 43,20), so
+  no pixel of the button can move between states — the mechanism `!ClickFunc` uses on vanilla map
+  buttons, where every family ships a base, an `_on` and a `_check` art of one rect and hotspot.
+- `hf_dev_tools/ccu_button_artillery_states.py` generates the two states from the base art: it
+  measures the inner shadow of the vanilla `button_std` / `button_std_on` / `button_std_check` trio
+  and applies each profile to the button's inner panel (art x 9..74, y 10..31), copying every other
+  pixel byte for byte. Against the installed art the `_check` state changes 1004 pixels and `_on`
+  698, all inside that rectangle.
+- The panel-variant swap of v0.3.31 / v0.3.32 is gone: `install_media`, the `MAPMODE_FLEET` sprite
+  scan and `Gui_SetSpriteAnimation` are removed, and with them the stale-art guard that disabled the
+  pressed look on every launch. The mod installs no art of its own any more; the button sheet and its
+  three `Animation` blocks live in `Media/Tex_Extra`.
+- The hit box is the whole 86x41 art, and the button sits where it used to be painted: art top-left at
+  screen (1249.5, 260), centre (1292.5, 280.5). Clicks over the rectangle are only swallowed while the
+  art actually resolved, so a missing sheet leaves the map clickable there.
+
 # 0.3.32
 
 - The pressed look works again. v0.3.31 never swapped the panel art: `install_media` looks for the
