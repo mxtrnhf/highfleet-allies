@@ -1,3 +1,11 @@
+# 0.3.28
+
+- The pressed look is a shadow, not a highlight. The overlay now lays the `gui_std` `Distortion`
+  (Media/Dst/distortion.png, cell 1,1,32,32, mesh 4x4 — light frame, **dark grey interior**) over
+  the button's inner panel while it is held and for six frames after a click. v0.3.25 to v0.3.27
+  used `gui_std_click`, whose cell is the same frame with a *light grey* fill, which turned the
+  painted-in button white.
+
 # 0.3.27
 
 - The overlay no longer draws the button. It is now painted into the `fleet_panel_04` art of

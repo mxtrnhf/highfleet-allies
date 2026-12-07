@@ -110,10 +110,11 @@ const KNOB_CENTERS: [[f32; 2]; 2] = [[1377.0, 253.0], [1417.0, 253.0]];
 /// position. The art's top-left corner is therefore (1088.5, -200) and the inner panel lands at
 /// x 1258.5..1324.5, y 270..294.
 const BUTTON_CENTER: [f32; 2] = [1291.5, 282.0];
-/// `Distortion gui_std_click` of `Media/Dst/distortion.res` (rect 34,1,32,32, mesh 4x4): the state
-/// a standard button switches to on a press — a light grey filled rounded rect. It is the layer that
-/// makes a native button read as pressed; the button's own art never changes.
-const PRESSED_MESH: &CStr = c"gui_std_click";
+/// `Distortion gui_std` of `Media/Dst/distortion.res` (rect 1,1,32,32, mesh 4x4): a light frame with
+/// a **dark grey interior**. Laid over the button's inner panel while it is pressed it reads as the
+/// panel dropping into shadow. `gui_std_click` — the mesh a native standard button switches to — is
+/// the same frame with a *light grey* fill, which turns this button white, so it is not used here.
+const PRESSED_MESH: &CStr = c"gui_std";
 /// The inner panel of the painted button, 67x25, which is also its hit box. The mesh covers exactly
 /// that rectangle, the way `TextGrid_LayoutProjected` covers a native element's own rectangle and
 /// not the whole sprite.
@@ -894,8 +895,7 @@ unsafe fn draw_sprites() {
         render_quad(render, knob, x, y, angle, KNOB_SCALE, KNOB_TINT);
     }
     // The button is part of the panel art the game draws, so nothing is drawn for it here: the
-    // pressed look is the `gui_std_click` mesh laid over its inner panel, which is what the game's
-    // own vtable slot `+0x2c8` does for a native button.
+    // pressed look is the `gui_std` mesh laid over its inner panel, which darkens it into shadow.
     let flash = BUTTON_FLASH.load(Relaxed);
     if flash > 0 {
         BUTTON_FLASH.store(flash - 1, Relaxed);
