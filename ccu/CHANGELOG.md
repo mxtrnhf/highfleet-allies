@@ -1,3 +1,34 @@
+# 0.3.31
+
+- The pressed look is the game's own **art swap**, and the mod draws nothing over the button.
+  `!ClickFunc` presses a vanilla map button with `genericPressButton(element, "<art>_check", 0, 0)`,
+  which is `Gui_SetSpriteAnimation` (`0x140052a10`) on the element's sprite 0, and in every vanilla
+  pair the frame is pixel-identical and only the inner panel changes. The button is painted into the
+  `fleet_panel_04` art, so there is no per-button sprite to swap; the swap is applied one level up.
+  A pressed variant of the whole panel — identical to `fleet_panel_04` outside the button's 67x25
+  inner panel — is swapped onto sprite 3 of `MAPMODE_FLEET` while the press is held and for six
+  frames after a click, and the original art is put back afterwards. The game draws the panel
+  itself, so its `MAPMODE_SHADOW` darkening, the panel shake and the ESC shade apply to the pressed
+  art exactly as they do to the base art.
+- The pressed art is `Media/Tex_Extra/CCU_FLEET_PANEL_04_PRESSED.png`, installed at startup together
+  with its `Animation CCU_FLEET_PANEL_04_PRESSED` block in `Media/Tex_Extra/Extra.res`, the same way
+  the HGBB shop icon is installed. It is generated from the live `Mapmode2.png` by
+  `hf_dev_tools/ccu_fleet_panel_pressed.py`, which measures the inner shadow of the vanilla
+  `button_std` / `button_std_check` pair and applies the same profile to the button's inner panel.
+  The registry only knows it from the next launch, so the swap resolves the name first and leaves
+  the panel alone when the art is missing.
+- `install_media` compares the live `Animation fleet_panel_04` rect and hotspot with the ones the
+  pressed art was generated from and turns the pressed look off with a log line when the panel art
+  has been re-exported, because a stale pressed copy would change the whole panel on press. The
+  script has to be re-run then.
+- The swap is restricted to the exact name `fleet_panel_04`. With `coreLanguage == 2` the game
+  appends `_eng` and loads `fleet_panel_04_eng` from `Media/Tex/Mapmode6.res` (rect
+  3152,3431,461,660), whose art has no button painted into it.
+- The pressed art is put back when the overlay stops drawing. `map_ready()` goes false as soon as a
+  dialogue, the detach screen or the target tool opens, while the cockpit is still on screen, and
+  while the ESC menu is up the overlay swallows nothing, so a press recorded before it must not
+  leave the panel swapped.
+
 # 0.3.30
 
 - The pressed look now matches what the game does to its own baked-in buttons: **only the inner panel

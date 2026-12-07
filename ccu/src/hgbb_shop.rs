@@ -144,7 +144,7 @@ pub(crate) fn install_media() {
 }
 
 /// Write one PNG next to the game's extra textures if it is missing.
-fn install_png(path: &str, content: &[u8]) {
+pub(crate) fn install_png(path: &str, content: &[u8]) {
     match std::fs::read(path) {
         Ok(existing) if existing == content => {}
         Ok(_) => log::warn!("CCU: {path} exists with different content"),
@@ -159,7 +159,7 @@ fn install_png(path: &str, content: &[u8]) {
 }
 
 /// Append one resource block to `Extra.res` unless its marker is present.
-fn install_res_block(marker: &[u8], block: &[u8], name: &str) {
+pub(crate) fn install_res_block(marker: &[u8], block: &[u8], name: &str) {
     let existing = std::fs::read(HGBB_EXTRA_RES_PATH).unwrap_or_default();
     if existing
         .windows(marker.len())
