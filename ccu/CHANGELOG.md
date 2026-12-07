@@ -1,3 +1,18 @@
+# 0.3.35
+
+- The cursor is above the overlay again. v0.3.34 moved the detour from the entry of
+  `Body_UpdateRenderTransform` to the two call sites that look like `VideoTask_RenderMapScene`'s
+  screen-space stage loops, `0x14030d2e2` and `0x14030df2e`. Those two loops iterate the HUD marker
+  layer tables — `g_pHudMarkerTable`, `0xea600` bytes per layer, counts at `g_nHudMarkerCounts`
+  (`0x143a51160 + layer * 4`) — and the cursor body is not in them, so the hook never fired, M11 drew
+  the overlay, and the cursor disappeared under the knobs and the button. The detour is back on the
+  function's entry, which is the only place guaranteed to run in the pass that draws the cursor.
+- The scheduling fix of v0.3.34 is kept: the detour draws on the first call it sees for the cursor in
+  a render, and M11 draws only when no draw has happened since the previous M11. Nothing depends on
+  the game's frame stamp any more.
+- Both log lines of v0.3.34 earned their keep. `map render reused frame stamp` confirmed the blink
+  cause, and `map overlay drawn from M11` is what showed the call-site hook was wrong; both stay.
+
 # 0.3.34
 
 - The knobs and the button no longer blink while the map zooms. The overlay used to decide whether
