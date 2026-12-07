@@ -1,3 +1,13 @@
+# 0.3.30
+
+- The pressed look now matches what the game does to its own baked-in buttons: **only the inner panel
+  is shaded**, the frame is left alone. `!ClickFunc` swaps sprite 0's art to the family's `_check`
+  art — `button_red` to `button_red_check` for `MAPMODE_RADAR_SHORT` / `MAPMODE_RADAR_CONT` — and in
+  that pair the frame is identical and only the inner panel drops into recess. The overlay draws the
+  same thing over the painted button: a translucent black quad over the 67x25 inner panel
+  (`0xa0000000`) plus a darker 3 px band along its top and left edges (`0xe0000000`), which is where
+  the `_check` arts carry their inner shadow. Nothing is drawn over the button's frame.
+
 # 0.3.29
 
 - The pressed look is a real shadow and can no longer turn white. The overlay now stretches the solid

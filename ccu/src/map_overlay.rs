@@ -111,13 +111,17 @@ const BUTTON_CENTER: [f32; 2] = [1291.5, 282.0];
 /// white square. Stretched over the button's inner panel and tinted translucent black it is the
 /// pressed shadow.
 const SHADOW_SPRITE: &CStr = c"white16";
-/// The inner panel of the painted button, 67x25, which is also its hit box. The shadow covers exactly
-/// that rectangle.
+/// The inner panel of the painted button, 67x25, which is also its hit box. Only this rectangle is
+/// shaded on a press, the way a vanilla button's `_check` art drops only its inner panel into
+/// recess and leaves the frame alone.
 const PRESSED_RECT: [f32; 2] = [67.0, 25.0];
-/// `white16` is 16x16, so these are the two scales that stretch it to `PRESSED_RECT`.
-const SHADOW_SCALE: [f32; 2] = [PRESSED_RECT[0] / 16.0, PRESSED_RECT[1] / 16.0];
-/// Translucent black vertex colour: the panel under it keeps showing through, darkened.
-const SHADOW_TINT: u32 = 0x8000_0000;
+/// Translucent black vertex colour for the panel itself: the art under it keeps showing through,
+/// darkened.
+const SHADOW_TINT: u32 = 0xa000_0000;
+/// The recess edge: a darker band along the top and left of the inner panel, which is where the
+/// `_check` arts carry their inner shadow.
+const INSET_TINT: u32 = 0xe000_0000;
+const INSET_THICKNESS: f32 = 3.0;
 /// The sprite's 32-bit blend value. `Render_SetBlendState` (`0x140086500`) reads it per quad, and
 /// `& 2` is what selects ordinary alpha blending instead of additive; a quad without it can only
 /// add light, which is how a dark overlay turns white.
@@ -723,8 +727,10 @@ type GetAnimationFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
 type RenderExFn = unsafe extern "win64" fn(usize, f32, f32, f32, f32, f32);
 type SetColorFn = unsafe extern "win64" fn(usize, u32, i32);
 
-/// Draws the pressed shadow: the solid `white16` sprite stretched over the button's inner panel and
-/// tinted translucent black.
+/// Draws the pressed look: the button's **inner panel** drops into recess, the way a vanilla
+/// button's `_check` art does. It is three translucent black quads from the solid `white16` sprite —
+/// the panel itself, and a darker band along its top and left edges — and nothing is drawn over the
+/// button's frame.
 ///
 /// The overlay's own quad path is used rather than the game's state mesh, so nothing about the
 /// result depends on fields of a faked element. The sprite's four corner colours and its blend value
@@ -737,18 +743,33 @@ unsafe fn draw_pressed_shadow(render: RenderExFn, quad: usize, centre: [f32; 2])
     let saved_colours: [u32; 4] = CORNER_COLORS.map(|offset| read(quad + offset));
     let saved_blend = read::<u32>(quad + SPRITE_BLEND);
     let set_color: SetColorFn = std::mem::transmute(SET_COLOR);
-    set_color(quad, SHADOW_TINT, -1);
     (quad as *mut u32)
         .byte_add(SPRITE_BLEND)
         .write_unaligned(saved_blend | BLEND_ALPHA);
-    render(
-        quad,
-        centre[0],
-        centre[1],
-        0.0,
-        SHADOW_SCALE[0],
-        SHADOW_SCALE[1],
-    );
+
+    // The panel, then the two recess bands along its top and left edges.
+    let [left, top] = [
+        centre[0] - PRESSED_RECT[0] * 0.5,
+        centre[1] - PRESSED_RECT[1] * 0.5,
+    ];
+    let bands = [
+        (SHADOW_TINT, centre, PRESSED_RECT),
+        (
+            INSET_TINT,
+            [centre[0], top + INSET_THICKNESS * 0.5],
+            [PRESSED_RECT[0], INSET_THICKNESS],
+        ),
+        (
+            INSET_TINT,
+            [left + INSET_THICKNESS * 0.5, centre[1]],
+            [INSET_THICKNESS, PRESSED_RECT[1]],
+        ),
+    ];
+    for (tint, [x, y], [width, height]) in bands {
+        set_color(quad, tint, -1);
+        render(quad, x, y, 0.0, width / 16.0, height / 16.0);
+    }
+
     (quad as *mut u32)
         .byte_add(SPRITE_BLEND)
         .write_unaligned(saved_blend);
