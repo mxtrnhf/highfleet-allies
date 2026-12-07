@@ -1,3 +1,20 @@
+# 0.3.22
+
+- The ESC shade now dims the overlay, because the overlay is drawn on the correct side of it.
+  `VideoTask_RenderMapScene` (`0x14030a6b0`) runs its stage loop, then M11 (`0x14030dae4`), then a
+  full-frame **screen-shade post-process** (`0x14030db31`), then a second stage loop. While the quit
+  menu is open the first loop **aborts at `QUIT_BLACK`** (`0x14030d2cf`), before it reaches
+  `Body_UpdateRenderTransform`, so the overlay's detour only ever fired in the second loop — after
+  the shade. Every earlier attempt was therefore on the wrong side: hiding, drawing from the shade's
+  own transform (which also only fires in the second loop) and tinting by the element's opacity
+  (which models only the black polygon, not the shader).
+  The overlay now mirrors the game's own abort predicate (`0x14030d299` to `0x14030d2cf`: animated
+  shade amount `0x143a11968` non-zero, a live `CODE_GUI` element that is still active in the shade
+  `Link`, named `QUIT_BLACK`) and, while it holds, draws from M11 — between the two loops and before
+  the pass — instead of from the cursor detour. The game's own post-process dims the sprites, and
+  the cursor, drawn in the second loop, still lands on top. No tint of our own is applied any more,
+  and clicks are not swallowed while the menu is open.
+
 # 0.3.21
 
 - The shake is no longer computed at all: it is read off a panel the game already moved.

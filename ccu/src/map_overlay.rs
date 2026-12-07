@@ -136,11 +136,17 @@ const COCKPIT_PANELS: [&[u8]; 2] = [b"MAPMODE_INSTRUMENTS", b"MAPMODE_FLEET"];
 /// The shade element's own identifier, checked before its opacity is trusted.
 const QUIT_SHADE_NAME: &[u8] = b"QUIT_BLACK";
 /// The `Link` `Gui_BuildQuitMenu` points at the `QUIT_BLACK` shade
-/// (`SetLink(0x143a159a8, node)` at `0x1401ece76`). Reading the shade from here does not depend on
-/// the shade being in the GUI list the overlay scans.
+/// (`SetLink(0x143a159a8, node)` at `0x1401ece76`). `VideoTask_RenderMapScene` tests the same node
+/// at `0x14030d2af`.
 const QUIT_SHADE_LINK: usize = 0x1_43a1_59a8;
-/// The shade element's opacity (`MOV dword ptr [RBX + 0x8f8], 0x3e99999a` at `0x1401ecdb0`, 0.3).
-const ELEMENT_OPACITY: usize = 0x8f8;
+/// The animated shade strength `VideoTask_RenderMapScene` tests first, at `0x14030d299`. It ramps
+/// by 0.04 per frame in `UpdateZoom` (`0x14026b52c`), so it is still 0.0 on the frame ESC is pressed.
+const SHADE_AMOUNT: usize = 0x1_43a1_1968;
+/// The body fields the abort test reads: `code` and the active flag.
+const ELEMENT_CODE: usize = 0x28;
+const ELEMENT_ACTIVE: usize = 0x48;
+/// `CODE_GUI`, as the abort test masks it.
+const CODE_GUI: u32 = 0x4_000f;
 const WHITE: u32 = 0xffff_ffff;
 /// `Gui::identifier` layout: length at `+0x10`, capacity at `+0x18`, inline text below 16 bytes.
 const IDENTIFIER_LENGTH: usize = 0x10;
@@ -166,10 +172,8 @@ static LAST_SEEN_FRAME: AtomicI32 = AtomicI32::new(i32::MIN);
 static LAST_DRAWN_FRAME: AtomicI32 = AtomicI32::new(i32::MIN);
 /// The frame the GUI list was last scanned for, so the scan runs once per frame.
 static LAST_SCANNED_FRAME: AtomicI32 = AtomicI32::new(i32::MIN);
-/// Whether the strategic-map cockpit GUI exists, and whether the ESC menu is open. Both come from
-/// the same once-per-frame scan.
+/// Whether the strategic-map cockpit GUI exists, from the once-per-frame scan.
 static COCKPIT_BUILT: AtomicBool = AtomicBool::new(false);
-static QUIT_MENU_OPEN: AtomicBool = AtomicBool::new(false);
 
 /// The mouse-cursor body, or zero while no cursor exists.
 ///
@@ -233,6 +237,11 @@ unsafe extern "C" fn on_body_transform(body: usize, frame: i32) {
     }
     if LAST_SCANNED_FRAME.swap(frame, Relaxed) != frame {
         scan_gui_state();
+    }
+    // With the ESC shade up the first stage loop never reaches this call, so the only transform the
+    // cursor gets is in the second loop, after the shade pass. M11 draws the overlay there instead.
+    if shade_pass_active() {
+        return;
     }
     if LAST_DRAWN_FRAME.swap(frame, Relaxed) == frame {
         return;
@@ -617,21 +626,43 @@ unsafe fn identifier_data(element: usize, length: usize) -> Option<usize> {
     readable_span(data, length).then_some(data)
 }
 
-/// The opacity of the ESC menu's `QUIT_BLACK` shade, or `None` while that menu is closed.
+/// True while `VideoTask_RenderMapScene` will run its screen-shade post-process and skip the rest
+/// of the first stage loop.
 ///
-/// The shade is a black mesh at `opacity = 0.3` that dims everything under it. The overlay is
-/// submitted after it, so it applies the same darkening to its own sprites; the opacity is read
-/// live because the shade animates.
+/// This mirrors the game's own abort test at `0x14030d299` to `0x14030d2cf`, in the same order: the
+/// animated shade amount must be non-zero, the shade `Link` must hold a live `CODE_GUI` element that
+/// is still active, and that element must be `QUIT_BLACK`. The link is re-pointed on the close path
+/// (`Menu_SetupQuitScreen` `0x140243530`) and can briefly hold freed memory, so the code, active
+/// and identifier checks are not optional.
+///
+/// With the shade up, the first stage loop aborts at `QUIT_BLACK` **before** it reaches
+/// `Body_UpdateRenderTransform`, so the overlay's detour only fires in the second loop — after the
+/// shade pass. M11 (`0x14030dae4`) sits between the two loops and before the pass, which is where
+/// the overlay has to draw to be dimmed with everything else; the cursor is drawn in the second
+/// loop and still lands on top.
 ///
 /// # Safety
 /// Call on the game thread with the native GUI live.
-unsafe fn quit_shade_opacity() -> Option<f32> {
-    let shade = rd::<usize>(QUIT_SHADE_LINK + LINK_NODE)?;
-    if !plausible(shade) || !identifier_is(shade + gui::GUI_NAME, QUIT_SHADE_NAME) {
-        return None;
+unsafe fn shade_pass_active() -> bool {
+    let Some(amount) = rd::<f32>(SHADE_AMOUNT) else {
+        return false;
+    };
+    if amount == 0.0 || !amount.is_finite() {
+        return false;
     }
-    let opacity = rd::<f32>(shade + ELEMENT_OPACITY)?;
-    (opacity.is_finite() && opacity > 0.0 && opacity <= 1.0).then_some(opacity)
+    let Some(node) = rd::<usize>(QUIT_SHADE_LINK + LINK_NODE) else {
+        return false;
+    };
+    if !plausible(node) {
+        return false;
+    }
+    if rd::<u32>(node + ELEMENT_CODE).is_none_or(|code| code & CODE_GUI != CODE_GUI) {
+        return false;
+    }
+    if rd::<i32>(node + ELEMENT_ACTIVE).is_none_or(|active| active == 0) {
+        return false;
+    }
+    identifier_is(node + gui::GUI_NAME, QUIT_SHADE_NAME)
 }
 
 /// Scans the GUI list once per frame for the strategic-map cockpit, and remembers the panel the
@@ -657,7 +688,6 @@ unsafe fn scan_gui_state() {
     }
     COCKPIT_BUILT.store(built, Relaxed);
     SHAKE_PANEL_ELEMENT.store(panel, Relaxed);
-    QUIT_MENU_OPEN.store(quit_shade_opacity().is_some(), Relaxed);
 }
 
 // --- map-mode panel shake (Gui_ApplyMapModePanelShake, 0x1402641f0) -------------------------
@@ -716,8 +746,10 @@ unsafe fn panel_shake() -> [f32; 2] {
 
 /// Draws the overlay from the map renderer's clean screen-space seam (M11).
 ///
-/// This is the fallback for frames without a cursor body: when the cursor detour already drew the
-/// overlay for this frame, the game's cursor must stay on top, so nothing is drawn here.
+/// M11 runs after the first stage loop and before the screen-shade post-process, so while the ESC
+/// menu is up this is the seam that puts the overlay inside the shaded frame; the cursor is drawn
+/// afterwards, in the second stage loop, and still lands on top. Without the shade it stays the
+/// fallback for frames in which no cursor body exists, because then M11 would cover the cursor.
 ///
 /// # Safety
 /// Call on the game thread inside the strategic map's render pass, after its flush.
@@ -726,7 +758,10 @@ pub(crate) unsafe fn draw() {
         OVERLAY_LIVE.store(false, Relaxed);
         return;
     }
-    if cursor_body() != 0 && LAST_DRAWN_FRAME.load(Relaxed) == LAST_SEEN_FRAME.load(Relaxed) {
+    if !shade_pass_active()
+        && cursor_body() != 0
+        && LAST_DRAWN_FRAME.load(Relaxed) == LAST_SEEN_FRAME.load(Relaxed)
+    {
         return;
     }
     draw_sprites();
@@ -771,15 +806,12 @@ unsafe fn draw_sprites() {
     let [shake_x, shake_y] = panel_shake();
     LAST_SHAKE[0].store(shake_x.to_bits(), Relaxed);
     LAST_SHAKE[1].store(shake_y.to_bits(), Relaxed);
-    // The ESC menu's shade is a black mesh drawn over the map; the overlay is submitted above it, so
-    // it applies the same darkening itself instead of relying on the draw order.
-    let shade = quit_shade_opacity();
-    OVERLAY_LIVE.store(shade.is_none(), Relaxed);
+    // With the ESC shade up the overlay is drawn from M11, before the shade pass, so the game's own
+    // post-process dims it and no tint of our own is needed. The overlay must not swallow clicks
+    // then, because the menu is what is under the pointer.
+    OVERLAY_LIVE.store(!shade_pass_active(), Relaxed);
     update_input([shake_x, shake_y]);
 
-    let factor = shade.map_or(1.0, |opacity| 1.0 - opacity);
-    let knob_tint = scale_tint(KNOB_TINT, factor);
-    let art_tint = scale_tint(WHITE, factor);
     for (index, [x, y]) in KNOB_CENTERS.into_iter().enumerate() {
         let (x, y) = (x + shake_x, y + shake_y);
         let angle = f32::from_bits(KNOB_ANGLE[index].load(Relaxed));
@@ -794,11 +826,11 @@ unsafe fn draw_sprites() {
                 WHITE,
             );
         }
-        render_quad(render, knob, x, y, angle, KNOB_SCALE, knob_tint);
+        render_quad(render, knob, x, y, angle, KNOB_SCALE, KNOB_TINT);
     }
     if let Some(button) = button {
         let (x, y) = (BUTTON_CENTER[0] + shake_x, BUTTON_CENTER[1] + shake_y);
-        render_quad(render, button, x, y, 0.0, BUTTON_SCALE, art_tint);
+        render_quad(render, button, x, y, 0.0, BUTTON_SCALE, WHITE);
         let flash = BUTTON_FLASH.load(Relaxed);
         if flash > 0 {
             BUTTON_FLASH.store(flash - 1, Relaxed);
@@ -808,7 +840,7 @@ unsafe fn draw_sprites() {
         let pressed = BUTTON_HELD.load(Relaxed) || flash > 0;
         let frame_art = if pressed { check.or(frame) } else { frame };
         if let Some(frame_art) = frame_art {
-            render_quad(render, frame_art, x, y, 0.0, BUTTON_SCALE, art_tint);
+            render_quad(render, frame_art, x, y, 0.0, BUTTON_SCALE, WHITE);
         }
     }
 }
@@ -835,13 +867,4 @@ unsafe fn render_quad(
     for (offset, colour) in CORNER_COLORS.iter().zip(saved) {
         (quad as *mut u32).byte_add(*offset).write_unaligned(colour);
     }
-}
-
-/// Multiplies the colour channels of an ARGB tint by `factor`, keeping the alpha.
-fn scale_tint(tint: u32, factor: f32) -> u32 {
-    let channel = |shift: u32| -> u32 {
-        let value = ((tint >> shift) & 0xff) as f32 * factor;
-        (value.round().clamp(0.0, 255.0) as u32) & 0xff
-    };
-    (tint & 0xff00_0000) | (channel(16) << 16) | (channel(8) << 8) | channel(0)
 }
