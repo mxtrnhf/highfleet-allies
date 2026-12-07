@@ -1,3 +1,196 @@
+# 0.3.20
+
+- The ESC dimming no longer depends on finding the quit menu in the GUI list. `Gui_BuildQuitMenu`
+  publishes its `QUIT_BLACK` shade through a `Link` at `0x143a159a8` (`SetLink` at `0x1401ece76`)
+  and stores its opacity at `+0x8f8` (`0x1401ecdb0`, 0.3). The overlay reads the shade from that link,
+  checks that the element really is `QUIT_BLACK`, and multiplies its own sprites by `1 - opacity`
+  every frame, so it follows the shade's animation instead of a fixed 0.7. The list scan that
+  v0.3.16-v0.3.19 used never saw the quit menu, which is why nothing was tinted.
+
+# 0.3.19
+
+- The shake no longer jitters against the panels when the map moves. The overlay used to integrate
+  its own copy of the cached shake vector once per draw, so whenever it was submitted twice in a
+  frame the vector stepped twice and the knobs and the button drifted against the cockpit panels.
+  It now reads the game's own cached vector (`0x143a2c5e8` / `0x143a2c5ec`, written by
+  `Gui_ApplyMapModePanelShake`) and recovers the delta the game applied with
+  `delta = (target - cached_after) / 0.9`, which is exact because the game stores
+  `cached += delta * 0.1` after applying it. Nothing is integrated, so the value is the same however
+  many times the overlay draws in a frame.
+- The ESC menu now dims the overlay instead of relying on the draw order. `QUIT_BLACK` is a black
+  quad at `opacity = 0.3`, so the overlay multiplies its own sprites by 0.7 (`0xffb3b3b3`, and
+  `KNOB_TINT` scaled the same way) while any `QUIT_` element exists, and restores each quad's corner
+  colours afterwards. The click swallowing stays off while the menu is open.
+
+# 0.3.18
+
+- The pressed look now uses the art of the button's own family, so nothing changes size. The
+  technique is the native one — a sprite swap through `Gui_SetSpriteAnimation` (`0x140052a10`) — and
+  the reference is the mission panel's ship card, which is built from the same plate:
+  `setMissionBackground?` creates the canvas with `detachment_button` plus a `button_03_on` frame,
+  and `Sound_UpdateRadioBandNoises` at `0x14013ea08` points that frame sprite at `button_03_check`
+  for the pressed state. `button_03_on` (Static2 3,4038,80x54) and `button_03_check`
+  (Static1 4011,3766,80x54) share their rect and hotspot, so the swap only turns the frame's
+  interior from transparent to dark and recessed.
+  The overlay now draws the plate with the `button_03_on` frame at all times and swaps the frame
+  art to `button_03_check` while the press is held and for six frames after a click.
+- `button_std_check` is gone: it belongs to the 54x54 `button_std` family that
+  `!ClickFunc`'s `MAPMODE_INTERCOM` branch uses, which is why the button appeared to be replaced by
+  a smaller one.
+
+# 0.3.17
+
+- The button's pressed look is the map panel's own: a sprite swap, not a tint and not a mesh.
+  `!ClickFunc`'s `MAPMODE_INTERCOM` branch (`0x140134d30`) calls
+  `genericPressButton(element, "button_std_check", 0, 0)`, which is `Gui_SetSpriteAnimation`
+  (`0x140052a10`) pointing sprite 0 at `button_std_check` (Static2 rect 4018,928,54x54).
+  `button_std` and `button_std_check` are the same button with the inner panel raised and sunk, so
+  that swap *is* the pressed look. The overlay now draws `button_std_check` in place of the plate
+  while the press is held and for six frames after a click. The `gui_std_click` mesh and the
+  scratch body that laid it out are gone: `MAPMODE_INTERCOM` never sets `backnameUse`, so that mesh
+  was never the pressed look of these buttons.
+- The overlay is drawn under the ESC menu's shade instead of hiding. `Gui_BuildQuitMenu`
+  (`0x1401ecb10`) builds `QUIT_BLACK` at stage `0x45` with `opacity = 0.3`; the overlay is now
+  submitted from that element's own `Body_UpdateRenderTransform`, immediately before the shade is
+  drawn, so the knobs and the button dim with the rest of the map. While the menu is open nothing is
+  drawn from the cursor body and nothing is drawn from M11, and the click swallowing stays off.
+
+# 0.3.16
+
+- The button's pressed look is the game's own. `setMissionBackground?` (`0x1402743b0`) gives
+  `MAPMODE_MISSION_SHIP_CANVAS` the `gui_std` / `gui_std_focus` / `gui_std_click` state names and a
+  **75 x 50** rectangle (`0x140354850` = 75.0, `0x140352824` = 50.0), smaller than the 96x85 plate,
+  and the pressed state is the `gui_std_click` mesh laid over that rectangle by
+  `TextGrid_LayoutProjected` (`0x140168410`). The overlay now calls that same function with a
+  scratch body carrying the same rectangle and its own centre, so the mesh, its nine-slice cell
+  layout and its tint are the game's. The `button_03_on` frame is gone: it is part of the card's
+  base art, not a pressed state, which is why it read as a frame pushed out of the plate.
+- The knob sound is the native one. `variousRadioIRSTPanels?` (`0x140159440`) plays
+  `playSFXSound_(0xb, "switch_on", Level_m_world, 15.0, pitch)` for every knob turn, with pitch 0.7
+  for the map-mode knobs (`0x14015a5b5`), 1.0 for the radio signal knob and 1.2 for the band knob.
+  The overlay played `switch_metal` at volume 40, which is the map-instrument sound from
+  `Sound_UpdateMapInstruments` and far too loud. It now plays `switch_on` at 15.0 / 0.7, once per
+  wheel event and once per detent while dragging.
+- The overlay no longer draws, and no longer swallows input, while the ESC menu is open.
+  `Gui_BuildQuitMenu` (`0x1401ecb10`) builds a `QUIT_BLACK` shade at stage `0x45` with
+  `opacity = 0.3` plus the `QUIT_*` buttons; the overlay is submitted after every stage, so it sat
+  above that shade and stayed fully lit. Any element whose identifier starts with `QUIT_` now
+  suppresses it.
+
+# 0.3.15
+
+- The knobs and the button now swallow what they consume. A detour on `HGE_Impl::Input_PushEvent`
+  (`0x140173910`) — the one function every mouse event passes through before
+  `SomethingInputTask` (`0x14018dbf0`) drains the queue — rewrites the event type to 0 for the
+  left-button press that starts on a knob or the button, for the release that ends it, and for the
+  wheel while it is over a knob. The game therefore never starts a map click, a map drag or a zoom
+  from them. `Input_PushEvent` itself still runs, so the engine's key state and mouse capture are
+  untouched.
+- The overlay's input is now driven by those events instead of by polling. The press, its release
+  and the wheel notches are recorded in the callback; the turning, the click sound and the pressed
+  look still happen on the render thread. This also removes the dependence on the input-device
+  record, whose left-button latch is at `device + 0xa9`, not `+ 0xa8`: the game stores the latch at
+  `(key != 1) + 0xa8`, and the raw-input handler passes `key == 1` for the left button (2 right,
+  4 middle, 5 and 6 the extra buttons).
+- The pressed look is the vanilla one. Instead of tinting the whole 96x85 plate, the overlay draws
+  `button_03_on` (Static2, rect 3,4038,80x54, hotspot 40,27) on top of it while the press is held
+  and for six frames after a click — the same art the mission panel's ship card switches its second
+  sprite to on a click (`handleRadioPanelSounds_` at `0x140159095`,
+  `Gui_ApplyMissionShipMapMode` `0x1401bc500`). The darkening and the 2 px push are gone.
+
+# 0.3.14
+
+- Fixed the input-device addressing, which is why the button never clicked and the knobs spun on
+  their own. `0x1439e9388` holds a **pointer** to the first 0xf0-byte device record (the vector's
+  begin; `0x1439e9390` is its end), and v0.3.13 read the latch and the wheel at
+  `0x1439e9388 + 0xa8` / `+ 0x90`, i.e. off the global itself instead of the record. The wheel read
+  was therefore garbage on every frame, and the latch byte was whatever unrelated global lives
+  there, so "the left button is held" was stuck and every pointer movement over a knob turned it.
+  Both are now read from the record the pointer points at.
+- The button now looks pressed: while the press that started on it is held, and for six frames
+  after a click, it is drawn with a darker tint and pushed 2 px into the panel. The tint is applied
+  through `hgeSprite::SetColor` and the quad's own corner colours are restored afterwards, exactly
+  as for the knob.
+- The `GetAsyncKeyState` fallback no longer requires the game window to be the foreground window.
+  That gate is what kept the earlier builds from ever seeing a press.
+
+# 0.3.13
+
+- The knobs now turn the way the native panels do: the mouse wheel over a knob adds
+  `wheel * mouseWheel / 10.0` to its rotation, the same expression `variousRadioIRSTPanels_`
+  (`0x140159440`) applies to `MAPMODE_FUEL_HANDLE`, and a press-and-drag turns it by the pointer
+  movement. Both wrap the angle like the game does.
+- The button now clicks audibly: a press that starts and ends inside it plays the game's own
+  `switch_press` through `SX::play` (`0x1402e30e0`), the exact call the vanilla GUI buttons use.
+- Every knob detent crossed plays the map instruments' `switch_metal` tick.
+- The left-button state now comes from the game's own latch at `mouse device + 0xa8`, which
+  `HIDS_SetActive` (`0x14018d760`) sets and clears from the HGE button events.
+  `GetAsyncKeyState` remains as a fallback for the case where an active GUI element swallows the
+  button-down event. The previous build only polled `GetAsyncKeyState` behind a foreground-window
+  test, which is why nothing reacted.
+
+# 0.3.12
+
+- The knob tint is brighter again: `0xff666666` -> `0xff999999` (0.400 -> 0.600 of the atlas art).
+
+# 0.3.11
+
+- The two knobs turn: dragging one rotates it towards the pointer, and it keeps its angle. The
+  button is clickable: a press that starts and ends inside it is reported in the log. Neither
+  changes anything in the game — the press still reaches the map underneath and no state is
+  written back.
+- The pointer is the game's own cursor body position (`+0x128` / `+0x12c`, centre-origin) plus the
+  screen half extents, so it is in the same virtual 1920x1080 frame the overlay draws in. The
+  button state is `GetAsyncKeyState(VK_LBUTTON)`, read only while the game window has the focus.
+
+# 0.3.10
+
+- The knob tint is brighter: `0xff4d4d4d` -> `0xff666666` (0.302 -> 0.400 of the atlas art).
+
+# 0.3.9
+
+- The map overlay no longer covers the mouse cursor. The cursor is a GUI body at `stage = 0x45`,
+  the last stage `VideoTask_RenderMapScene` draws before its clean screen-space seam, so anything
+  submitted from that seam landed on top of it. The overlay is now drawn from a detour on
+  `Body_UpdateRenderTransform` (`0x14004dd50`) immediately before the cursor body is drawn, and
+  the seam keeps drawing it only on frames without a cursor.
+- Added `detachment_button` from `Media/Tex/Mapmode6.res` at screen pixel (1303, 279) at its own
+  size, next to the two knobs. It follows the same panel shake and is drawn untinted.
+- `map_knobs.rs` is now `map_overlay.rs`.
+
+# 0.3.8
+
+- Fixed the knobs vanishing from the strategic map. The v0.3.7 cockpit gate compared names with
+  `gui::cstr_is`, which reads the native identifier's inline bytes and is only correct for the
+  inline form of that string. `MAPMODE_INSTRUMENTS` is 19 characters, so its identifier is
+  heap-backed and `Gui::identifier` holds a pointer; the comparison read pointer bytes and never
+  matched. The gate now reads the identifier the way the game does — data at `+0x00`, length at
+  `+0x10`, capacity at `+0x18`, heap when capacity exceeds 15 — and accepts either
+  `MAPMODE_INSTRUMENTS` or `MAPMODE_FLEET`.
+
+# 0.3.7
+
+- The knobs are gone from the intro. The map renderer's M11 seam already runs behind the intro
+  logos and the title, so the flag gate was not enough; the knobs now also require the
+  strategic-map cockpit GUI (`MAPMODE_INSTRUMENTS`) to exist in the element list, which only
+  happens once `initializeFleetMapGui_` has built the map screen.
+- The knob tint is a little brighter: `0xff404040` -> `0xff4d4d4d`.
+
+# 0.3.6
+
+- The two strategic-map knobs no longer appear in the intro or in any other dialogue scene
+  rendered over the map: they are drawn only while the strategic map itself is up and
+  interactive, the same gate the SHELLING button uses.
+- The knobs now move with the map-mode panels when the map zooms or pans. They reproduce
+  `Gui_ApplyMapModePanelShake` (`0x1402641f0`) from the same globals and use its factor of
+  `0.5`, the one it applies to `MAPMODE_FLEET`, `MAPMODE_INSTRUMENTS`, `MAPMODE_WIRES`,
+  `MAPMODE_CARGO_PANEL` and `MAPMODE_CARGO_OVER`.
+- The knobs are tinted darker so they sit at the brightness the game gives its own knobs. A
+  sprite drawn from the map seam lands after every stage 60..70 layer, so it escapes
+  `MAPMODE_SHADOW` (`pnl_shadows`, `Mapmode5`, stage 0x3f, `opacity = 0.75`), the black overlay
+  whose alpha is 0.97 across the top of these knobs. The tint is a uniform stand-in for that
+  darkening and is a single constant in `map_knobs.rs`.
+
 # 0.3.5
 
 - The two strategic-map knobs are now half size (1/2 of the resource's 80x82 rect) instead of

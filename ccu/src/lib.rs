@@ -14,7 +14,7 @@ use hf_mod_support::{
 
 mod hgbb_shop;
 mod hgbb_stock;
-mod map_knobs;
+mod map_overlay;
 mod objective_text;
 mod shelling;
 mod sound;
@@ -61,6 +61,7 @@ unsafe fn install() -> Result<(), String> {
     hgbb_shop::install_media();
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
     hgbb_shop::install(&mut session)?;
+    map_overlay::install(&mut session)?;
     shelling::install(&mut session)?;
     // SAFETY: Modloader serializes init and keeps this DLL alive for the process.
     gui_hooks::commit(

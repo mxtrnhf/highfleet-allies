@@ -524,10 +524,12 @@ unsafe extern "C" fn on_map_frame() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
-    // The knobs belong to the map screen itself, not to the firing plan, so they are drawn
-    // before the menu snapshot and independently of whether a fleet is selected.
+    // The overlay belongs to the map screen itself, not to the firing plan, so it is drawn
+    // before the menu snapshot and independently of whether a fleet is selected. It keeps its own
+    // `map_ready` gate, which keeps it off the intro and every other dialogue scene that renders
+    // over the map.
     // SAFETY: M11 runs on the game thread with the native map renderer active.
-    crate::map_knobs::draw();
+    crate::map_overlay::draw();
     let (targeting_fleet, firing_fleet) = {
         let Ok(menu) = MENU.try_lock() else {
             return;
@@ -603,7 +605,7 @@ unsafe fn firing_fleet_position((fleet, id): (usize, i64)) -> Option<[f32; 2]> {
         .then_some(position)
 }
 
-unsafe fn map_ready() -> bool {
+pub(crate) unsafe fn map_ready() -> bool {
     // SAFETY: fixed image globals for Steam 1.163. The game-thread caller serializes UI access.
     read::<u8>(CAMPAIGN_MAP) != 0
         && read::<u8>(MAP_DIALOGUE) == 0
