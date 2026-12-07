@@ -248,16 +248,29 @@ pub(crate) fn install_media() {
 }
 
 /// The body of the `Animation fleet_panel_04` block in a `.res` file, without its braces.
+///
+/// The shipped `.res` files use CRLF line endings, so the header is matched without its line break
+/// and the block is accepted only when the next non-space byte is the opening brace — which is also
+/// what keeps `fleet_panel_04_eng` from matching.
 fn panel_art_block(text: &[u8]) -> Option<&[u8]> {
-    let mut header = b"Animation fleet_panel_04".to_vec();
-    header.push(b'\n');
-    let start = text
-        .windows(header.len())
-        .position(|window| window == header)?
-        + header.len();
-    let rest = &text[start..];
-    let end = rest.iter().position(|&byte| byte == b'}')?;
-    Some(&rest[..end])
+    const HEADER: &[u8] = b"Animation fleet_panel_04";
+
+    let mut search_from = 0;
+    while let Some(found) = text[search_from..]
+        .windows(HEADER.len())
+        .position(|window| window == HEADER)
+    {
+        let after_header = search_from + found + HEADER.len();
+        let rest = &text[after_header..];
+        let brace = rest.iter().position(|byte| !byte.is_ascii_whitespace())?;
+        if rest[brace] == b'{' {
+            let body = &rest[brace + 1..];
+            let end = body.iter().position(|&byte| byte == b'}')?;
+            return Some(&body[..end]);
+        }
+        search_from = after_header;
+    }
+    None
 }
 
 /// The value of one `key = value` line inside a `.res` block.

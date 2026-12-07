@@ -1,3 +1,14 @@
+# 0.3.32
+
+- The pressed look works again. v0.3.31 never swapped the panel art: `install_media` looks for the
+  `Animation fleet_panel_04` block in `Media/Tex/Mapmode2.res` to check the pressed variant against
+  the live art, and it matched the header with its line break — but the shipped `.res` files use
+  **CRLF**, so the block was never found, the art was declared stale and the pressed look was turned
+  off on every launch. The header is now matched without its line break and the block is accepted
+  only when the next non-space byte is the opening brace, which also keeps `fleet_panel_04_eng` from
+  matching. The rect and hotspot the guard expects were correct all along (`3445,3411,461,660` /
+  `230,330`).
+
 # 0.3.31
 
 - The pressed look is the game's own **art swap**, and the mod draws nothing over the button.
