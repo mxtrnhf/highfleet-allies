@@ -1,3 +1,10 @@
+# 0.3.5
+
+- The two strategic-map knobs are now half size (1/2 of the resource's 80x82 rect) instead of
+  quarter size, and each one carries the game's own drop shadow: `radio_switch_01_sh` is drawn
+  underneath `radio_switch_01` with the same +5/+10 offset the game uses for
+  `MAPMODE_FUEL_HANDLE` and `MAPMODE_MISSILE_TYPE_SELECT`, scaled with the knob.
+
 # 0.3.4
 
 - Two quarter-size copies of the stock `radio_switch_01` knob (`Media/Tex/Mapmode3.res`)
