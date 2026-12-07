@@ -1,3 +1,17 @@
+# 0.3.25
+
+- The pressed look is the game's own state mesh again, this time over the right rectangle.
+  `detachment_button_plain` has no pressed art of its own, and neither does a native card: the
+  pressed look is the `gui_std_click` `Distortion` (Media/Dst/distortion.png, cell 34,1,32,32,
+  mesh 4x4) stretched over the *element's* rectangle by `TextGrid_LayoutProjected`
+  (`0x140168410`). A native `MAPMODE_MISSION_SHIP_CANVAS` is 75x50 under a 96x85 plate, so the grey
+  fill covers only the inner area. The overlay lays the same mesh over this button's inner panel,
+  measured from the art as x 9..67 and y 10..42 of its 80x53 rect (60x34, centred 2 px left of the
+  art's centre).
+- The `button_03_check` frame overlay is gone. It is 80x54 with hotspot 40,27 against this art's
+  80x53 with hotspot 40,26, so overlaying it moved the frame by a pixel and read as the button
+  shifting rather than being pressed.
+
 # 0.3.24
 
 - A press no longer makes the button disappear. `button_03_check` is a **frame with a transparent

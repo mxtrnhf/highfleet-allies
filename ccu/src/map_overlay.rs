@@ -54,7 +54,10 @@
 
 use std::{
     ffi::{c_char, CStr},
-    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        OnceLock,
+    },
 };
 
 use hf_mod_support::gui;
@@ -100,12 +103,34 @@ const BUTTON: &CStr = c"detachment_button_plain";
 const BUTTON_SCALE: f32 = 1.0;
 /// Button centre in the top-left-origin virtual 1920x1080 frame. Provisional placement.
 const BUTTON_CENTER: [f32; 2] = [1303.0, 279.0];
-/// `Animation button_03_check` of `Media/Tex/Static1.res` (rect 4011,3766,80x54, hotspot 40,27):
-/// the same frame with a dark recessed interior. `Sound_UpdateRadioBandNoises` at `0x14013ea08`
-/// points the ship card's canvas sprite at it through `Gui_SetSpriteAnimation` (`0x140052a10`), so
-/// this swap — not a tint and not a mesh — is the pressed look of a button in this family. It is
-/// 80x54 against this button's 80x53, so nothing visibly changes size when it is swapped in.
-const BUTTON_CHECK: &CStr = c"button_03_check";
+/// `Distortion gui_std_click` of `Media/Dst/distortion.res` (rect 34,1,32,32, mesh 4x4): the state
+/// a standard button switches to on a press — a light grey filled rounded rect. It is the layer that
+/// makes a native button read as pressed; the button's own art never changes.
+const PRESSED_MESH: &CStr = c"gui_std_click";
+/// The inner panel of `detachment_button_plain`, measured from the art: x 9..67 and y 10..42 of its
+/// 80x53 rect, so 60x34 centred 2 px left of the art's own centre. The mesh covers that rectangle,
+/// exactly as `TextGrid_LayoutProjected` covers the element's 75x50 rectangle under a native card,
+/// and not the whole sprite.
+const PRESSED_RECT: [f32; 2] = [60.0, 34.0];
+const PRESSED_OFFSET: [f32; 2] = [-2.0, 0.0];
+/// `Media_FindByNameAndApply(media, name)`: resolves any media resource and returns its live
+/// object; for a `Distortion` that is the `TextGrid` built by `TextGrid_CreateObject`.
+const MEDIA_FIND_BY_NAME_AND_APPLY: usize = 0x1_4017_0270;
+/// `TextGrid_LayoutProjected(body)`: lays the body's `mediaHandle` mesh out over the body's own
+/// rectangle and submits it. This is GUI vtable slot `+0x2c8`.
+const TEXT_GRID_LAYOUT_PROJECTED: usize = 0x1_4016_8410;
+/// The body fields `TextGrid_LayoutProjected` reads, from its disassembly at `0x140168410`.
+const BODY_SIZE_X: usize = 0x218;
+const BODY_SIZE_Y: usize = 0x21c;
+const BODY_GUI: usize = 0x91c;
+const BODY_SCALABLE: usize = 0x91d;
+const BODY_RENDER_X: usize = 0x95c;
+const BODY_RENDER_Y: usize = 0x960;
+const BODY_OPACITY: usize = 0x98c;
+const BODY_MEDIA_HANDLE: usize = 0xb78;
+const BODY_COLOUR: usize = 0xb80;
+/// Enough for every field above; the function reads nothing past `+0xb8c`.
+const SCRATCH_BODY_BYTES: usize = 0x1000;
 /// How many frames the button stays visibly pressed after a click, so that a quick click still
 /// reads as one.
 const BUTTON_FLASH_FRAMES: i32 = 6;
@@ -705,6 +730,49 @@ static SHAKE_PANEL_ELEMENT: AtomicUsize = AtomicUsize::new(0);
 type GetAnimationFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
 type RenderExFn = unsafe extern "win64" fn(usize, f32, f32, f32, f32, f32);
 type SetColorFn = unsafe extern "win64" fn(usize, u32, i32);
+type MediaFindFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
+type LayoutProjectedFn = unsafe extern "win64" fn(usize);
+
+/// The scratch body `TextGrid_LayoutProjected` is called with, allocated once and never freed.
+///
+/// It is our own zeroed buffer, not game memory: the function only reads the fields listed above
+/// and writes nothing, so a buffer carrying those fields is all it needs.
+static SCRATCH_BODY: OnceLock<usize> = OnceLock::new();
+
+/// Draws the game's own `gui_std_click` state mesh over the button's inner panel, the way a native
+/// button's vtable slot `+0x2c8` lays it over the element's rectangle.
+///
+/// # Safety
+/// Call on the game thread inside the strategic map's render pass, with the native renderer live.
+unsafe fn draw_pressed_mesh(manager: usize, centre: [f32; 2]) {
+    let find: MediaFindFn = std::mem::transmute(MEDIA_FIND_BY_NAME_AND_APPLY);
+    let grid = find(manager, PRESSED_MESH.as_ptr());
+    if !plausible(grid) {
+        return;
+    }
+    let body = *SCRATCH_BODY.get_or_init(|| {
+        let buffer: Box<[u8; SCRATCH_BODY_BYTES]> = Box::new([0; SCRATCH_BODY_BYTES]);
+        Box::leak(buffer) as *mut u8 as usize
+    });
+    let write = |offset: usize, value: f32| {
+        (body as *mut f32).byte_add(offset).write_unaligned(value);
+    };
+    write(BODY_SIZE_X, PRESSED_RECT[0]);
+    write(BODY_SIZE_Y, PRESSED_RECT[1]);
+    write(BODY_RENDER_X, centre[0] + PRESSED_OFFSET[0]);
+    write(BODY_RENDER_Y, centre[1] + PRESSED_OFFSET[1]);
+    write(BODY_OPACITY, 1.0);
+    write(BODY_COLOUR, 1.0);
+    write(BODY_COLOUR + 4, 1.0);
+    write(BODY_COLOUR + 8, 1.0);
+    (body as *mut u8).byte_add(BODY_GUI).write_unaligned(1);
+    (body as *mut u8).byte_add(BODY_SCALABLE).write_unaligned(0);
+    (body as *mut usize)
+        .byte_add(BODY_MEDIA_HANDLE)
+        .write_unaligned(grid);
+    let layout: LayoutProjectedFn = std::mem::transmute(TEXT_GRID_LAYOUT_PROJECTED);
+    layout(body);
+}
 
 /// The shake `Gui_ApplyMapModePanelShake` has applied to the instrument panel, in pixels.
 ///
@@ -795,10 +863,6 @@ unsafe fn draw_sprites() {
     let shadow = plausible(shadow).then_some(shadow);
     let button = get_animation(manager, BUTTON.as_ptr());
     let button = plausible(button).then_some(button);
-    // The pressed look swaps the button art for the check art of the same frame. A missing check
-    // only costs the pressed look; the button still draws.
-    let check = get_animation(manager, BUTTON_CHECK.as_ptr());
-    let check = plausible(check).then_some(check);
     let render: RenderExFn = std::mem::transmute(RENDER_EX);
     let [shake_x, shake_y] = panel_shake();
     LAST_SHAKE[0].store(shake_x.to_bits(), Relaxed);
@@ -832,13 +896,12 @@ unsafe fn draw_sprites() {
         if flash > 0 {
             BUTTON_FLASH.store(flash - 1, Relaxed);
         }
-        // `button_03_check` is a frame with a transparent interior: on a native card it is drawn
-        // over the plate, which shows through it. Replacing the button with it would drop the
-        // filled panel and leave a hole, so a press draws it on top of the button instead.
+        // The button's own art never changes: the pressed look is the `gui_std_click` mesh laid
+        // over the inner panel, which is what the game's own vtable slot `+0x2c8` does for a
+        // native button. Overlaying the `button_03_check` frame instead moved the frame by a pixel
+        // (80x54 against this art's 80x53) and read as the button shifting, not being pressed.
         if BUTTON_HELD.load(Relaxed) || flash > 0 {
-            if let Some(check) = check {
-                render_quad(render, check, x, y, 0.0, BUTTON_SCALE, WHITE);
-            }
+            draw_pressed_mesh(manager, [x, y]);
         }
     }
 }
