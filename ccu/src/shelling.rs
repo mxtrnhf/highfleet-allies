@@ -117,7 +117,6 @@ const _: () = {
         index += 1;
     }
 };
-const DEFAULT_ROUNDS: u32 = 100;
 const MAP_MARKER: &str = "MAP_LOCATION";
 const PREVIEW_REFRESH_MS: u64 = 200;
 const CLICK_DEBOUNCE_MS: u64 = 120;
@@ -152,6 +151,7 @@ static ROUND_GUI: [AtomicUsize; ROUND_CONTROLS.len()] =
     [const { AtomicUsize::new(0) }; ROUND_CONTROLS.len()];
 static MENU: Mutex<Menu> = Mutex::new(Menu {
     phase: Phase::Closed,
+    planned: 0,
     barrage: None,
     notice: None,
     last_clock: None,
@@ -321,18 +321,17 @@ impl Depth {
 
 enum Phase {
     Closed,
-    PickCity {
-        fleet: (usize, i64),
-    },
-    Preview {
-        fleet: (usize, i64),
-        city: [f32; 2],
-        rounds: u32,
-    },
+    PickCity { fleet: (usize, i64) },
+    Preview { fleet: (usize, i64), city: [f32; 2] },
 }
 
 struct Menu {
     phase: Phase,
+    /// The amount of shells the player has dialled in, from the moment the artillery button is
+    /// pressed until firing starts. It is the single value the menu's own round buttons, the map
+    /// overlay's knobs and the overlay's counter all read; what FIRE sends is this, capped at what
+    /// the selected fleet can fire from stock.
+    planned: u32,
     barrage: Option<Barrage>,
     notice: Option<(Instant, String)>,
     last_clock: Option<f64>,
@@ -341,11 +340,18 @@ struct Menu {
 }
 
 impl Menu {
-    fn rounds(&self) -> u32 {
-        match self.phase {
-            Phase::Preview { rounds, .. } => rounds,
-            _ => DEFAULT_ROUNDS,
-        }
+    /// Whether the artillery selection is open: a phase other than `Closed`, and no barrage under
+    /// way. Only then does anything change `planned`.
+    fn selecting(&self) -> bool {
+        self.barrage.is_none() && !matches!(self.phase, Phase::Closed)
+    }
+
+    /// Changes the dialled-in amount by `delta` shells, keeping it between zero and `limit`.
+    fn adjust(&mut self, delta: i64, limit: u32) {
+        let current = i64::from(self.planned.min(limit));
+        self.planned = (current + delta).clamp(0, i64::from(limit)) as u32;
+        self.notice = None;
+        self.last_refresh = None;
     }
 
     fn check_fleet(&mut self, current: Option<&Fleet>) {
@@ -1023,7 +1029,10 @@ pub(crate) unsafe fn tick() {
     let phase = match menu.phase {
         Phase::Closed => Display::Closed,
         Phase::PickCity { .. } => Display::PickCity,
-        Phase::Preview { city, rounds, .. } => Display::Preview { city, rounds },
+        Phase::Preview { city, .. } => Display::Preview {
+            city,
+            rounds: menu.planned,
+        },
     };
     drop(menu);
 
@@ -1282,6 +1291,63 @@ pub(crate) unsafe fn open_menu() -> bool {
     on_click(BUTTON.to_str().unwrap_or("ALLY_SHELLING"), 0, 1)
 }
 
+/// The number of shells the map overlay's counter shows.
+///
+/// It is the campaign's available shells, except while the artillery selection is open: then it is
+/// the amount that will be fired — zero from the press of the artillery button until the player
+/// dials one in, capped at what the selected fleet can fire from stock. Once firing starts it is the
+/// available shells again, which the barrage spends as it launches.
+///
+/// # Safety
+/// Game thread with the campaign map live.
+pub(crate) unsafe fn counter_shells() -> u32 {
+    let stock = hgbb_stock::available();
+    if !ENABLED.load(Relaxed) {
+        return stock;
+    }
+    let Ok(menu) = MENU.try_lock() else {
+        return stock;
+    };
+    if !menu.selecting() {
+        return stock;
+    }
+    let planned = menu.planned;
+    drop(menu);
+    // No lock is held across the native reads of the selected fleet.
+    selected_fleet().map_or(planned, |fleet| {
+        planned.min(fleet.battery.round_limit(stock))
+    })
+}
+
+/// Changes the amount the artillery selection will fire by `steps` adjustments of `step` shells.
+///
+/// This is what the map overlay's two knobs call, one adjustment at a time. It is inert unless the
+/// selection is open, so the knobs only turn the amount between pressing the artillery button and
+/// starting to fire, and the cap is the one the menu's own round buttons use.
+///
+/// # Safety
+/// Game thread with the campaign map live.
+pub(crate) unsafe fn adjust_rounds(steps: i32, step: u32) {
+    if steps == 0 || step == 0 || !ENABLED.load(Relaxed) {
+        return;
+    }
+    let Ok(mut menu) = MENU.try_lock() else {
+        return;
+    };
+    if !menu.selecting() {
+        return;
+    }
+    let Some(fleet) = selected_fleet() else {
+        return;
+    };
+    menu.check_fleet(Some(&fleet));
+    if !menu.selecting() {
+        return;
+    }
+    let limit = fleet.battery.round_limit(hgbb_stock::available());
+    menu.adjust(i64::from(steps) * i64::from(step), limit);
+}
+
 /// Handles owned controls and left-clicked city markers.
 ///
 /// # Safety
@@ -1360,7 +1426,6 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         let Phase::Preview {
             fleet: planned,
             city,
-            rounds,
         } = menu.phase
         else {
             return true;
@@ -1377,7 +1442,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             return true;
         }
         let stock = hgbb_stock::available();
-        let rounds = rounds.min(fleet.battery.round_limit(stock));
+        let rounds = menu.planned.min(fleet.battery.round_limit(stock));
         if rounds == 0 {
             menu.notice(
                 now,
@@ -1446,21 +1511,26 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         return true;
     }
     if let Some((_, _, delta)) = adjustment {
-        if let Phase::Preview { rounds, .. } = &mut menu.phase {
+        if menu.selecting() {
             let limit = fleet.battery.round_limit(hgbb_stock::available());
-            *rounds = (*rounds)
-                .min(limit)
-                .saturating_add_signed(*delta)
-                .min(limit);
-            menu.notice = None;
+            menu.adjust(i64::from(*delta), limit);
         }
         return true;
     }
     if main {
         if matches!(menu.phase, Phase::Closed) {
+            // A press opens a new selection, and the amount starts from nothing.
+            menu.planned = 0;
             menu.phase = Phase::PickCity {
                 fleet: fleet.identity,
             };
+        } else {
+            // Pressing the button again cancels the selection. A barrage already under way for this
+            // fleet returned above, so this never aborts one; that stays on ABORT.
+            menu.phase = Phase::Closed;
+            menu.planned = 0;
+            menu.notice = None;
+            menu.last_refresh = None;
         }
         return true;
     }
@@ -1476,13 +1546,9 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
     {
         let city: [f32; 2] = read(location + MAP_POSITION);
         if city.iter().all(|coordinate| coordinate.is_finite()) {
-            let rounds = menu
-                .rounds()
-                .min(fleet.battery.round_limit(hgbb_stock::available()));
             menu.phase = Phase::Preview {
                 fleet: fleet.identity,
                 city,
-                rounds,
             };
         }
     }

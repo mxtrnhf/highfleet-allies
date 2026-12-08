@@ -1,3 +1,18 @@
+# 0.3.41
+
+- The map overlay's two knobs and its panel button are wired to the artillery amount.
+- Pressing the panel button again cancels the artillery selection. A press while a barrage is already
+  firing for the selected fleet does nothing; aborting stays on ABORT.
+- The left knob moves the amount by 100 shells per adjustment, the right knob by 10. One adjustment is
+  one mouse-wheel notch over the knob, or each 15 degrees of knob rotation while dragging. The knobs
+  only turn the amount while the selection is open; otherwise they turn and tick as before.
+- The amount is capped the way the menu's own `-100` / `-10` / `+10` / `+100` buttons cap it: at what
+  the selected fleet can fire from the shells in stock. `Menu` now keeps that amount in one field
+  instead of a per-phase round count, so the menu buttons, the knobs and the counter read the same
+  value; the selection no longer starts at a default of 100 rounds.
+- The counter under the knobs drops to 0 when the artillery button is pressed, then shows the amount
+  that will be fired, and returns to the currently available shells once firing starts.
+
 # 0.3.40
 
 - The raid no longer hangs in `Missile.seria`. The v0.3.39 state log caught it exactly: a 3000-round

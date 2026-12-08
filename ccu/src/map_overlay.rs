@@ -379,6 +379,10 @@ const KNOB_WHEEL_DIVISOR: f32 = 10.0;
 const KNOB_DRAG_GAIN: f32 = 0.02;
 /// A tick sound every this many radians of rotation.
 const KNOB_DETENT: f32 = 0.261_799_4;
+/// Shells one adjustment of each knob is worth, indexed like `KNOB_CENTERS`: the left knob moves the
+/// amount by hundreds, the right one by tens. One adjustment is one wheel notch, or one detent of
+/// drag.
+const KNOB_STEP_SHELLS: [u32; 2] = [100, 10];
 
 /// `SX::play`: `playSFXSound_(channel, name, owner, volume, pitch, fade, pitchScale, flag,
 /// falloff, flag, persistent, pan, flag)`. The game's own GUI button press is
@@ -448,8 +452,12 @@ static KNOB_ANGLE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static PRESS_TARGET: AtomicI32 = AtomicI32::new(NO_TARGET);
 /// The control whose press ended since the draw path last looked, for the click itself.
 static RELEASE_PENDING: AtomicI32 = AtomicI32::new(NO_TARGET);
-/// Wheel notches swallowed since the draw path last consumed them.
-static WHEEL_NOTCHES: AtomicI32 = AtomicI32::new(0);
+/// Wheel notches swallowed since the draw path last consumed them, as signed steps: +1 for a notch
+/// up, -1 for a notch down.
+static WHEEL_STEPS: AtomicI32 = AtomicI32::new(0);
+/// Rotation each knob has accumulated while dragged, unwrapped, so the detents crossed are a
+/// difference of two floors rather than a comparison of wrapped angles.
+static DRAG_TOTAL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 /// True while the overlay is on screen. The event callback only swallows while it is.
 static OVERLAY_LIVE: AtomicBool = AtomicBool::new(false);
 /// The shake of the last drawn frame, so the event callback hit-tests where the sprites are.
@@ -567,7 +575,11 @@ unsafe extern "C" fn on_push_event(_hge: usize, event_type: u32, key: u32, _flag
             if knob_at(point, last_shake()).is_none() {
                 return 0;
             }
-            WHEEL_NOTCHES.fetch_add(key as i32, Relaxed);
+            // One event is one notch, so only its direction matters: one notch is one adjustment.
+            let direction = (key as i32).signum();
+            if direction != 0 {
+                WHEEL_STEPS.fetch_add(direction, Relaxed);
+            }
             1
         }
         _ => 0,
@@ -647,9 +659,24 @@ unsafe fn update_input(shake: [f32; 2]) {
     let target = PRESS_TARGET.load(Relaxed);
     BUTTON_HELD.store(target == BUTTON_TARGET, Relaxed);
     if (0..KNOB_CENTERS.len() as i32).contains(&target) {
+        let index = target as usize;
         let dx = point[0] - last[0];
         let dy = point[1] - last[1];
-        turn(target as usize, (dx - dy) * KNOB_DRAG_GAIN, true);
+        let delta = (dx - dy) * KNOB_DRAG_GAIN;
+        turn(index, delta, true);
+        // Every detent of drag is one adjustment, the same as one wheel notch, in the direction the
+        // knob turned. Detents crossed while the selection is closed are spent, not banked: the
+        // shelling side ignores an adjustment it must not apply.
+        if delta.is_finite() {
+            let before = f32::from_bits(DRAG_TOTAL[index].load(Relaxed));
+            let after = before + delta;
+            DRAG_TOTAL[index].store(after.to_bits(), Relaxed);
+            let crossed =
+                (after / KNOB_DETENT).floor() as i32 - (before / KNOB_DETENT).floor() as i32;
+            if crossed != 0 {
+                adjust(index, crossed);
+            }
+        }
     }
 
     if RELEASE_PENDING.swap(NO_TARGET, Relaxed) == BUTTON_TARGET {
@@ -658,27 +685,38 @@ unsafe fn update_input(shake: [f32; 2]) {
             play_sfx(BUTTON_SFX, BUTTON_SFX_VOLUME, 1.0);
             BUTTON_FLASH.store(BUTTON_FLASH_FRAMES, Relaxed);
             log::info!("CCU: map overlay button clicked");
-            // The panel button does what the shelling button does: open the shelling menu.
+            // The panel button does what the shelling button does: it opens the shelling menu, and a
+            // second press cancels the selection again.
             crate::shelling::open_menu();
         }
     }
 
     // One sound per wheel event, the way `variousRadioIRSTPanels?` plays once per turn; the drag
     // above ticks per detent instead, because it has no native counterpart.
-    let notches = WHEEL_NOTCHES.swap(0, Relaxed);
-    if notches != 0 && target == NO_TARGET {
+    let steps = WHEEL_STEPS.swap(0, Relaxed);
+    if steps != 0 && target == NO_TARGET {
         if let Some(index) = knob_at(point, shake) {
             let sensitivity: f32 = read(MOUSE_WHEEL);
             if sensitivity.is_finite() {
                 turn(
                     index,
-                    notches as f32 * sensitivity / KNOB_WHEEL_DIVISOR,
+                    steps as f32 * sensitivity / KNOB_WHEEL_DIVISOR,
                     false,
                 );
                 play_sfx(KNOB_SFX, KNOB_SFX_VOLUME, KNOB_SFX_PITCH);
             }
+            adjust(index, steps);
         }
     }
+}
+
+/// One adjustment of a knob: `steps` steps of that knob's own shell count. The shelling side decides
+/// whether the amount is being dialled in at all, so a knob outside an open selection only turns.
+///
+/// # Safety
+/// Call on the game thread with the campaign map live.
+unsafe fn adjust(index: usize, steps: i32) {
+    crate::shelling::adjust_rounds(steps, KNOB_STEP_SHELLS[index]);
 }
 
 /// The knob under `point` this frame, if any.
@@ -945,12 +983,12 @@ unsafe fn draw_sprites() {
         }
         render_quad(render, knob, x, y, angle, KNOB_SCALE, KNOB_TINT);
     }
-    // The counter sits under the knobs and moves with them. `available` is the campaign's HGBB
-    // shells, not the crates it is stored in.
+    // The counter sits under the knobs and moves with them. It shows the shells that will be fired
+    // while the artillery selection is open, and the campaign's available shells otherwise.
     draw_counter(
         COUNTER_CENTER[0] + shake_x,
         COUNTER_CENTER[1] + shake_y,
-        crate::hgbb_stock::available(),
+        crate::shelling::counter_shells(),
     );
     // The button is its own sprite, and its states are three arts of one sheet: the pressed art while
     // the press is held and for six frames after a click, the hover art while the pointer is over it,
