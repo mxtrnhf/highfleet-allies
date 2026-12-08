@@ -183,9 +183,16 @@ const FONT_RENDER: usize = 0x1_4016_eb40;
 /// spare-parts counters (`changeMapStateOnClick?` at `0x140270857` and `0x1402709a1`): 19x21 glyph
 /// cells with the counter background baked into the art, digits and space only.
 const COUNTER_FONT: &CStr = c"radio_20";
-/// Centre of the counter line in the top-left-origin virtual 1920x1080 frame: under the two knobs,
-/// whose centres are 40 px apart at y 253, so the line starts just below their 41 px height.
-const COUNTER_CENTER: [f32; 2] = [1397.0, 279.0];
+/// Where the counter line is drawn in the top-left-origin virtual 1920x1080 frame: `x` is the centre
+/// of the line, because it is drawn with alignment 2, and `y` is the top of it, because
+/// `Text_DrawRotatedLabel` takes the top of the line.
+///
+/// The line belongs in the readout box painted into the lower part of the `fleet_panel_04` art. That
+/// box's dark interior measures x 255..415 and y 477..519 inside the panel's own 461x660 rect (sheet
+/// 3445,3411), so its centre is (335, 498) and a line of six 19x21 `radio_20` cells — 114x21 — sits
+/// centred in it. The panel sprite's top-left corner is at (1088.5, -200) on screen, as `BUTTON_CENTER`
+/// derives, so the box centre is at (1423.5, 298) and the top of a 21 px line at 287.5.
+const COUNTER_CENTER: [f32; 2] = [1423.5, 287.5];
 /// `hgeFont` fields the overlay styles and puts back: scale, colour, blend.
 const FONT_SCALE: usize = 0x100c;
 const FONT_COLOR: usize = 0x1020;

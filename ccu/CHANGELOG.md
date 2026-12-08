@@ -1,3 +1,10 @@
+# 0.3.45
+
+- The shell counter is drawn inside the readout box now painted into the lower part of the
+  `fleet_panel_04` art. The box's dark interior measures x 255..415, y 477..519 inside the panel's
+  461x660 rect, so its centre is (335, 498) there and (1423.5, 298) on screen; the 114x21 line of six
+  `radio_20` cells is centred in it, with its top at y 287.5. It was at (1397, 279), under the knobs.
+
 # 0.3.44
 
 - The shelling radius is centred on the fleet as it is drawn, not on its logical position. While a
