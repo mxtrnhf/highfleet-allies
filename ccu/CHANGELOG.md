@@ -1,3 +1,9 @@
+# 0.3.48
+
+- The shell icon moves 10 px right and 2 px up: centre (1476.75, 296) instead of (1466.75, 298).
+- It is tinted `B1A694` at full alpha (`0xffb1a694`), so the white art takes the panel's beige. The
+  shared quad's four corner colours are restored after the draw, as for the knobs.
+
 # 0.3.47
 
 - The shell counter's line moves 10 px right: its centre is x 1414.5 instead of 1404.5.

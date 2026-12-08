@@ -198,9 +198,12 @@ const COUNTER_CENTER: [f32; 2] = [1414.5, 287.5];
 /// white shell that labels the counter.
 const COUNTER_ICON: &CStr = c"sign_shell_hi";
 /// Centre of that icon in the top-left-origin virtual 1920x1080 frame, and the scale it is drawn at:
-/// half size, so 6.5x14.5, at panel (378.25, 498).
-const COUNTER_ICON_CENTER: [f32; 2] = [1466.75, 298.0];
+/// half size, so 6.5x14.5, at panel (388.25, 496).
+const COUNTER_ICON_CENTER: [f32; 2] = [1476.75, 296.0];
 const COUNTER_ICON_SCALE: f32 = 0.5;
+/// The tint the shell icon is drawn with, so the white art takes the panel's beige: `B1A694` at full
+/// alpha.
+const COUNTER_ICON_TINT: u32 = 0xffb1_a694;
 /// `hgeFont` fields the overlay styles and puts back: scale, colour, blend.
 const FONT_SCALE: usize = 0x100c;
 const FONT_COLOR: usize = 0x1020;
@@ -1009,8 +1012,8 @@ unsafe fn draw_sprites() {
         COUNTER_CENTER[1] + shake_y,
         crate::shelling::counter_shells(),
     );
-    // The shell that labels the counter, in the space the line leaves free at the right of the box. A
-    // missing resource only costs the icon; the counter still draws.
+    // The shell that labels the counter, tinted to the panel's beige. A missing resource only costs
+    // the icon; the counter still draws.
     let icon = get_animation(manager, COUNTER_ICON.as_ptr());
     if plausible(icon) {
         render_quad(
@@ -1020,7 +1023,7 @@ unsafe fn draw_sprites() {
             COUNTER_ICON_CENTER[1] + shake_y,
             0.0,
             COUNTER_ICON_SCALE,
-            WHITE,
+            COUNTER_ICON_TINT,
         );
     }
     // The button is its own sprite, and its states are three arts of one sheet: the pressed art while
