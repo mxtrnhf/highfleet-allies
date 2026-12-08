@@ -361,8 +361,8 @@ pub(super) struct ImpactReport {
 
 /// Calculated damage for one campaign-side ship the raid never staged into `Missile.seria`.
 ///
-/// The geometry is the ship's own part layout in local coordinates: the simulation only ever
-/// compares parts with each other, so no world transform has to be called on a map-side body.
+/// The geometry comes from the same body-hierarchy transform the earlier revisions used, so a
+/// simulated blast stays a local cluster on the hull.
 ///
 /// # Safety
 /// `ship` is a live campaign Creature on the game thread. Its parts are borrowed for the copy only.
@@ -383,6 +383,27 @@ impl CalculatedDamage {
             ship_address: ship,
             parts: impact_parts(ship),
         }
+    }
+
+    /// The copied parts' bounding box in the ship's own frame, for the log: a collapse to a point
+    /// means the transform returned no usable layout.
+    pub(super) fn extent(&self) -> (f32, f32) {
+        let mut bounds = [
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for part in &self.parts {
+            bounds[0] = bounds[0].min(part.position[0]);
+            bounds[1] = bounds[1].max(part.position[0]);
+            bounds[2] = bounds[2].min(part.position[1]);
+            bounds[3] = bounds[3].max(part.position[1]);
+        }
+        if self.parts.is_empty() {
+            return (0.0, 0.0);
+        }
+        (bounds[1] - bounds[0], bounds[3] - bounds[2])
     }
 
     /// Resolve one shielded HE blast entirely against the copied ship.
@@ -547,16 +568,22 @@ fn angular_span(origin: Point, part: ImpactPart) -> impl ExactSizeIterator<Item 
     (begin..end + 1).map(|degree| degree.rem_euclid(SHADOW_BINS as i32) as usize)
 }
 
-/// Copy the parts a calculated blast may touch, in the ship's own local layout.
+/// Copy the parts a calculated blast may touch, positioned the way the earlier revisions did.
+///
+/// `Body::get_world_pos` (vtable `+0xe8`) accumulates the body hierarchy: it rotates the part's
+/// local shape centre by its own matrix and adds its position, then walks up to the parent. That is
+/// pure body data, so it works on a campaign record as well as in a scene, and it is what keeps a
+/// blast local — a part's raw `center_x`/`center_y` is its own shape centre, so every part of a
+/// ship collapses onto one point and one hit then damages the whole hull.
+///
+/// # Safety
+/// `ship` is a live campaign Creature; the transform call only writes a caller-owned point.
 unsafe fn impact_parts(ship: usize) -> Vec<ImpactPart> {
     creature_parts(ship)
         .into_iter()
         .filter(|&part| is_targetable_module(ship, part))
         .filter_map(|body| {
-            let position: Point = read(body + offset_of!(Body, center_x));
-            if !position.iter().all(|coordinate| coordinate.is_finite()) {
-                return None;
-            }
+            let position = part_position(body)?;
             let radius = read::<f32>(body + PART_RADIUS);
             // Some modules have no meaningful collision radius; their centre remains targetable.
             let radius = if radius.is_finite() {

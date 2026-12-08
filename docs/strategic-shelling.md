@@ -203,7 +203,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   of the spawned roster. After the native return, every campaign garrison ship
   the raid did not target takes the earlier revisions' calculated damage: the
   same per-ship hit model, capped at 240 shells like the real ones, and the same
-  self-simulated shielded HE blast against the ship's own part layout. The
+  self-simulated shielded HE blast against the ship's own part layout, positioned
+  through the body hierarchy transform (`Body::get_world_pos`, vtable `+0xe8`) the
+  earlier revisions used — a part's raw shape centre is its own origin, so using it
+  collapses the layout and one blast then damages the whole hull. The
   simulated part health is written to the campaign record with the garrison's
   unload opt-out set first; parts that reach zero health stay in the record at
   zero instead of going through the native kill path, which queues a body on the

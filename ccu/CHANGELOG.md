@@ -1,3 +1,17 @@
+# 0.3.54
+
+- The calculated damage is local again. v0.3.53 positioned the copied parts from each part's raw
+  `center_x`/`center_y`, which is the part's own shape centre, so every module of a ship collapsed
+  onto one point and one simulated blast damaged the whole hull (27 shells destroyed 58 of 59
+  modules in the 2026-12-08 23:19 raid). Parts are positioned again through the body hierarchy
+  transform the earlier revisions used (`Body::get_world_pos`, vtable `+0xe8`), which only reads
+  body data and therefore works on a campaign record too.
+- The calculated-damage log line now carries the copied layout's extent (`layout WxH`) and warns when
+  the part positions span less than a unit, so a collapsed layout is visible instead of silent.
+- A defender with no module left to aim at and no heir to take its shells now logs the dropped
+  shells. In the same raid 55 of 148 resolved shells vanished that way without a line, leaving
+  `93/148 real shells spawned` unexplained.
+
 # 0.3.53
 
 - Garrison ships the raid never targets now take damage. The native setup limit leaves part of a

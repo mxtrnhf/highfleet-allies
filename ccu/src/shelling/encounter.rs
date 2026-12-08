@@ -1214,6 +1214,10 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
             .map(|(other, _)| other);
         if let Some(heir) = heir {
             raid.shells[heir] = raid.shells[heir].saturating_add(remaining);
+        } else if remaining != 0 {
+            log::info!(
+                "CCU: shelling barrage dropped {remaining} shells: no defender is left to take them"
+            );
         }
         return false;
     }
@@ -1402,6 +1406,12 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
             continue;
         }
         let mut damage = strike::CalculatedDamage::capture(ship);
+        let (extent_x, extent_y) = damage.extent();
+        if extent_x < 1.0 && extent_y < 1.0 {
+            log::warn!(
+                "CCU: shelling calculated damage: ship {id} part positions span {extent_x:.1}x{extent_y:.1}; a blast cannot be local without a layout"
+            );
+        }
         let (mut hits, mut destroyed, mut hull_hp_lost) = (0_u32, 0_usize, 0.0_f32);
         for index in 0..count {
             let roll = estimate::round_roll(raid.volume.seed.rotate_left(31), index);
@@ -1414,7 +1424,7 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
         }
         let (planned, changed, zeroed) = damage.commit();
         log::info!(
-            "CCU: shelling calculated damage: ship {id}, hull {size:.1} m, {count} shells, {hits} hits simulated, {destroyed} parts destroyed, {hull_hp_lost:.0} hull HP lost, {changed}/{planned} part HP written ({zeroed} at zero)",
+            "CCU: shelling calculated damage: ship {id}, hull {size:.1} m, layout {extent_x:.1}x{extent_y:.1}, {count} shells, {hits} hits simulated, {destroyed} parts destroyed, {hull_hp_lost:.0} hull HP lost, {changed}/{planned} part HP written ({zeroed} at zero)",
         );
     }
 }
