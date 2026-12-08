@@ -30,6 +30,26 @@ pub const MAX_SHELLS: usize = 24;
 pub const MAX_IMPACTS: usize = 24;
 
 const DRAW_WORLD_LINE: usize = 0x1_4024_8ba0;
+/// `Gfx_DrawCircleClipped(centre*, radius, ARGB, zoom_scale, dashed, style, width, clip_min*,
+/// clip_max*)` (`0x140244b00`): draws a circle of `radius` around `centre` from `Gfx_DrawWorldLine`
+/// segments, scaled by the map's `ZOOM_LEVEL` when `zoom_scale` is set, and clipped to the given
+/// world rect. `Hud_DrawMissileRangeIndicator` (`0x14027c170`) draws the strategic missile launch
+/// radius with it, at `0x14027c69e`.
+const DRAW_CIRCLE_CLIPPED: usize = 0x1_4024_4b00;
+/// `Player_GetAimPoint(fleet, out)` (`0x1400f4fd0`): the point the game centres that ring on — the
+/// fleet's own map position projected to the screen while the map is zoomed out, and the tracked
+/// sensor contact's aim point in high zoom.
+const PLAYER_AIM_POINT: usize = 0x1_400f_4fd0;
+/// The line style and width the missile radius uses: `style = 3`, `width = 5`, solid, zoom-scaled.
+const RING_STYLE: u32 = 3;
+const RING_WIDTH: i32 = 5;
+/// The missile radius's own colours: `0xffdd2727` while the target is out of reach, `0xffffffff`
+/// once it is inside the launch range.
+const RING_OUT_OF_RANGE: u32 = 0xffdd_2727;
+const RING_IN_RANGE: u32 = 0xffff_ffff;
+/// The clip rect the missile radius passes: no clipping at all, `-FLT_MAX` to `+FLT_MAX`.
+const CLIP_MIN: f32 = f32::from_bits(0xff7f_ffff);
+const CLIP_MAX: f32 = f32::from_bits(0x7f7f_ffff);
 const WORLD_TO_SCREEN: usize = 0x1_401a_dfc0;
 const MAP_ZOOM_MODE: usize = 0x1_403c_11cc;
 const CURSOR_BODY: usize = 0x1_403c_0d40;
@@ -428,6 +448,58 @@ fn sample(clock: f64, origin: Option<[f32; 2]>) -> bool {
     let tail = now.duration_since(finished).as_secs_f64() / BURST_TAIL.as_secs_f64();
     state.elapsed = duration + tail * lifetime;
     tail < 1.0
+}
+
+/// Draws the shelling radius around a fleet the way the game draws its strategic missile launch
+/// radius: one `Gfx_DrawCircleClipped` call, centred on `Player_GetAimPoint` and zoom-scaled, red
+/// while no target is in reach and white once one is.
+///
+/// The centre is the game's own aim point rather than a projection of ours, so the ring sits exactly
+/// where the missile ring sits in both zoom modes. The aim point is (0, 0) when high zoom has no
+/// tracked contact, and no ring is drawn there.
+///
+/// # Safety
+/// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
+/// this callback. The native call writes only the mod-owned point it is given.
+pub(super) unsafe fn draw_range_ring(fleet: usize, radius: f32, in_range: bool) {
+    if !radius.is_finite() || radius <= 0.0 {
+        return;
+    }
+    let mut centre = [0.0f32; 2];
+    let aim: unsafe extern "win64" fn(usize, *mut [f32; 2]) -> *mut [f32; 2] =
+        std::mem::transmute(PLAYER_AIM_POINT);
+    aim(fleet, &mut centre);
+    if !centre.iter().all(|value| value.is_finite()) || centre == [0.0, 0.0] {
+        return;
+    }
+    let draw: unsafe extern "win64" fn(
+        *const f32,
+        f32,
+        u32,
+        u8,
+        u8,
+        u32,
+        i32,
+        *const f32,
+        *const f32,
+    ) = std::mem::transmute(DRAW_CIRCLE_CLIPPED);
+    let clip_min = [CLIP_MIN, CLIP_MIN];
+    let clip_max = [CLIP_MAX, CLIP_MAX];
+    draw(
+        centre.as_ptr(),
+        radius,
+        if in_range {
+            RING_IN_RANGE
+        } else {
+            RING_OUT_OF_RANGE
+        },
+        1,
+        0,
+        RING_STYLE,
+        RING_WIDTH,
+        clip_min.as_ptr(),
+        clip_max.as_ptr(),
+    );
 }
 
 /// Submits one native world-space line. Width and colour are screen-space HGE quad properties.

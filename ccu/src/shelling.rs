@@ -536,26 +536,42 @@ unsafe extern "C" fn on_map_frame() {
     // over the map.
     // SAFETY: M11 runs on the game thread with the native map renderer active.
     crate::map_overlay::draw();
-    let (targeting_fleet, firing_fleet) = {
+    let (selecting, targeting_fleet, target_city, firing_fleet) = {
         let Ok(menu) = MENU.try_lock() else {
             return;
         };
-        let targeting = match menu.phase {
-            Phase::PickCity { fleet } => Some(fleet),
-            _ => None,
+        let (targeting, city) = match menu.phase {
+            Phase::Closed => (None, None),
+            Phase::PickCity { fleet } => (Some(fleet), None),
+            Phase::Preview { fleet, city } => (Some(fleet), Some(city)),
         };
         (
+            menu.selecting(),
             targeting,
+            city,
             menu.barrage.as_ref().map(|barrage| barrage.fleet),
         )
     };
     // SAFETY: M11 runs on the game thread with the native line renderer active.
     // The menu snapshot holds no lock across renderer calls.
-    let targeting_origin = targeting_fleet
-        .filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0)
-        .and_then(|fleet| firing_fleet_position(fleet));
+    let selected_targeting =
+        targeting_fleet.filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0);
+    let targeting_origin = selected_targeting.and_then(|fleet| firing_fleet_position(fleet));
     if let Some(origin) = targeting_origin {
         visual::draw_targeting_arrow(origin);
+    }
+    // The shelling radius around the fleet the selection belongs to, drawn the way the game draws
+    // its own strategic missile launch radius: red while no target is in reach, white once one is.
+    if selecting {
+        if let Some(fleet) = selected_targeting.and_then(|fleet| live_fleet(fleet)) {
+            let range = estimate::range_km();
+            let in_range = target_city
+                .zip(targeting_origin)
+                .is_some_and(|(city, origin)| {
+                    (origin[0] - city[0]).hypot(origin[1] - city[1]) <= range
+                });
+            visual::draw_range_ring(fleet, range, in_range);
+        }
     }
     // The barrage visualization continues even when a different fleet is selected.
     if let Some(fleet) = firing_fleet {
@@ -589,7 +605,22 @@ unsafe fn campaign_fleet_slots() -> Option<Range<usize>> {
 /// # Safety
 /// Called on the live map seam. Revalidate against the current selection or campaign roster
 /// before reading the captured address; only scalar position is returned to the visual plan.
-unsafe fn firing_fleet_position((fleet, id): (usize, i64)) -> Option<[f32; 2]> {
+unsafe fn firing_fleet_position(identity: (usize, i64)) -> Option<[f32; 2]> {
+    let fleet = live_fleet(identity)?;
+    let position: [f32; 2] = read(fleet + MAP_POSITION);
+    position
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(position)
+}
+
+/// The live escadra behind a planned fleet identity, or `None` once it is gone or no longer part of
+/// the selection or the campaign roster. The pointer stays game-owned and is only valid for the
+/// current callback.
+///
+/// # Safety
+/// Called on the live map seam; revalidate the identity before every read.
+unsafe fn live_fleet((fleet, id): (usize, i64)) -> Option<usize> {
     if read::<usize>(PLAYER_ESCADRA) != fleet
         && !campaign_fleet_slots()?
             .step_by(size_of::<usize>())
@@ -597,18 +628,11 @@ unsafe fn firing_fleet_position((fleet, id): (usize, i64)) -> Option<[f32; 2]> {
     {
         return None;
     }
-    if !plausible(fleet)
-        || !readable_span(fleet, ESCADRA_READ_SPAN)
-        || read::<u16>(fleet + NODE_CODE) != ESCADRA_CLASS
-        || read::<i64>(fleet + offset_of!(Node, id)) != id
-    {
-        return None;
-    }
-    let position: [f32; 2] = read(fleet + MAP_POSITION);
-    position
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(position)
+    (plausible(fleet)
+        && readable_span(fleet, ESCADRA_READ_SPAN)
+        && read::<u16>(fleet + NODE_CODE) == ESCADRA_CLASS
+        && read::<i64>(fleet + offset_of!(Node, id)) == id)
+        .then_some(fleet)
 }
 
 pub(crate) unsafe fn map_ready() -> bool {

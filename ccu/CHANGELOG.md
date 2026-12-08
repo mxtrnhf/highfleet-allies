@@ -1,3 +1,14 @@
+# 0.3.43
+
+- Pressing the artillery button now shows the shelling radius around the selected escadra, drawn the
+  way the game draws its strategic missile launch radius: one `Gfx_DrawCircleClipped` call centred on
+  `Player_GetAimPoint`, zoom-scaled, `style = 3`, `width = 5`, solid, with no clip rect. The ring is
+  the game's own missile-radius red (`0xffdd2727`) while no target is in reach and white
+  (`0xffffffff`) once the selected city lies inside the range. It shows while the artillery selection
+  is open — from the press until firing starts — and not while a barrage is under way.
+- The radius is the shelling range itself (`estimate::range_km`, 100 km), so the ring is the distance
+  at which the preview stops reporting `OUT OF RANGE`.
+
 # 0.3.42
 
 - The left knob sits 22 px further left, at (1355, 253) instead of (1377, 253). The counter under the
