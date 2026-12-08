@@ -189,18 +189,18 @@ const COUNTER_FONT: &CStr = c"radio_20";
 ///
 /// The line belongs in the readout box painted into the lower part of the `fleet_panel_04` art. That
 /// box's dark interior measures x 255..415 and y 477..519 inside the panel's own 461x660 rect (sheet
-/// 3445,3411), so its centre is (335, 498). A line of six 19x21 `radio_20` cells — 114x21 — centred
-/// there would start at x 278, so it is drawn one character width (19 px) further left: it starts at
-/// 259.5, against the box's left border, and leaves the right of the box for [`COUNTER_ICON`]. The
+/// 3445,3411), so its centre is (335, 498). A line of six 19x21 `radio_20` cells — 114x21 — is drawn
+/// with its left end 14 px inside the box's left border, which puts its centre at panel x 326. The
 /// panel sprite's top-left corner is at (1088.5, -200) on screen, as `BUTTON_CENTER` derives, so the
-/// line's centre is at x 1404.5 and the top of a 21 px line, centred on the box's y 498, at 287.5.
-const COUNTER_CENTER: [f32; 2] = [1404.5, 287.5];
+/// line's centre is at x 1414.5 and the top of a 21 px line, centred on the box's y 498, at 287.5.
+const COUNTER_CENTER: [f32; 2] = [1414.5, 287.5];
 /// `Animation sign_shell_hi` of `Media/Tex/Midground2.res` (rect 4056,2512,13x29, hotspot 6,14): the
 /// white shell that labels the counter.
 const COUNTER_ICON: &CStr = c"sign_shell_hi";
-/// Centre of that icon in the top-left-origin virtual 1920x1080 frame: the middle of what the counter
-/// leaves free in the box, panel x 373.5..415 at the box's own y 498.
-const COUNTER_ICON_CENTER: [f32; 2] = [1482.75, 298.0];
+/// Centre of that icon in the top-left-origin virtual 1920x1080 frame, and the scale it is drawn at:
+/// half size, so 6.5x14.5, at panel (378.25, 498).
+const COUNTER_ICON_CENTER: [f32; 2] = [1466.75, 298.0];
+const COUNTER_ICON_SCALE: f32 = 0.5;
 /// `hgeFont` fields the overlay styles and puts back: scale, colour, blend.
 const FONT_SCALE: usize = 0x100c;
 const FONT_COLOR: usize = 0x1020;
@@ -1019,7 +1019,7 @@ unsafe fn draw_sprites() {
             COUNTER_ICON_CENTER[0] + shake_x,
             COUNTER_ICON_CENTER[1] + shake_y,
             0.0,
-            1.0,
+            COUNTER_ICON_SCALE,
             WHITE,
         );
     }

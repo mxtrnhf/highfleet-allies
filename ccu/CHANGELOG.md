@@ -1,3 +1,9 @@
+# 0.3.47
+
+- The shell counter's line moves 10 px right: its centre is x 1414.5 instead of 1404.5.
+- The shell icon is drawn at half size (6.5x14.5) and 16 px further left: centre (1466.75, 298) instead
+  of (1482.75, 298).
+
 # 0.3.46
 
 - The shell counter sits one character width (19 px) further left in the readout box, so the line
