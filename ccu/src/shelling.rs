@@ -492,6 +492,7 @@ unsafe extern "C" fn test_start(
             incoming_direction,
             target_side,
             hit_multiplier: 1.0,
+            campaign: false,
         },
     )
     .into()
@@ -968,6 +969,7 @@ pub(crate) unsafe fn tick() {
                         1.0
                     },
                     hit_multiplier: barrage.hit_multiplier,
+                    campaign: true,
                 };
                 menu.barrage = None;
                 menu.phase = Phase::Closed;

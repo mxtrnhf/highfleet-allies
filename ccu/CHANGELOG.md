@@ -1,3 +1,21 @@
+# 0.3.53
+
+- Garrison ships the raid never targets now take damage. The native setup limit leaves part of a
+  large garrison out of `Missile.seria`, and the raid aims at only four of the spawned roster, so
+  those ships used to come back untouched. After the native return, every campaign garrison ship the
+  raid did not target takes the earlier revisions' calculated 180 mm HE damage: the same hit model
+  (`shells_on_ships`, capped at 240 shells like the real ones) and the same self-simulated shielded
+  blast, resolved against the ship's own part layout and written to its part health. Destroyed parts
+  are left in place at zero health instead of going through the native kill path, which queues a
+  body on the dead-node list that is only collected in a tactical scene. The garrison's unload
+  opt-out is set first, so the damaged record survives.
+- New log lines: the per-defender real-shell plan at setup (`shelling defender plan`), and the
+  calculated-damage pass after the return (`shelling calculated damage`, one line per ship with its
+  hull size, resolved shells, simulated hits, destroyed parts, hull HP lost and written part HP).
+- Strategic-map shells are a filled disc instead of an asterisk: three concentric
+  `Gfx_DrawCircleClipped` rings whose 2 px stroke is no wider than their own segments, so the
+  strokes close into a circle. One wide stroke over a six-segment ring drew radial spokes.
+
 # 0.3.52
 
 - Strategic-map shells are a round filled dot, drawn with the same `Gfx_DrawCircleClipped` primitive

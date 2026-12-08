@@ -71,11 +71,12 @@ const BURST_FRACTION: f64 = 0.06;
 const MIN_BURST_SECONDS: f64 = 15.0;
 /// Give the last bursts a visible fade even when the final campaign tick jumps.
 const BURST_TAIL: Duration = Duration::from_millis(650);
-/// A shell is a plain round dot: the circle primitive's stroke is wider than the ring's diameter,
-/// so its segments close into a filled disc instead of an outline. The radius is in screen pixels;
-/// the ring's own segment count bottoms out at six, which at this size reads as round.
-const SHELL_DOT_RADIUS_PX: f32 = 2.0;
-const SHELL_DOT_WIDTH: i32 = 4;
+/// A shell is a filled round dot. `Gfx_DrawCircleClipped` draws a ring from straight segments and
+/// clamps its segment count to six below a 6 px radius, so one wide stroke turns into radial spokes
+/// — an asterisk. Concentric rings whose stroke is no wider than their own segments close into a
+/// disc instead. Radii are in screen pixels.
+const SHELL_DOT_RINGS_PX: [f32; 3] = [0.5, 2.0, 3.5];
+const SHELL_DOT_WIDTH: i32 = 2;
 const SHELL_COLOR: u32 = 0xffff_f2a0;
 /// Shockwave rings expand from this fraction of their final radius to the full one as the burst
 /// ages, so a landing reads as a wave leaving the city rather than a static mark.
@@ -688,9 +689,9 @@ pub(super) unsafe fn draw_targeting_arrow(origin: [f32; 2]) {
     }
 }
 
-/// Draws each airborne round as one filled circle: a dot, nothing else. The circle primitive takes
-/// a screen centre and scales its radius by the map's zoom multiplier, so the screen-pixel radius
-/// is divided by that multiplier here.
+/// Draws each airborne round as one filled disc: a dot, nothing else. The circle primitive takes a
+/// screen centre and scales its radius by the map's zoom multiplier, so the screen-pixel radii are
+/// divided by that multiplier here.
 ///
 /// # Safety
 /// Call on the Steam 1.163 campaign render seam with the native line renderer live.
@@ -712,12 +713,9 @@ unsafe fn draw_shells(frame: &Frame) {
         if !centre.iter().all(|value| value.is_finite()) {
             continue;
         }
-        screen_circle(
-            centre,
-            SHELL_DOT_RADIUS_PX / zoom_scale,
-            SHELL_COLOR,
-            SHELL_DOT_WIDTH,
-        );
+        for radius in SHELL_DOT_RINGS_PX {
+            screen_circle(centre, radius / zoom_scale, SHELL_COLOR, SHELL_DOT_WIDTH);
+        }
     }
 }
 

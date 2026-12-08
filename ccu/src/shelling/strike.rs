@@ -1,20 +1,24 @@
-//! Garrison lookup, preparation and aim points for the short shelling encounter.
+//! Garrison lookup, preparation, aim points and calculated damage for the short shelling encounter.
 //!
-//! Damage is no longer resolved here: the raid spawns real 180 mm shells and the game's own
-//! combat rules apply the damage live. This module keeps the campaign-side garrison lookup, the
-//! stock compact-record expansion and the modules a shell can be aimed at.
+//! Ships the raid spawns into `Missile.seria` take real damage from the real 180 mm shells and the
+//! game's own combat rules. Ships the raid never targets — the native setup limit leaves part of a
+//! large garrison out of the scene — take the earlier revisions' calculated damage instead, applied
+//! to their campaign record once the raid has returned.
 
 use std::mem::{offset_of, size_of};
 
 use crate::{
     memory::{rd, readable_span},
     native::{plausible, read, OFF_ACTIVE},
-    native_layout::{Body, Creature, EscadraString, Link, Node, SentinelList, NODE_OWNER},
+    native_layout::{
+        Body, Creature, EscadraString, Link, Node, PartStats, SentinelList, NODE_OWNER,
+    },
 };
 
 use super::{
-    campaign_fleet_slots, fleet_ships, is_ship, presentation::Point, ESCADRA_CLASS,
-    ESCADRA_READ_SPAN, MAP_POSITION, NODE_CODE,
+    campaign_fleet_slots, fleet_ships, is_ship,
+    presentation::{approach_offset, Point},
+    ESCADRA_CLASS, ESCADRA_READ_SPAN, GET_STATS, MAP_POSITION, NODE_CODE,
 };
 
 const ESCADRA_ROLE: usize = 0x3a8;
@@ -37,6 +41,14 @@ const PART_RADIUS: usize = 0x20c;
 const WORLD_POSITION_SLOT: usize = 0xe8;
 /// Ceiling on the modules one shell may be aimed at.
 const MAX_AIM_POINTS: usize = 1024;
+// Calculated damage for ships the raid never spawns: the earlier revisions' self-simulated
+// 180 mm HE blast, resolved against a copied part list.
+/// Stock player-fired 180 mm HE (`Body_AreaDamageFromBlast`).
+const HE_EXPLOSIVE_POWER: f32 = 82.0;
+/// Preserve the old per-round total HP ceiling (180 + 75 + 35), not a fixed part count.
+const MAX_HP_PER_IMPACT: f32 = 290.0;
+const SHADOW_BINS: usize = 360;
+const ARMOUR_CATEGORY: u32 = 0x02;
 
 /// Stock missile staging calls this at 0x14011471e, before building side A.
 const EXPAND_FLEET_SHIPS: usize = 0x1_400f_9460;
@@ -327,4 +339,248 @@ unsafe fn side_of(fleet: usize) -> f32 {
     };
     let get: unsafe extern "C" fn(usize) -> f32 = std::mem::transmute(entry);
     get(fleet)
+}
+
+/// One module of a ship the raid never spawns, copied for the calculated blast.
+#[derive(Clone, Copy)]
+struct ImpactPart {
+    id: i64,
+    address: usize,
+    position: Point,
+    radius: f32,
+    armour: bool,
+    health_before: f32,
+    health: f32,
+}
+
+/// What one simulated blast did to the copied ship.
+pub(super) struct ImpactReport {
+    pub destroyed: usize,
+    pub hull_hp_lost: f32,
+}
+
+/// Calculated damage for one campaign-side ship the raid never staged into `Missile.seria`.
+///
+/// The geometry is the ship's own part layout in local coordinates: the simulation only ever
+/// compares parts with each other, so no world transform has to be called on a map-side body.
+///
+/// # Safety
+/// `ship` is a live campaign Creature on the game thread. Its parts are borrowed for the copy only.
+pub(super) struct CalculatedDamage {
+    ship_id: i64,
+    ship_address: usize,
+    parts: Vec<ImpactPart>,
+}
+
+impl CalculatedDamage {
+    /// Copy the identities, geometry and HP the HE simulation needs.
+    ///
+    /// # Safety
+    /// `ship` is a checked, borrowed campaign Creature in the current game-thread callback.
+    pub(super) unsafe fn capture(ship: usize) -> Self {
+        Self {
+            ship_id: read(ship + offset_of!(Node, id)),
+            ship_address: ship,
+            parts: impact_parts(ship),
+        }
+    }
+
+    /// Resolve one shielded HE blast entirely against the copied ship.
+    pub(super) fn simulate_hit(&mut self, aim_roll: u64, direction: f32) -> Option<ImpactReport> {
+        let live_parts = self.parts.iter().filter(|part| part.health > 0.0);
+        let aim_index = (aim_roll as usize).checked_rem(live_parts.clone().count())?;
+        let aim = live_parts.clone().nth(aim_index)?.position;
+        let (surface, point) = first_contact(&self.parts, aim, direction)?;
+        if !point.iter().all(|coordinate| coordinate.is_finite()) {
+            return None;
+        }
+        let radius = HE_EXPLOSIVE_POWER.sqrt();
+        let mut nearby: Vec<_> = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|&(index, part)| index != surface && part.health > 0.0)
+            .filter_map(|(index, part)| {
+                let [x, y] = relative(part.position, point);
+                let edge = (x.hypot(y) - part.radius).max(0.0);
+                (edge < radius).then_some((edge, index))
+            })
+            .collect();
+        nearby.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+
+        let mut transmission = [1.0_f32; SHADOW_BINS];
+        let mut budget = MAX_HP_PER_IMPACT;
+        let mut destroyed = 0;
+        let mut hull_hp_lost = 0.0;
+        for (edge, index) in std::iter::once((0.0, surface)).chain(nearby) {
+            if budget < 1.0 {
+                break;
+            }
+            let Some(part) = self.parts.get_mut(index) else {
+                continue;
+            };
+            let span = angular_span(point, *part);
+            let visibility =
+                span.clone().map(|bin| transmission[bin]).sum::<f32>() / span.len() as f32;
+            // 1.163 divides armour damage by five only when the exploder's meta
+            // has 0x405 and its explosive power is below 100 (proxy/fragment
+            // rounds); a plain shell has meta 0x0d. So 180 mm HE does full damage
+            // to armour, and only armour parts cast the angular shadow below.
+            let damage = (10.0 * radius * (1.0 - edge / radius).powi(2) * visibility)
+                .floor()
+                .min(budget);
+            if damage < 1.0 {
+                continue;
+            }
+            let absorbed = part.health.min(damage);
+            part.health -= absorbed;
+            hull_hp_lost += absorbed;
+            destroyed += usize::from(part.health == 0.0);
+            if part.armour {
+                for bin in span {
+                    if let Some(energy) = transmission.get_mut(bin) {
+                        *energy = (*energy - absorbed / damage).max(0.0);
+                    }
+                }
+            }
+            budget -= damage;
+        }
+        (hull_hp_lost > 0.0).then_some(ImpactReport {
+            destroyed,
+            hull_hp_lost,
+        })
+    }
+
+    /// Write the simulated HP back to the campaign record.
+    ///
+    /// Zero-HP parts are left in place with zero health rather than removed through the native
+    /// kill path: that path queues the body on the global dead-node list, which is collected in
+    /// the tactical scene and asserts on a node that still has a master.
+    ///
+    /// # Safety
+    /// Called on the game thread with the campaign back from the raid. Every part is revalidated
+    /// against the ship's current part list before its scalar health field is written.
+    pub(super) unsafe fn commit(&self) -> (usize, usize, usize) {
+        let changes: Vec<_> = self
+            .parts
+            .iter()
+            .filter(|part| part.health < part.health_before)
+            .collect();
+        let planned = changes.len();
+        if planned == 0 {
+            return (0, 0, 0);
+        }
+        let ship = self.ship_address;
+        if !is_ship(ship)
+            || read::<i64>(ship + offset_of!(Node, id)) != self.ship_id
+            || !crate::native::live_ship(ship)
+        {
+            return (planned, 0, 0);
+        }
+        // Keep the damaged campaign record: the unload helper would otherwise rebuild the ship
+        // from its design name and discard every part's remaining HP.
+        preserve_garrison_damage(ship);
+        let mut native_parts = creature_parts(ship);
+        native_parts.sort_unstable();
+        let (mut changed, mut zeroed) = (0, 0);
+        for impact in changes {
+            let part = impact.address;
+            if native_parts.binary_search(&part).is_err()
+                || !is_targetable_module(ship, part)
+                || read::<i64>(part + offset_of!(Node, id)) != impact.id
+            {
+                continue;
+            }
+            let health_address = part + offset_of!(Body, health);
+            let current = read::<f32>(health_address);
+            if !current.is_finite() || impact.health >= current {
+                continue;
+            }
+            // SAFETY: a scalar field of a live game-owned Body, revalidated against its ship above.
+            (health_address as *mut f32).write_unaligned(impact.health);
+            changed += 1;
+            zeroed += usize::from(impact.health <= 0.0);
+        }
+        (planned, changed, zeroed)
+    }
+}
+
+fn relative([x, y]: Point, [ox, oy]: Point) -> Point {
+    [x - ox, y - oy]
+}
+
+/// Intersect the incoming line with the parts' native bounding circles. The first intersection,
+/// not the randomly selected (possibly internal) module, gets the direct hit.
+fn first_contact(parts: &[ImpactPart], aim: Point, direction: f32) -> Option<(usize, Point)> {
+    let [x, y] = approach_offset(direction);
+    let length = x.hypot(y);
+    let [nx, ny] = [x / length, y / length];
+    let (part, front) = parts
+        .iter()
+        .enumerate()
+        .filter(|&(_, part)| part.health > 0.0)
+        .filter_map(|(index, part)| {
+            let [dx, dy] = relative(part.position, aim);
+            let lateral = dx * ny - dy * nx;
+            let chord_sq = part.radius * part.radius - lateral * lateral;
+            (chord_sq >= 0.0).then(|| (index, dx * nx + dy * ny + chord_sq.sqrt()))
+        })
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    Some((part, [aim[0] + front * nx, aim[1] + front * ny]))
+}
+
+/// Project the bounding circle onto the blast's one-degree armour shadow table. Treat contact
+/// within rounding distance of the edge as a tangent (one hemisphere), not a fully buried blast.
+fn angular_span(origin: Point, part: ImpactPart) -> impl ExactSizeIterator<Item = usize> + Clone {
+    let [x, y] = relative(part.position, origin);
+    let distance = x.hypot(y);
+    let (begin, end) = if distance + 0.01 < part.radius {
+        (0, SHADOW_BINS as i32 - 1)
+    } else {
+        let angle = y.atan2(x).to_degrees();
+        let half_span = (part.radius / distance).min(1.0).asin().to_degrees();
+        (
+            (angle - half_span).floor() as i32,
+            (angle + half_span).ceil() as i32,
+        )
+    };
+    (begin..end + 1).map(|degree| degree.rem_euclid(SHADOW_BINS as i32) as usize)
+}
+
+/// Copy the parts a calculated blast may touch, in the ship's own local layout.
+unsafe fn impact_parts(ship: usize) -> Vec<ImpactPart> {
+    creature_parts(ship)
+        .into_iter()
+        .filter(|&part| is_targetable_module(ship, part))
+        .filter_map(|body| {
+            let position: Point = read(body + offset_of!(Body, center_x));
+            if !position.iter().all(|coordinate| coordinate.is_finite()) {
+                return None;
+            }
+            let radius = read::<f32>(body + PART_RADIUS);
+            // Some modules have no meaningful collision radius; their centre remains targetable.
+            let radius = if radius.is_finite() {
+                radius.clamp(1.0, 192.0)
+            } else {
+                1.0
+            };
+            let health = read(body + offset_of!(Body, health));
+            Some(ImpactPart {
+                id: read(body + offset_of!(Node, id)),
+                address: body,
+                position,
+                radius,
+                armour: is_armour(body),
+                health_before: health,
+                health,
+            })
+        })
+        .collect()
+}
+
+unsafe fn is_armour(part: usize) -> bool {
+    let get_stats: unsafe extern "C" fn(i32) -> usize = std::mem::transmute(GET_STATS);
+    let stats = get_stats(read(part + offset_of!(Body, part_index)));
+    rd::<u32>(stats.wrapping_add(offset_of!(PartStats, category)))
+        .is_some_and(|category| category & ARMOUR_CATEGORY != 0)
 }

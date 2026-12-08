@@ -185,9 +185,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
 - Map visualization uses the native `Gfx_DrawWorldLine` primitive on the M11
-  seam, not text glyphs. Each visible shell is one filled circle — a dot — drawn with
-  `Gfx_DrawCircleClipped` at a 2 px radius with a 4 px stroke, so the ring's segments
-  close into a disc. Dots keep travelling
+  seam, not text glyphs. Each visible shell is one filled disc — a dot — drawn as three
+  concentric `Gfx_DrawCircleClipped` rings (0.5, 2 and 3.5 px radius, 2 px stroke) so
+  the strokes close into a circle; a single wide stroke over the primitive's six-segment
+  ring draws radial spokes. Dots keep travelling
   when another fleet is selected and follow the battery's launch cadence. At high
   cadence up to 24 airborne rounds are sampled by a fixed per-barrage stride, so
   a dot keeps its identity through impact instead of jumping as the sampling
@@ -196,6 +197,19 @@ part counts and HP; a template can lose parts and still show 100% HP.
   and larger and orange for an effective hit. Only the rounds that had a dot on
   the map leave a ring, so every shockwave belongs to a shell the player watched
   arrive. The visual fade does not hold up tactical resolution.
+- Damage reaches the whole garrison. The raid spawns real 180 mm shells at the
+  defenders it stages into `Missile.seria`, and the native setup limit leaves
+  part of a large garrison out of the scene; the raid itself aims at only four
+  of the spawned roster. After the native return, every campaign garrison ship
+  the raid did not target takes the earlier revisions' calculated damage: the
+  same per-ship hit model, capped at 240 shells like the real ones, and the same
+  self-simulated shielded HE blast against the ship's own part layout. The
+  simulated part health is written to the campaign record with the garrison's
+  unload opt-out set first; parts that reach zero health stay in the record at
+  zero instead of going through the native kill path, which queues a body on the
+  dead-node list that is only collected in a tactical scene. The pass logs one
+  line per ship with its hull size, resolved shells, simulated hits, destroyed
+  parts, hull HP lost and written part health.
 
 ## Native integration (Steam 1.163)
 

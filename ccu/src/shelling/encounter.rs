@@ -25,7 +25,7 @@ use crate::{
 use super::{
     estimate, is_ship,
     presentation::{self, approach_offset, Frame, GroundMisses, Hull, Point},
-    shell, strike, Depth,
+    shell, strike, Depth, ESCADRA_CLASS, ESCADRA_READ_SPAN, NODE_CODE,
 };
 
 const SIDE_A: usize = 0x1_43a1_58e0;
@@ -140,6 +140,10 @@ pub(super) struct Bombardment {
     /// always targets the hostile garrison (-1.0); the Shipworks test uses +1.0 for
     /// the player team.
     pub target_side: f32,
+    /// Campaign shelling: after the raid, garrison ships the raid never targeted take the
+    /// calculated damage instead of real shells. The Shipworks test leaves its borrowed fleets
+    /// alone.
+    pub campaign: bool,
 }
 
 /// Cosmetic ground rounds for one barrage: the misses, compressed into a short scene without
@@ -173,6 +177,13 @@ enum Cadence {
 
 struct Raid {
     incoming_direction: f32,
+    /// The barrage this raid replays, kept for the calculated damage of the ships it never staged.
+    volume: Bombardment,
+    /// Identities of the garrison fleets staged into side A. Only identities survive the level
+    /// transition; the fleets themselves are resolved again from the campaign after the return.
+    fleet_ids: Vec<i64>,
+    /// Identities of the defenders this raid actually targets with real shells.
+    targeted_ids: Vec<i64>,
     /// Defender creature pointers, borrowed for this raid only and revalidated before each use.
     defenders: Vec<usize>,
     /// The defenders' hulls as captured at setup, for the cosmetic depth offsets.
@@ -302,7 +313,7 @@ impl Raid {
 
 enum State {
     Idle,
-    Loading(Bombardment),
+    Loading(Bombardment, Vec<i64>),
     Active(Box<Raid>),
 }
 
@@ -373,7 +384,12 @@ unsafe fn start_inner(
         if !matches!(*raid, State::Idle) {
             return false;
         }
-        *raid = State::Loading(volume);
+        // Keep identities only: no fleet pointer may outlive the level transition.
+        let fleet_ids = fleets
+            .iter()
+            .map(|&fleet| read::<i64>(fleet + offset_of!(Node, id)))
+            .collect();
+        *raid = State::Loading(volume, fleet_ids);
     }
     let clear: unsafe extern "C" fn(usize) = std::mem::transmute(LINK_VEC_CLEAR);
     let load: unsafe extern "C" fn(*const i8, u8, u8) = std::mem::transmute(LOAD_LEVEL);
@@ -515,7 +531,7 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 
 extern "C" fn is_loading() -> bool {
     RAID.lock()
-        .is_ok_and(|raid| matches!(*raid, State::Loading(_)))
+        .is_ok_and(|raid| matches!(*raid, State::Loading(..)))
 }
 
 extern "C" fn is_raid() -> bool {
@@ -526,7 +542,10 @@ unsafe extern "C" fn after_setup() -> u8 {
     let Ok(mut state) = RAID.lock() else {
         return 0;
     };
-    let State::Loading(volume) = *state else {
+    if !matches!(*state, State::Loading(..)) {
+        return 0;
+    }
+    let State::Loading(volume, fleet_ids) = std::mem::replace(&mut *state, State::Idle) else {
         return 0;
     };
     let now = read::<f64>(CLOCK);
@@ -576,6 +595,18 @@ unsafe extern "C" fn after_setup() -> u8 {
         defenders.len(),
         ground_left,
     );
+    let targeted_ids: Vec<i64> = defenders
+        .iter()
+        .map(|&ship| read::<i64>(ship + offset_of!(Node, id)))
+        .collect();
+    for (index, &ship) in defenders.iter().enumerate() {
+        log::info!(
+            "CCU: shelling defender plan: ship {} at {ship:#x}, hull {:.1} m, {} real shells",
+            targeted_ids[index],
+            sizes[index],
+            shells[index],
+        );
+    }
     let defender_count = shells.len();
     *state = State::Active(Box::new(Raid {
         incoming_direction: if volume.incoming_direction < 0.0 {
@@ -583,6 +614,9 @@ unsafe extern "C" fn after_setup() -> u8 {
         } else {
             1.0
         },
+        volume,
+        fleet_ids,
+        targeted_ids,
         defenders,
         hulls,
         shells,
@@ -1253,6 +1287,134 @@ extern "C" fn after_teardown() {
             raid.failed_shells,
             raid.ground_impacts,
             raid.near_misses,
+        );
+        // SAFETY: the native return has completed and the campaign owns its ships again.
+        unsafe { apply_calculated_damage(&raid) };
+    }
+}
+
+/// The campaign garrison ships this raid never targeted with a real shell.
+///
+/// The native setup limit leaves part of a large garrison out of `Missile.seria`, and the raid
+/// itself only aims at `MAX_DEFENDERS` of the spawned roster. Both kinds of ship take the
+/// calculated damage instead. Fleets and ships are resolved again from the campaign by identity:
+/// no pointer from the raid survives the level transition.
+///
+/// # Safety
+/// Called on the game thread after the native return, with the campaign roster live.
+unsafe fn untargeted_garrison_ships(fleet_ids: &[i64], targeted_ids: &[i64]) -> Vec<usize> {
+    let Some(slots) = super::campaign_fleet_slots() else {
+        log::warn!("CCU: shelling calculated damage skipped: campaign fleet slots unreadable");
+        return Vec::new();
+    };
+    let mut ships = Vec::new();
+    for slot in slots.step_by(size_of::<usize>()) {
+        let fleet: usize = read(slot);
+        if !plausible_fleet(fleet)
+            || !fleet_ids.contains(&read::<i64>(fleet + offset_of!(Node, id)))
+        {
+            continue;
+        }
+        let Some(entries) = super::fleet_ships(fleet) else {
+            continue;
+        };
+        for ship in entries {
+            if is_ship(ship) && !targeted_ids.contains(&read::<i64>(ship + offset_of!(Node, id))) {
+                ships.push(ship);
+            }
+        }
+    }
+    ships
+}
+
+unsafe fn plausible_fleet(fleet: usize) -> bool {
+    crate::native::plausible(fleet)
+        && readable_span(fleet, ESCADRA_READ_SPAN)
+        && read::<u16>(fleet + NODE_CODE) == ESCADRA_CLASS
+}
+
+/// The ship size the hit model uses: its longer bounding-box side, as `CalculateStats` stores it.
+///
+/// # Safety
+/// `ship` is a live campaign Creature on the game thread.
+unsafe fn campaign_hull_size_m(ship: usize) -> f32 {
+    let extent = |offset: usize| {
+        let value: f32 = read(ship + offset);
+        if value.is_finite() && value > 0.0 {
+            value
+        } else {
+            0.0
+        }
+    };
+    extent(CREATURE_BOUNDS_WIDTH)
+        .max(extent(CREATURE_BOUNDS_HEIGHT))
+        .max(0.0)
+        * estimate::METRES_PER_WORLD_UNIT
+}
+
+/// Apply the earlier revisions' calculated HE damage to every garrison ship the raid left alone.
+///
+/// # Safety
+/// Called on the game thread after the native return. Only scalar part health is written, on
+/// parts revalidated against their ship; the ships stay game-owned.
+unsafe fn apply_calculated_damage(raid: &Raid) {
+    if !raid.volume.campaign {
+        return;
+    }
+    let ships = untargeted_garrison_ships(&raid.fleet_ids, &raid.targeted_ids);
+    if ships.is_empty() {
+        log::info!("CCU: shelling calculated damage: every garrison ship was in the raid");
+        return;
+    }
+    let sizes: Vec<f32> = ships
+        .iter()
+        .map(|&ship| campaign_hull_size_m(ship))
+        .collect();
+    let mut counts = estimate::shells_on_ships(
+        raid.volume.seed,
+        raid.volume.rounds,
+        raid.volume.distance_km,
+        &sizes,
+        raid.volume.hit_multiplier,
+    );
+    // The same ceiling the raid applies to its real shells, so one barrage cannot resolve an
+    // unbounded number of simulated hits at close range.
+    let resolved: u32 = counts.iter().sum();
+    if resolved > MAX_REAL_SHELLS {
+        for count in &mut counts {
+            *count =
+                ((u64::from(*count) * u64::from(MAX_REAL_SHELLS)) / u64::from(resolved)) as u32;
+        }
+        log::warn!(
+            "CCU: shelling calculated damage capped at {MAX_REAL_SHELLS} shells; the hit model resolved {resolved}"
+        );
+    }
+    log::info!(
+        "CCU: shelling calculated damage: {} garrison ships were not in the raid, hull sizes {sizes:?} m, resolved shells {counts:?}",
+        ships.len(),
+    );
+    for (&ship, (&size, &count)) in ships.iter().zip(sizes.iter().zip(&counts)) {
+        let id = read::<i64>(ship + offset_of!(Node, id));
+        if size <= 0.0 {
+            log::warn!(
+                "CCU: shelling calculated damage: ship {id} has no hull bounds; no shells resolved"
+            );
+            continue;
+        }
+        let mut damage = strike::CalculatedDamage::capture(ship);
+        let (mut hits, mut destroyed, mut hull_hp_lost) = (0_u32, 0_usize, 0.0_f32);
+        for index in 0..count {
+            let roll = estimate::round_roll(raid.volume.seed.rotate_left(31), index);
+            let Some(report) = damage.simulate_hit(roll, raid.incoming_direction) else {
+                break;
+            };
+            hits += 1;
+            destroyed += report.destroyed;
+            hull_hp_lost += report.hull_hp_lost;
+        }
+        let (planned, changed, zeroed) = damage.commit();
+        log::info!(
+            "CCU: shelling calculated damage: ship {id}, hull {size:.1} m, {count} shells, {hits} hits simulated, {destroyed} parts destroyed, {hull_hp_lost:.0} hull HP lost, {changed}/{planned} part HP written ({zeroed} at zero)",
         );
     }
 }
