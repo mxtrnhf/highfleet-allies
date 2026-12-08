@@ -1,3 +1,21 @@
+# 0.3.44
+
+- The shelling radius is centred on the fleet as it is drawn, not on its logical position. While a
+  fleet is in the air the game draws its ships as per-ship map bodies that
+  `MapShipBody_FollowRoute` steers toward the fleet's cell with a rate limit and a 20-unit step clamp,
+  so they trail the position at `+0x150`; the ring now takes the first of those bodies
+  (escadra `+0x288` list, node `+0x10`, body `+0x50`) and falls back to `+0x150` once the fleet has
+  landed and the game has emptied that list. The centre is also projected by the mod rather than
+  taken from `Player_GetAimPoint`, whose high-zoom branch returns a tracked sensor contact instead of
+  the ship.
+- The ring is red only while the target is out of reach. While a city is still being picked that is
+  decided by the arrow: white while its tip is inside the ring, red once it reaches outside, compared
+  in screen space against the same world radius scaled by the map's zoom multiplier
+  (`0x1403c11c4`), which is what `Gfx_DrawCircleClipped` applies. With a city picked it is still the
+  firing solution's range.
+- The targeting arrow disappears again once a city is picked; v0.3.43 drew it in the preview phase
+  too.
+
 # 0.3.43
 
 - Pressing the artillery button now shows the shelling radius around the selected escadra, drawn the

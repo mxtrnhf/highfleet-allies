@@ -536,17 +536,18 @@ unsafe extern "C" fn on_map_frame() {
     // over the map.
     // SAFETY: M11 runs on the game thread with the native map renderer active.
     crate::map_overlay::draw();
-    let (selecting, targeting_fleet, target_city, firing_fleet) = {
+    let (selecting, picking, targeting_fleet, target_city, firing_fleet) = {
         let Ok(menu) = MENU.try_lock() else {
             return;
         };
-        let (targeting, city) = match menu.phase {
-            Phase::Closed => (None, None),
-            Phase::PickCity { fleet } => (Some(fleet), None),
-            Phase::Preview { fleet, city } => (Some(fleet), Some(city)),
+        let (picking, targeting, city) = match menu.phase {
+            Phase::Closed => (false, None, None),
+            Phase::PickCity { fleet } => (true, Some(fleet), None),
+            Phase::Preview { fleet, city } => (false, Some(fleet), Some(city)),
         };
         (
             menu.selecting(),
+            picking,
             targeting,
             city,
             menu.barrage.as_ref().map(|barrage| barrage.fleet),
@@ -557,20 +558,30 @@ unsafe extern "C" fn on_map_frame() {
     let selected_targeting =
         targeting_fleet.filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0);
     let targeting_origin = selected_targeting.and_then(|fleet| firing_fleet_position(fleet));
-    if let Some(origin) = targeting_origin {
-        visual::draw_targeting_arrow(origin);
+    // The arrow belongs to picking a city; once one is picked it goes away.
+    if picking {
+        if let Some(origin) = targeting_origin {
+            visual::draw_targeting_arrow(origin);
+        }
     }
     // The shelling radius around the fleet the selection belongs to, drawn the way the game draws
-    // its own strategic missile launch radius: red while no target is in reach, white once one is.
+    // its own strategic missile launch radius: red while the target is out of reach, white once it
+    // is inside the range.
     if selecting {
         if let Some(fleet) = selected_targeting.and_then(|fleet| live_fleet(fleet)) {
             let range = estimate::range_km();
-            let in_range = target_city
-                .zip(targeting_origin)
-                .is_some_and(|(city, origin)| {
-                    (origin[0] - city[0]).hypot(origin[1] - city[1]) <= range
-                });
-            visual::draw_range_ring(fleet, range, in_range);
+            if let Some(centre) = visual::ring_centre(fleet) {
+                let in_range = match target_city {
+                    // A picked city: the ring says whether its firing solution is in range.
+                    Some(city) => targeting_origin.is_some_and(|origin| {
+                        (origin[0] - city[0]).hypot(origin[1] - city[1]) <= range
+                    }),
+                    // Still picking: red only while the arrow reaches outside the ring.
+                    None => visual::cursor_tip()
+                        .is_some_and(|tip| visual::ring_contains(centre, range, tip)),
+                };
+                visual::draw_range_ring(centre, range, in_range);
+            }
         }
     }
     // The barrage visualization continues even when a different fleet is selected.

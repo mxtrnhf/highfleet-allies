@@ -34,12 +34,21 @@ const DRAW_WORLD_LINE: usize = 0x1_4024_8ba0;
 /// clip_max*)` (`0x140244b00`): draws a circle of `radius` around `centre` from `Gfx_DrawWorldLine`
 /// segments, scaled by the map's `ZOOM_LEVEL` when `zoom_scale` is set, and clipped to the given
 /// world rect. `Hud_DrawMissileRangeIndicator` (`0x14027c170`) draws the strategic missile launch
-/// radius with it, at `0x14027c69e`.
+/// radius with it, at `0x14027c69e`, centred on `Player_GetAimPoint` (`0x1400f4fd0`).
 const DRAW_CIRCLE_CLIPPED: usize = 0x1_4024_4b00;
-/// `Player_GetAimPoint(fleet, out)` (`0x1400f4fd0`): the point the game centres that ring on — the
-/// fleet's own map position projected to the screen while the map is zoomed out, and the tracked
-/// sensor contact's aim point in high zoom.
-const PLAYER_AIM_POINT: usize = 0x1_400f_4fd0;
+/// The map's zoom multiplier: `Gfx_DrawCircleClipped` scales a world radius by the float at
+/// `0x1403c11c4` when its zoom-scale flag is set. `ZOOM_LEVEL` (`0x1403c11cc`) is the mode int the
+/// projections test against 1.
+const MAP_ZOOM_SCALE: usize = 0x1_403c_11c4;
+/// The escadra's list of per-ship map bodies: the sentinel head at `+0x288`, walked by
+/// `UpdateStrategicFleet` at `0x140113c30` to call `MapShipBody_FollowRoute` on each node's `+0x10`.
+const FLEET_MAP_BODIES: usize = 0x288;
+const LIST_NEXT: usize = 0x0;
+const LIST_DATA: usize = 0x10;
+/// `MapShipBody + 0x50`: the `Body` whose position `MapShipBody_FollowRoute` steers.
+const MAP_SHIP_BODY: usize = 0x50;
+/// The escadra's own map position, the same `+0x150` the fleet icon body is moved to every frame.
+const FLEET_POSITION: usize = 0x150;
 /// The line style and width the missile radius uses: `style = 3`, `width = 5`, solid, zoom-scaled.
 const RING_STYLE: u32 = 3;
 const RING_WIDTH: i32 = 5;
@@ -450,26 +459,15 @@ fn sample(clock: f64, origin: Option<[f32; 2]>) -> bool {
     tail < 1.0
 }
 
-/// Draws the shelling radius around a fleet the way the game draws its strategic missile launch
-/// radius: one `Gfx_DrawCircleClipped` call, centred on `Player_GetAimPoint` and zoom-scaled, red
-/// while no target is in reach and white once one is.
-///
-/// The centre is the game's own aim point rather than a projection of ours, so the ring sits exactly
-/// where the missile ring sits in both zoom modes. The aim point is (0, 0) when high zoom has no
-/// tracked contact, and no ring is drawn there.
+/// Draws the shelling radius around a screen centre the way the game draws its strategic missile
+/// launch radius: one `Gfx_DrawCircleClipped` call, zoom-scaled, red while the target is out of
+/// reach and white once it is inside.
 ///
 /// # Safety
-/// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
-/// this callback. The native call writes only the mod-owned point it is given.
-pub(super) unsafe fn draw_range_ring(fleet: usize, radius: f32, in_range: bool) {
+/// Call only on the Steam 1.163 campaign render seam. The native call writes only the mod-owned
+/// points it is given.
+pub(super) unsafe fn draw_range_ring(centre: [f32; 2], radius: f32, in_range: bool) {
     if !radius.is_finite() || radius <= 0.0 {
-        return;
-    }
-    let mut centre = [0.0f32; 2];
-    let aim: unsafe extern "win64" fn(usize, *mut [f32; 2]) -> *mut [f32; 2] =
-        std::mem::transmute(PLAYER_AIM_POINT);
-    aim(fleet, &mut centre);
-    if !centre.iter().all(|value| value.is_finite()) || centre == [0.0, 0.0] {
         return;
     }
     let draw: unsafe extern "win64" fn(
@@ -508,22 +506,106 @@ pub(super) unsafe fn world_line(from: [f32; 2], to: [f32; 2], width: f32, color:
     draw(from.into(), to.into(), width, color, 0, 0, 0.0, 1, 0.0);
 }
 
+/// Where a fleet is drawn on the map, in world coordinates.
+///
+/// While the fleet is in the air the game draws its ships as per-ship map bodies that
+/// `MapShipBody_FollowRoute` (`0x1401186a0`) steers toward the fleet's cell with a rate limit and a
+/// 20-unit step clamp, so they trail the fleet's logical position; `UpdateStrategicFleet` clears the
+/// list once the fleet has landed. The first body of the list is therefore what the ring has to be
+/// centred on in the air, and the logical position (`+0x150`) is what is drawn on the ground.
+///
+/// # Safety
+/// Call with `fleet` a live escadra revalidated in this callback; every pointer is read once and
+/// never retained.
+pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
+    let head = rd::<usize>(fleet + FLEET_MAP_BODIES)?;
+    if !plausible(head) {
+        return None;
+    }
+    let node = rd::<usize>(head + LIST_NEXT)?;
+    if node == head || !plausible(node) {
+        return None;
+    }
+    let map_ship = rd::<usize>(node + LIST_DATA)?;
+    if !plausible(map_ship) {
+        return None;
+    }
+    let body = rd::<usize>(map_ship + MAP_SHIP_BODY)?;
+    if !plausible(body) {
+        return None;
+    }
+    let position = rd::<[f32; 2]>(body + offset_of!(Body, position_x))?;
+    position
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(position)
+}
+
+/// The screen point the shelling radius is centred on: where the fleet is drawn, projected the way
+/// the arrow's base is.
+///
+/// The game's own missile ring is centred on `Player_GetAimPoint`, which is the fleet position
+/// projected in the normal map but a tracked sensor contact's aim point in high zoom — and in the
+/// air it is the logical position, which is not where the ships are drawn. This projects the drawn
+/// position instead, so the ring stays on the ship.
+///
+/// # Safety
+/// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
+/// this callback.
+pub(super) unsafe fn ring_centre(fleet: usize) -> Option<[f32; 2]> {
+    let mut point = match drawn_fleet_position(fleet) {
+        Some(drawn) => drawn,
+        None => rd::<[f32; 2]>(fleet + FLEET_POSITION)?,
+    };
+    let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
+        std::mem::transmute(WORLD_TO_SCREEN);
+    let scale = if read::<i32>(MAP_ZOOM_MODE) == 1 {
+        1.3
+    } else {
+        1.0
+    };
+    project(&mut point, false, scale);
+    point.iter().all(|value| value.is_finite()).then_some(point)
+}
+
+/// Whether a screen point lies inside the ring `draw_range_ring` draws around `centre`: the same
+/// world radius, scaled by the same zoom multiplier the circle primitive applies.
+///
+/// # Safety
+/// Call on the game thread; the zoom multiplier is a fixed 1.163 global.
+pub(super) unsafe fn ring_contains(centre: [f32; 2], radius: f32, point: [f32; 2]) -> bool {
+    let scale: f32 = read(MAP_ZOOM_SCALE);
+    if !scale.is_finite() || !radius.is_finite() || scale <= 0.0 {
+        return false;
+    }
+    (point[0] - centre[0]).hypot(point[1] - centre[1]) <= radius * scale
+}
+
+/// The cursor in the same screen space the arrow and the ring are drawn in.
+///
+/// # Safety
+/// Call only on the Steam 1.163 campaign render seam, with the live cursor owned by the game thread.
+pub(super) unsafe fn cursor_tip() -> Option<[f32; 2]> {
+    // Input_HandleMouseMove (0x140187260) keeps this cursor body's position centered on the view.
+    let cursor: usize = read(CURSOR_BODY);
+    if !plausible(cursor) {
+        return None;
+    }
+    let [cursor_x, cursor_y] = rd::<[f32; 2]>(cursor + offset_of!(Body, position_x))?;
+    let [center_x, center_y]: [f32; 2] = read(VIEW_CENTER);
+    let tip = [cursor_x + center_x, cursor_y + center_y];
+    tip.iter().all(|value| value.is_finite()).then_some(tip)
+}
+
 /// Draws a fleet-to-cursor arrow with the same screen-space layout as `MISSILE_MARK`.
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with the live cursor and map projection
 /// owned by the game thread. The native projection takes only a mod-owned point.
 pub(super) unsafe fn draw_targeting_arrow(mut origin: [f32; 2]) {
-    // Input_HandleMouseMove (0x140187260) keeps this cursor body's position centered on the view.
-    let cursor: usize = read(CURSOR_BODY);
-    if !plausible(cursor) {
-        return;
-    }
-    let Some([cursor_x, cursor_y]) = rd::<[f32; 2]>(cursor + offset_of!(Body, position_x)) else {
+    let Some(tip) = cursor_tip() else {
         return;
     };
-    let [center_x, center_y]: [f32; 2] = read(VIEW_CENTER);
-    let tip = [cursor_x + center_x, cursor_y + center_y];
 
     // Match Gfx_DrawWorldLine's campaign projection (0x140248d02), then keep the
     // arrowhead's size in screen pixels, as in the native MISSILE_MARK pass (0x1401522c2).
