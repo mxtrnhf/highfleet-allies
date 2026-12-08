@@ -1,3 +1,15 @@
+# 0.3.55
+
+- The calculated damage removes the parts it destroys again, so a bombarded ship comes back with
+  missing chunks instead of a hull painted red. v0.3.53/0.3.54 wrote the simulated health and left
+  zero-HP parts in the record: the 2026-12-08 23:25 raid logged `63/63 part HP written (55 at zero)`
+  on a ship whose layout was already correct. The earlier revisions' outcome is restored — surviving
+  parts keep their reduced health, and a part that reached zero goes through the native non-explosive
+  kill slot (`Body_Kill` → `Node_KillSelf` → `KillAndQueueDead` with the delete flag, which detaches
+  it from its master before queueing). The walk writes surviving parts first and stops as soon as the
+  ship itself is gone, as the old commit did.
+- The calculated-damage log line reports `N parts removed` instead of `N at zero`.
+
 # 0.3.54
 
 - The calculated damage is local again. v0.3.53 positioned the copied parts from each part's raw

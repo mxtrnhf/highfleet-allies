@@ -208,9 +208,9 @@ part counts and HP; a template can lose parts and still show 100% HP.
   earlier revisions used — a part's raw shape centre is its own origin, so using it
   collapses the layout and one blast then damages the whole hull. The
   simulated part health is written to the campaign record with the garrison's
-  unload opt-out set first; parts that reach zero health stay in the record at
-  zero instead of going through the native kill path, which queues a body on the
-  dead-node list that is only collected in a tactical scene. The pass logs one
+  unload opt-out set first, and a part that reached zero health is removed through
+  the native non-explosive kill slot the earlier revisions used, so the ship comes
+  back with missing chunks rather than a red hull. The pass logs one
   line per ship with its hull size, resolved shells, simulated hits, destroyed
   parts, hull HP lost and written part health.
 

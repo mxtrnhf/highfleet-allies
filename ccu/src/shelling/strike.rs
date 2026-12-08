@@ -49,6 +49,9 @@ const HE_EXPLOSIVE_POWER: f32 = 82.0;
 const MAX_HP_PER_IMPACT: f32 = 290.0;
 const SHADOW_BINS: usize = 360;
 const ARMOUR_CATEGORY: u32 = 0x02;
+/// `Body_Kill`: the native non-explosive removal slot the earlier revisions used for a part that
+/// reached zero health.
+const KILL_SLOT: usize = 0x48;
 
 /// Stock missile staging calls this at 0x14011471e, before building side A.
 const EXPAND_FLEET_SHIPS: usize = 0x1_400f_9460;
@@ -472,17 +475,20 @@ impl CalculatedDamage {
         })
     }
 
-    /// Write the simulated HP back to the campaign record.
+    /// Write the simulated HP back to the campaign record and remove the parts it destroyed.
     ///
-    /// Zero-HP parts are left in place with zero health rather than removed through the native
-    /// kill path: that path queues the body on the global dead-node list, which is collected in
-    /// the tactical scene and asserts on a node that still has a master.
+    /// This is the earlier revisions' outcome: surviving parts keep their reduced health and a
+    /// part that reached zero is removed through its own native kill slot, so the barrage leaves
+    /// missing chunks instead of a hull that is merely painted red. That slot (`Body_Kill` →
+    /// `Node_KillSelf` → `KillAndQueueDead` with the delete flag) detaches the part from its
+    /// master before queueing it, which is what the dead-node collector requires.
     ///
     /// # Safety
     /// Called on the game thread with the campaign back from the raid. Every part is revalidated
-    /// against the ship's current part list before its scalar health field is written.
+    /// against the ship's current part list before its health is written or it is killed, and the
+    /// walk stops as soon as the ship itself is gone.
     pub(super) unsafe fn commit(&self) -> (usize, usize, usize) {
-        let changes: Vec<_> = self
+        let mut changes: Vec<_> = self
             .parts
             .iter()
             .filter(|part| part.health < part.health_before)
@@ -503,7 +509,9 @@ impl CalculatedDamage {
         preserve_garrison_damage(ship);
         let mut native_parts = creature_parts(ship);
         native_parts.sort_unstable();
-        let (mut changed, mut zeroed) = (0, 0);
+        // Surviving parts first: a kill may take the ship's hierarchy with it.
+        changes.sort_unstable_by_key(|part| part.health == 0.0);
+        let (mut changed, mut removed) = (0, 0);
         for impact in changes {
             let part = impact.address;
             if native_parts.binary_search(&part).is_err()
@@ -512,18 +520,44 @@ impl CalculatedDamage {
             {
                 continue;
             }
-            let health_address = part + offset_of!(Body, health);
-            let current = read::<f32>(health_address);
-            if !current.is_finite() || impact.health >= current {
-                continue;
+            if write_part_health(part, impact.health) {
+                changed += 1;
+                removed += usize::from(impact.health <= 0.0);
             }
-            // SAFETY: a scalar field of a live game-owned Body, revalidated against its ship above.
-            (health_address as *mut f32).write_unaligned(impact.health);
-            changed += 1;
-            zeroed += usize::from(impact.health <= 0.0);
+            // The native kill queues dead nodes and may invalidate the ship hierarchy. Do not
+            // touch more saved part addresses once the defender itself is gone.
+            if !is_ship(ship) || !crate::native::live_ship(ship) {
+                break;
+            }
         }
-        (planned, changed, zeroed)
+        (planned, changed, removed)
     }
+}
+
+/// Transfer one simulated HP value. Zero uses the native non-explosive kill path: the blast has
+/// already been simulated, so this must not start a second secondary explosion.
+unsafe fn write_part_health(part: usize, after: f32) -> bool {
+    let health_address = part + offset_of!(Body, health);
+    let health = read::<f32>(health_address);
+    if !health.is_finite() || after >= health {
+        return false;
+    }
+    if after == 0.0 {
+        let vtable = read::<usize>(part);
+        let Some(entry) = rd::<usize>(vtable.saturating_add(KILL_SLOT)).filter(|&entry| entry != 0)
+        else {
+            return false;
+        };
+        // SAFETY: this live Body is removed through its own native lifecycle. The slot detaches
+        // it from its master and queues dead-node collection; it never transfers ownership to Rust.
+        let kill: unsafe extern "C" fn(usize) = std::mem::transmute(entry);
+        (health_address as *mut f32).write_unaligned(after);
+        kill(part);
+    } else {
+        // SAFETY: a scalar field of a live game-owned Body, revalidated against its ship.
+        (health_address as *mut f32).write_unaligned(after);
+    }
+    true
 }
 
 fn relative([x, y]: Point, [ox, oy]: Point) -> Point {

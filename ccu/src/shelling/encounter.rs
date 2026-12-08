@@ -1422,9 +1422,9 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
             destroyed += report.destroyed;
             hull_hp_lost += report.hull_hp_lost;
         }
-        let (planned, changed, zeroed) = damage.commit();
+        let (planned, changed, removed) = damage.commit();
         log::info!(
-            "CCU: shelling calculated damage: ship {id}, hull {size:.1} m, layout {extent_x:.1}x{extent_y:.1}, {count} shells, {hits} hits simulated, {destroyed} parts destroyed, {hull_hp_lost:.0} hull HP lost, {changed}/{planned} part HP written ({zeroed} at zero)",
+            "CCU: shelling calculated damage: ship {id}, hull {size:.1} m, layout {extent_x:.1}x{extent_y:.1}, {count} shells, {hits} hits simulated, {destroyed} parts destroyed, {hull_hp_lost:.0} hull HP lost, {changed}/{planned} part HP written, {removed} parts removed",
         );
     }
 }
