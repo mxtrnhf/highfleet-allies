@@ -387,10 +387,11 @@ unsafe extern "C" fn on_body_transform(body: usize, frame: i32, caller: usize) {
     }
     // `VideoTask_RenderMapScene` calls `Body_UpdateRenderTransform` BEFORE setting `floatParam1`
     // (`0x14030d31d` / `0x14030d33a`) for the cursor, so the previous HUD element's queued quads
-    // and its `+0x954` shader float are still live here. Flush the prior batch, reset `floatParam1`
-    // to 1.0 for our sprites, draw, and flush again before the game sets the cursor's own float.
+    // and its `+0x954` shader lightness are still live here. Flush the prior batch, reset
+    // `floatParam1` to 0.0 (normal unhighlighted shading) for our sprites, draw, and flush again
+    // before the game sets the cursor's own float.
     flush_d3d();
-    set_map_shader_float(1.0);
+    set_map_shader_float(0.0);
     draw_sprites();
     flush_d3d();
 }

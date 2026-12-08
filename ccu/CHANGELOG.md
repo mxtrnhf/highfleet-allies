@@ -1,3 +1,9 @@
+# 0.3.57
+
+- Fixed `map_overlay` shading: `floatParam1` (`+0x1c0` on the map HUD shaders) is a lightness
+  boost whose neutral value is `0.0`, not `1.0`. Resetting it to `0.0` restores normal panel
+  shading while still keeping the overlay from inheriting a previous HUD element's highlight.
+
 # 0.3.56
 
 - Stopped CCU's strategic-map overlay (`map_overlay`) from flickering: `on_body_transform` now
