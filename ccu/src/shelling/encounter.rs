@@ -82,6 +82,13 @@ const OPAQUE_STATE: i32 = 3;
 const CREATURE_BOUNDS_WIDTH: usize = 0x1848;
 const CREATURE_BOUNDS_HEIGHT: usize = 0x184c;
 const _: () = assert!(CREATURE_BOUNDS_HEIGHT + size_of::<f32>() <= size_of::<Creature>());
+/// Level arena bounds (`lvlHighXHighY` = `0x1403c2bc0`, `lvlLowXLowY` = `0x1403c2bc8`).
+/// `SCR_MISSILE_SpawnDefenders` places the 4th defender (`i = 3`) only 200 units inside the arena
+/// edge (`2000 - 3 * 600`), so a slanted shell origin can otherwise land outside the level bounds
+/// and be despawned on its first physics tick.
+const LEVEL_HIGH_XY: usize = 0x1_403c_2bc0;
+const LEVEL_LOW_XY: usize = 0x1_403c_2bc8;
+const LEVEL_BOUND_MARGIN: f32 = 64.0;
 const MAX_DEFENDERS: usize = 4; // Native setup limit.
 const MAX_GROUND_ROUNDS: u32 = 180;
 const WIDE_MISS_INTERVAL: u32 = 10;
@@ -1234,9 +1241,20 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
         return false;
     }
     let sideways = (raid.sample() as f32 - 0.5) * 2.0 * SHELL_SPAWN_SCATTER;
-    let origin = [target[0] + offset_x * (rise / -offset_y) + sideways, top];
-    // At the engine's shell speed ceiling; the native speed jitter only delays a shell.
-    let flight = descent_seconds(top, target, raid.incoming_direction);
+    let mut origin = [target[0] + offset_x * (rise / -offset_y) + sideways, top];
+    // Keep the spawn point inside the live level arena bounds so the engine never despawns shells
+    // aimed at an edge-mounted defender (e.g. defender slot 3, spawned 200 units from the wall).
+    let [low_x, low_y]: [f32; 2] = read(LEVEL_LOW_XY);
+    let [high_x, _high_y]: [f32; 2] = read(LEVEL_HIGH_XY);
+    if low_x.is_finite() && high_x.is_finite() && high_x - low_x > 2.0 * LEVEL_BOUND_MARGIN {
+        origin[0] = origin[0].clamp(low_x + LEVEL_BOUND_MARGIN, high_x - LEVEL_BOUND_MARGIN);
+    }
+    if low_y.is_finite() && low_y + LEVEL_BOUND_MARGIN < target[1] - 200.0 {
+        origin[1] = origin[1].max(low_y + LEVEL_BOUND_MARGIN);
+    }
+    // At the engine's shell speed ceiling, measured from the actual clamped entry point.
+    let path = f64::from((target[0] - origin[0]).hypot(target[1] - origin[1]));
+    let flight = (path / SHELL_MAX_SPEED).clamp(FLIGHT_SECONDS_MIN, FLIGHT_SECONDS_MAX);
     // The shell is spent either way, so a failed spawn can never stall the barrage.
     raid.shells[index] -= 1;
     raid.last_target = Some(index);

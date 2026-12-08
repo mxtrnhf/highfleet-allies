@@ -1,3 +1,13 @@
+# 0.3.58
+
+- Fixed shells vanishing when aimed at the 4th defender in `Missile.seria`:
+  `SCR_MISSILE_SpawnDefenders` (`0x1402d45c0`) places slot 3 only 200 units inside the arena edge
+  (`2000 - 3 * 600`), so a slanted shell entry point landed outside `lvlLowXLowY..lvlHighXHighY`
+  (`0x1403c2bc8` / `0x1403c2bc0`) and was immediately despawned on its first physics tick (in the
+  2026-12-09 00:03 raid, all 34 shells aimed at `Gladiator MRL` vanished with 0 HP dealt).
+  `spawn_real_shell` now clamps its entry origin inside the live level bounds with a 64-unit margin
+  and computes flight time from the actual clamped path length.
+
 # 0.3.57
 
 - Fixed `map_overlay` shading: `floatParam1` (`+0x1c0` on the map HUD shaders) is a lightness
