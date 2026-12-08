@@ -73,13 +73,16 @@ pub(crate) fn configure_shelling(enabled: bool) {
     SHELLING_SOUNDS.store(enabled, Ordering::Relaxed);
 }
 
-/// Let both concurrently played cues finish before the first barrel fires.
-pub(crate) fn shelling_prelude_ms() -> u64 {
+/// The single rangefinding round that opens a barrage the moment FIRE is pressed, before the
+/// servo wind-up and the crew acknowledgement.
+pub(crate) unsafe fn shelling_ranging_shot(weight: u32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
-        // Stock servo is 4.484 s at unity pitch (4.671 s at our 0.96 pitch).
-        4_750
-    } else {
-        0
+        let volume = SHELL_VOLUME + 12.0 * (weight.min(48) as f32 / 48.0);
+        play_sfx(
+            SND_SHELL[pick(SND_SHELL.len())],
+            volume,
+            "shelling rangefinding round",
+        );
     }
 }
 

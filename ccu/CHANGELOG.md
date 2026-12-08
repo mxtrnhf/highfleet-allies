@@ -1,3 +1,15 @@
+# 0.3.51
+
+- Firing starts the moment FIRE is pressed: the barrage's map visualization begins on the click
+  instead of after the 4.75 s wind-up prelude. One rangefinding `shell_out_big_far_01..04` round
+  plays first, then the turret servo and the crew radio acknowledgement together. After a 1.5 s
+  pause the previous sequence resumes (heavy opening report, per-barrel volley, bursts).
+- Strategic-map shells are plain dots instead of a tracer with a cross-shaped centre.
+- Strategic-map impacts are shockwaves: one ring that expands from the landing point and fades,
+  drawn with the same `Gfx_DrawCircleClipped` primitive the game uses for its missile launch radius.
+  Only the rounds that had a visible dot leave a ring, so no shockwave appears before the shell it
+  belongs to has reached the city.
+
 # 0.3.50
 
 - The shell icon moves 10 px left: centre (1481.75, 296) instead of (1491.75, 296).

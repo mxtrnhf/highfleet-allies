@@ -126,6 +126,8 @@ const SOUND_JITTER_MS: usize = 1_000;
 const OPENING_SHOT_GAP_MS: u64 = 85;
 /// Pause between the single loud opening report and the per-barrel volley.
 const LOUD_SHOT_DELAY_MS: u64 = 1_500;
+/// Pause between the rangefinding round that opens the barrage and the rest of its reports.
+const RANGING_PAUSE_MS: u64 = 1_500;
 // Center-origin 1920×1080 cockpit coordinates. The label stays right-aligned
 // above the map's coordinate readout; FIRE and CANCEL sit to its left.
 const BUTTON_RIGHT: f32 = 407.0;
@@ -696,6 +698,40 @@ fn countdown_text(seconds: f64) -> String {
     }
 }
 
+/// Starts the barrage's map visualization: the firing plan, its resolved hits and its per-round
+/// flight all begin at `clock`. FIRE calls this immediately, so shells leave the battery on the
+/// press; the tick keeps a fallback for a barrage whose clock was not usable at that moment.
+///
+/// # Safety
+/// Called on the game thread for the current barrage. `visual::begin` only copies the coordinates
+/// and hit indices it is given.
+unsafe fn begin_firing(barrage: &mut Barrage, clock: f64) {
+    let effective = estimate::effective_rounds(barrage.seed, barrage.rounds, barrage.hit_chance);
+    barrage.effective_hits = effective.len() as u32;
+    barrage.start_clock = Some(clock);
+    let battery = &barrage.battery;
+    log::info!(
+        "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits (x{:.2} fire control) at {:?}",
+        barrage.firing_seconds / 60.0,
+        barrage.rounds, battery.mounts, battery.barrels,
+        f64::from(barrage.rounds) * barrage.hit_chance,
+        barrage.hit_multiplier, barrage.city,
+    );
+    visual::begin(
+        barrage.origin,
+        barrage.city,
+        clock,
+        barrage.firing_seconds,
+        visual::Composition::new(
+            battery.mounts,
+            barrage.rounds,
+            battery.sound_weight,
+            barrage.firing_seconds,
+        ),
+        effective,
+    );
+}
+
 /// A live Creature view: a ship property in a fleet can also point at a map missile,
 /// which must never reach part traversal or `CalculateStats`.
 ///
@@ -909,31 +945,7 @@ pub(crate) unsafe fn tick() {
             && clock.is_finite()
             && wall_now >= barrage.next_report
         {
-            let battery = &barrage.battery;
-            let effective =
-                estimate::effective_rounds(barrage.seed, barrage.rounds, barrage.hit_chance);
-            barrage.effective_hits = effective.len() as u32;
-            barrage.start_clock = Some(clock);
-            log::info!(
-                "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits (x{:.2} fire control) at {:?}",
-                barrage.firing_seconds / 60.0,
-                barrage.rounds, battery.mounts, battery.barrels,
-                f64::from(barrage.rounds) * barrage.hit_chance,
-                barrage.hit_multiplier, barrage.city,
-            );
-            visual::begin(
-                barrage.origin,
-                barrage.city,
-                clock,
-                barrage.firing_seconds,
-                visual::Composition::new(
-                    battery.mounts,
-                    barrage.rounds,
-                    battery.sound_weight,
-                    barrage.firing_seconds,
-                ),
-                effective,
-            );
+            begin_firing(barrage, clock);
         }
         if !charge_launched(barrage, clock) {
             menu.barrage = None;
@@ -1515,7 +1527,8 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             ^ u64::from(city[0].to_bits()).rotate_left(32)
             ^ u64::from(city[1].to_bits()).rotate_left(47);
         let opening_reports_left = fleet.battery.barrels;
-        menu.barrage = Some(Barrage {
+        let weight = fleet.battery.sound_weight;
+        let mut barrage = Barrage {
             fleet: fleet.identity,
             profile,
             origin: fleet.position,
@@ -1529,15 +1542,21 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             hit_multiplier,
             hit_chance,
             effective_hits: 0,
-            next_report: Instant::now() + WallDuration::from_millis(sound::shelling_prelude_ms()),
+            // One rangefinding round opens the barrage; the loud report and the
+            // per-barrel volley resume after the pause.
+            next_report: Instant::now() + WallDuration::from_millis(RANGING_PAUSE_MS),
             loud_report_pending: true,
             opening_reports_left,
             burst_reports_left: 0,
             seed,
             city,
-        });
+        };
+        // Firing starts on the press itself: no wind-up delay before the first shell leaves.
+        begin_firing(&mut barrage, clock);
+        menu.barrage = Some(barrage);
         drop(menu);
         // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
+        sound::shelling_ranging_shot(weight);
         sound::shelling_windup();
         sound::shelling_radio_fire();
         return true;

@@ -175,22 +175,25 @@ part counts and HP; a template can lose parts and still show 100% HP.
 - Barrage time uses the campaign clock (`hourCount_`, `0x143a119c8`), so time
   compression advances the countdown. Leaving the map early or aborting discards
   the barrage; no delayed normal-combat hit remains.
-- FIRE starts the turret servo and localized crew acknowledgement together.
-  Once both enabled cues finish, one heavy `shell_out_big_far` report opens the
-  barrage. After a 1.5-second pause, one random `shell_out_big_far_01..04`
-  report plays per working barrel (one for the 1-180, two for the Sarmat, and
-  six for the Squall) in quick succession. Bursts of two to five big-far cannon
-  reports with stock clipped transients follow every 6.8–7.8 seconds while the
-  firing fleet is selected. CCU uses its own stock sound cues independently of
-  the Allies `ally_sounds` setting.
+- FIRE starts the barrage on the press itself: one rangefinding
+  `shell_out_big_far_01..04` round plays first, then the turret servo and the
+  localized crew acknowledgement together. After a 1.5-second pause one heavy
+  `shell_out_big_far` report opens the barrage. After another 1.5-second pause,
+  one random `shell_out_big_far_01..04` report plays per working barrel (one for
+  the 1-180, two for the Sarmat, and six for the Squall) in quick succession.
+  Bursts of two to five big-far cannon reports with stock clipped transients
+  follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
+  own stock sound cues independently of the Allies `ally_sounds` setting.
 - Map visualization uses the native `Gfx_DrawWorldLine` primitive on the M11
-  seam, not text glyphs. Each visible shell is a bright short tracer with a
-  cross-shaped centre. Dots keep travelling when another fleet is selected and
-  follow the battery's launch cadence. At high cadence up to 24 airborne rounds
-  are sampled by a fixed per-barrage stride, so a dot keeps its identity through
-  impact instead of jumping as the sampling window moves. Small pale bursts are
-  misses and larger orange bursts are effective hits. The visual fade does not
-  hold up tactical resolution.
+  seam, not text glyphs. Each visible shell is a plain dot. Dots keep travelling
+  when another fleet is selected and follow the battery's launch cadence. At high
+  cadence up to 24 airborne rounds are sampled by a fixed per-barrage stride, so
+  a dot keeps its identity through impact instead of jumping as the sampling
+  window moves. A landed round leaves a shockwave: one `Gfx_DrawCircleClipped`
+  ring that expands from the landing point and fades, small and pale for a miss
+  and larger and orange for an effective hit. Only the rounds that had a dot on
+  the map leave a ring, so every shockwave belongs to a shell the player watched
+  arrive. The visual fade does not hold up tactical resolution.
 
 ## Native integration (Steam 1.163)
 

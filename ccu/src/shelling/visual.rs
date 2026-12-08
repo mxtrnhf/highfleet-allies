@@ -70,9 +70,19 @@ const BURST_FRACTION: f64 = 0.06;
 const MIN_BURST_SECONDS: f64 = 15.0;
 /// Give the last bursts a visible fade even when the final campaign tick jumps.
 const BURST_TAIL: Duration = Duration::from_millis(650);
-const SHELL_LENGTH_WORLD: f32 = 2.8;
-const SHELL_CROSS_WORLD: f32 = 1.8;
+/// A shell is a plain dot: a world segment short enough to vanish into the quad's screen-space
+/// width, so the round reads as a point at every map zoom.
+const SHELL_DOT_WORLD: f32 = 0.2;
+const SHELL_DOT_WIDTH: f32 = 5.0;
 const SHELL_COLOR: u32 = 0xffff_f2a0;
+/// Shockwave rings expand from this fraction of their final radius to the full one as the burst
+/// ages, so a landing reads as a wave leaving the city rather than a static mark.
+const SHOCKWAVE_START: f32 = 0.35;
+/// Final screen radius of an effective hit's shockwave, before the cannon's burst scale.
+const SHOCKWAVE_HIT_PX: f32 = 16.0;
+/// Final screen radius of a miss's shockwave, before the cannon's burst scale.
+const SHOCKWAVE_MISS_PX: f32 = 8.0;
+const SHOCKWAVE_WIDTH: i32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -319,13 +329,13 @@ pub fn sample_frame(plan: &Plan, elapsed: f64) -> Frame {
         return frame;
     }
     frame.cannon = plan.cannon;
+    // Pin the visible subset to whole-barrage indices. A sliding stride/phase
+    // swaps dots out mid-flight and looks like sparkles instead of movement.
+    let stride = plan.tracer_stride;
     let last_index = plan.last_launched(elapsed);
     let first_index =
         (((elapsed - plan.flight_seconds) / plan.period_seconds).floor() as i64 + 1).max(0) as u32;
     if first_index <= last_index {
-        // Pin the visible subset to whole-barrage indices. A sliding stride/phase
-        // swaps dots out mid-flight and looks like sparkles instead of movement.
-        let stride = plan.tracer_stride;
         let first_visible = first_index.div_ceil(stride) * stride;
         for index in (first_visible..=last_index).step_by(stride as usize) {
             let since_launch = elapsed - plan.launch_time(index);
@@ -367,6 +377,16 @@ pub fn sample_frame(plan: &Plan, elapsed: f64) -> Frame {
                 break;
             }
             let index = newest - step;
+            // Only the rounds that had a dot on the map leave a shockwave: a burst belongs to the
+            // shell the player watched arrive, never to one of the unsampled rounds in between.
+            if index % u64::from(stride) != 0
+                || plan
+                    .tracer_origins
+                    .get((index / u64::from(stride)) as usize)
+                    .is_none()
+            {
+                continue;
+            }
             let age = elapsed - plan.launch_time(index as u32) - plan.flight_seconds;
             if !(0.0..=plan.burst_lifetime).contains(&age) {
                 continue;
@@ -459,17 +479,13 @@ fn sample(clock: f64, origin: Option<[f32; 2]>) -> bool {
     tail < 1.0
 }
 
-/// Draws the shelling radius around a screen centre the way the game draws its strategic missile
-/// launch radius: one `Gfx_DrawCircleClipped` call, zoom-scaled, red while the target is out of
-/// reach and white once it is inside.
+/// Submits one native circle around a screen-space centre, built from the same zoom-scaled,
+/// unclipped `Gfx_DrawCircleClipped` segments the game uses for its missile launch radius.
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam. The native call writes only the mod-owned
 /// points it is given.
-pub(super) unsafe fn draw_range_ring(centre: [f32; 2], radius: f32, in_range: bool) {
-    if !radius.is_finite() || radius <= 0.0 {
-        return;
-    }
+unsafe fn screen_circle(centre: [f32; 2], radius: f32, color: u32, width: i32) {
     let draw: unsafe extern "win64" fn(
         *const f32,
         f32,
@@ -486,18 +502,56 @@ pub(super) unsafe fn draw_range_ring(centre: [f32; 2], radius: f32, in_range: bo
     draw(
         centre.as_ptr(),
         radius,
+        color,
+        1,
+        0,
+        RING_STYLE,
+        width,
+        clip_min.as_ptr(),
+        clip_max.as_ptr(),
+    );
+}
+
+/// Draws the shelling radius around a screen centre the way the game draws its strategic missile
+/// launch radius: one `Gfx_DrawCircleClipped` call, zoom-scaled, red while the target is out of
+/// reach and white once it is inside.
+///
+/// # Safety
+/// Call only on the Steam 1.163 campaign render seam. The native call writes only the mod-owned
+/// points it is given.
+pub(super) unsafe fn draw_range_ring(centre: [f32; 2], radius: f32, in_range: bool) {
+    if !radius.is_finite() || radius <= 0.0 {
+        return;
+    }
+    screen_circle(
+        centre,
+        radius,
         if in_range {
             RING_IN_RANGE
         } else {
             RING_OUT_OF_RANGE
         },
-        1,
-        0,
-        RING_STYLE,
         RING_WIDTH,
-        clip_min.as_ptr(),
-        clip_max.as_ptr(),
     );
+}
+
+/// The campaign map's own world-to-screen projection for one point, as `Gfx_DrawWorldLine` applies
+/// it (`0x140248d02`).
+///
+/// # Safety
+/// Call on the game thread; the projection takes only the mod-owned point it is given and reads the
+/// fixed 1.163 zoom mode.
+unsafe fn project(point: [f32; 2]) -> [f32; 2] {
+    let mut point = point;
+    let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
+        std::mem::transmute(WORLD_TO_SCREEN);
+    let scale = if read::<i32>(MAP_ZOOM_MODE) == 1 {
+        1.3
+    } else {
+        1.0
+    };
+    project(&mut point, false, scale);
+    point
 }
 
 /// Submits one native world-space line. Width and colour are screen-space HGE quad properties.
@@ -553,18 +607,10 @@ pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
 /// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
 /// this callback.
 pub(super) unsafe fn ring_centre(fleet: usize) -> Option<[f32; 2]> {
-    let mut point = match drawn_fleet_position(fleet) {
+    let point = project(match drawn_fleet_position(fleet) {
         Some(drawn) => drawn,
         None => rd::<[f32; 2]>(fleet + FLEET_POSITION)?,
-    };
-    let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
-        std::mem::transmute(WORLD_TO_SCREEN);
-    let scale = if read::<i32>(MAP_ZOOM_MODE) == 1 {
-        1.3
-    } else {
-        1.0
-    };
-    project(&mut point, false, scale);
+    });
     point.iter().all(|value| value.is_finite()).then_some(point)
 }
 
@@ -602,21 +648,14 @@ pub(super) unsafe fn cursor_tip() -> Option<[f32; 2]> {
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with the live cursor and map projection
 /// owned by the game thread. The native projection takes only a mod-owned point.
-pub(super) unsafe fn draw_targeting_arrow(mut origin: [f32; 2]) {
+pub(super) unsafe fn draw_targeting_arrow(origin: [f32; 2]) {
     let Some(tip) = cursor_tip() else {
         return;
     };
 
     // Match Gfx_DrawWorldLine's campaign projection (0x140248d02), then keep the
     // arrowhead's size in screen pixels, as in the native MISSILE_MARK pass (0x1401522c2).
-    let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
-        std::mem::transmute(WORLD_TO_SCREEN);
-    let scale = if read::<i32>(MAP_ZOOM_MODE) == 1 {
-        1.3
-    } else {
-        1.0
-    };
-    project(&mut origin, false, scale);
+    let origin = project(origin);
 
     let dx = tip[0] - origin[0];
     let dy = tip[1] - origin[1];
@@ -647,6 +686,8 @@ pub(super) unsafe fn draw_targeting_arrow(mut origin: [f32; 2]) {
     }
 }
 
+/// Draws each airborne round as a single dot. The segment is far shorter than the quad's
+/// screen-space width, so the shell reads as a point instead of a tracer or a cross.
 unsafe fn draw_shells(frame: &Frame) {
     for shell in frame.shells.iter().take(frame.shell_count) {
         let direction = [shell.rotation.cos(), shell.rotation.sin()];
@@ -659,39 +700,32 @@ unsafe fn draw_shells(frame: &Frame) {
             shell.world[1] + side[1] * spread - arc,
         ];
         world_line(
-            [
-                center[0] - direction[0] * SHELL_LENGTH_WORLD,
-                center[1] - direction[1] * SHELL_LENGTH_WORLD,
-            ],
-            [
-                center[0] + direction[0] * SHELL_LENGTH_WORLD,
-                center[1] + direction[1] * SHELL_LENGTH_WORLD,
-            ],
-            4.5,
-            SHELL_COLOR,
-        );
-        world_line(
-            [
-                center[0] - side[0] * SHELL_CROSS_WORLD,
-                center[1] - side[1] * SHELL_CROSS_WORLD,
-            ],
-            [
-                center[0] + side[0] * SHELL_CROSS_WORLD,
-                center[1] + side[1] * SHELL_CROSS_WORLD,
-            ],
-            2.5,
+            center,
+            [center[0] + SHELL_DOT_WORLD, center[1]],
+            SHELL_DOT_WIDTH,
             SHELL_COLOR,
         );
     }
 }
 
+/// Draws each landed round as a shockwave: one ring that expands from the landing point and fades.
+/// The circle primitive takes a screen centre and scales its radius by the map's zoom multiplier,
+/// so a screen-pixel radius is divided by that multiplier here.
 unsafe fn draw_impacts(frame: &Frame) {
+    let zoom_scale: f32 = read(MAP_ZOOM_SCALE);
+    if !zoom_scale.is_finite() || zoom_scale <= 0.0 {
+        return;
+    }
     for impact in frame.impacts.iter().take(frame.impact_count) {
-        let center = [
+        let centre = project([
             impact.world[0] + impact.scatter[0],
             impact.world[1] + impact.scatter[1],
-        ];
-        let fade = (1.0 - impact.age_fraction).clamp(0.2, 1.0);
+        ]);
+        if !centre.iter().all(|value| value.is_finite()) {
+            continue;
+        }
+        let age = impact.age_fraction.clamp(0.0, 1.0);
+        let fade = (1.0 - age).clamp(0.2, 1.0);
         let alpha = (fade * if impact.effective { 255.0 } else { 120.0 }) as u32;
         let color = (alpha << 24)
             | if impact.effective {
@@ -699,21 +733,14 @@ unsafe fn draw_impacts(frame: &Frame) {
             } else {
                 0x00ff_d0a0
             };
-        let radius = frame.cannon.burst_scale()
-            * if impact.effective { 5.0 } else { 2.5 }
-            * (0.8 + impact.age_fraction.clamp(0.0, 1.0));
-        world_line(
-            [center[0] - radius, center[1]],
-            [center[0] + radius, center[1]],
-            if impact.effective { 4.0 } else { 2.0 },
-            color,
-        );
-        world_line(
-            [center[0], center[1] - radius],
-            [center[0], center[1] + radius],
-            if impact.effective { 4.0 } else { 2.0 },
-            color,
-        );
+        let radius_px = frame.cannon.burst_scale()
+            * if impact.effective {
+                SHOCKWAVE_HIT_PX
+            } else {
+                SHOCKWAVE_MISS_PX
+            }
+            * (SHOCKWAVE_START + age * (1.0 - SHOCKWAVE_START));
+        screen_circle(centre, radius_px / zoom_scale, color, SHOCKWAVE_WIDTH);
     }
 }
 
