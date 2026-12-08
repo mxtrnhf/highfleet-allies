@@ -1,3 +1,9 @@
+# 0.3.52
+
+- Strategic-map shells are a round filled dot, drawn with the same `Gfx_DrawCircleClipped` primitive
+  as the impact rings: a 2 px radius whose stroke (4 px) is wider than the ring's diameter, so the
+  segments close into a disc. v0.3.51's dot was still a line quad, not a circle.
+
 # 0.3.51
 
 - Firing starts the moment FIRE is pressed: the barrage's map visualization begins on the click

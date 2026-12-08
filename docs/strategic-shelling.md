@@ -185,7 +185,9 @@ part counts and HP; a template can lose parts and still show 100% HP.
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
 - Map visualization uses the native `Gfx_DrawWorldLine` primitive on the M11
-  seam, not text glyphs. Each visible shell is a plain dot. Dots keep travelling
+  seam, not text glyphs. Each visible shell is one filled circle — a dot — drawn with
+  `Gfx_DrawCircleClipped` at a 2 px radius with a 4 px stroke, so the ring's segments
+  close into a disc. Dots keep travelling
   when another fleet is selected and follow the battery's launch cadence. At high
   cadence up to 24 airborne rounds are sampled by a fixed per-barrage stride, so
   a dot keeps its identity through impact instead of jumping as the sampling

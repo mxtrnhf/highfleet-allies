@@ -2,9 +2,10 @@
 //!
 //! The campaign firing plan supplies the effective-hit results. This module only displays them.
 //!
-//! Drawing uses the game's native `Gfx_DrawWorldLine` (`0x140248ba0`) in world-coordinate mode.
-//! The earlier font-marker overlay submitted no visible geometry on the campaign map. Native world
-//! lines perform the game's own campaign projection and clipping and need no font or sprite state.
+//! Drawing uses the game's native `Gfx_DrawWorldLine` (`0x140248ba0`) in world-coordinate mode and
+//! its `Gfx_DrawCircleClipped` (`0x140244b00`) in screen-coordinate mode. The earlier font-marker
+//! overlay submitted no visible geometry on the campaign map. Native world lines perform the
+//! game's own campaign projection and clipping and need no font or sprite state.
 
 use std::{
     mem::offset_of,
@@ -70,10 +71,11 @@ const BURST_FRACTION: f64 = 0.06;
 const MIN_BURST_SECONDS: f64 = 15.0;
 /// Give the last bursts a visible fade even when the final campaign tick jumps.
 const BURST_TAIL: Duration = Duration::from_millis(650);
-/// A shell is a plain dot: a world segment short enough to vanish into the quad's screen-space
-/// width, so the round reads as a point at every map zoom.
-const SHELL_DOT_WORLD: f32 = 0.2;
-const SHELL_DOT_WIDTH: f32 = 5.0;
+/// A shell is a plain round dot: the circle primitive's stroke is wider than the ring's diameter,
+/// so its segments close into a filled disc instead of an outline. The radius is in screen pixels;
+/// the ring's own segment count bottoms out at six, which at this size reads as round.
+const SHELL_DOT_RADIUS_PX: f32 = 2.0;
+const SHELL_DOT_WIDTH: i32 = 4;
 const SHELL_COLOR: u32 = 0xffff_f2a0;
 /// Shockwave rings expand from this fraction of their final radius to the full one as the burst
 /// ages, so a landing reads as a wave leaving the city rather than a static mark.
@@ -686,24 +688,35 @@ pub(super) unsafe fn draw_targeting_arrow(origin: [f32; 2]) {
     }
 }
 
-/// Draws each airborne round as a single dot. The segment is far shorter than the quad's
-/// screen-space width, so the shell reads as a point instead of a tracer or a cross.
+/// Draws each airborne round as one filled circle: a dot, nothing else. The circle primitive takes
+/// a screen centre and scales its radius by the map's zoom multiplier, so the screen-pixel radius
+/// is divided by that multiplier here.
+///
+/// # Safety
+/// Call on the Steam 1.163 campaign render seam with the native line renderer live.
 unsafe fn draw_shells(frame: &Frame) {
+    let zoom_scale: f32 = read(MAP_ZOOM_SCALE);
+    if !zoom_scale.is_finite() || zoom_scale <= 0.0 {
+        return;
+    }
     for shell in frame.shells.iter().take(frame.shell_count) {
         let direction = [shell.rotation.cos(), shell.rotation.sin()];
         let side = [-direction[1], direction[0]];
         let curvature = (std::f32::consts::PI * shell.progress).sin();
         let spread = shell.spread * 0.35 * curvature;
         let arc = curvature * 1.5;
-        let center = [
+        let centre = project([
             shell.world[0] + side[0] * spread,
             shell.world[1] + side[1] * spread - arc,
-        ];
-        world_line(
-            center,
-            [center[0] + SHELL_DOT_WORLD, center[1]],
-            SHELL_DOT_WIDTH,
+        ]);
+        if !centre.iter().all(|value| value.is_finite()) {
+            continue;
+        }
+        screen_circle(
+            centre,
+            SHELL_DOT_RADIUS_PX / zoom_scale,
             SHELL_COLOR,
+            SHELL_DOT_WIDTH,
         );
     }
 }
