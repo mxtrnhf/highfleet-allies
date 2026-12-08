@@ -52,6 +52,10 @@ const ARMOUR_CATEGORY: u32 = 0x02;
 /// `Body_Kill`: the native non-explosive removal slot the earlier revisions used for a part that
 /// reached zero health.
 const KILL_SLOT: usize = 0x48;
+/// `Creature_CalculateStats(Creature*, bool bSetCreatureValues, bool bTestingEditorCraft)`:
+/// refreshes derived stats, part links and bounds after parts are damaged or removed.
+const CALCULATE_STATS: usize = 0x1_4007_fcf0;
+const MAX_PART_DEPTH: usize = 16;
 
 /// Stock missile staging calls this at 0x14011471e, before building side A.
 const EXPAND_FLEET_SHIPS: usize = 0x1_400f_9460;
@@ -488,7 +492,7 @@ impl CalculatedDamage {
     /// against the ship's current part list before its health is written or it is killed, and the
     /// walk stops as soon as the ship itself is gone.
     pub(super) unsafe fn commit(&self) -> (usize, usize, usize) {
-        let mut changes: Vec<_> = self
+        let changes: Vec<_> = self
             .parts
             .iter()
             .filter(|part| part.health < part.health_before)
@@ -509,10 +513,22 @@ impl CalculatedDamage {
         preserve_garrison_damage(ship);
         let mut native_parts = creature_parts(ship);
         native_parts.sort_unstable();
-        // Surviving parts first: a kill may take the ship's hierarchy with it.
-        changes.sort_unstable_by_key(|part| part.health == 0.0);
-        let (mut changed, mut removed) = (0, 0);
+        // Surviving parts first; then destroyed parts deepest-first (leaves before parents) so
+        // `KillAndQueueDead` (`0x1402805e0`) cannot recursively kill a parent's children before
+        // we process them or wipe out surviving children attached to a destroyed structural parent.
+        let mut surviving = Vec::new();
+        let mut destroyed = Vec::new();
         for impact in changes {
+            if impact.health > 0.0 {
+                surviving.push(impact);
+            } else {
+                destroyed.push((part_depth(ship, impact.address), impact));
+            }
+        }
+        destroyed.sort_unstable_by_key(|a| std::cmp::Reverse(a.0));
+
+        let (mut changed, mut removed) = (0, 0);
+        for impact in surviving {
             let part = impact.address;
             if native_parts.binary_search(&part).is_err()
                 || !is_targetable_module(ship, part)
@@ -520,29 +536,81 @@ impl CalculatedDamage {
             {
                 continue;
             }
-            if write_part_health(part, impact.health) {
+            if write_part_health(part, impact.health, false) {
                 changed += 1;
-                removed += usize::from(impact.health <= 0.0);
+            }
+        }
+        for (_, impact) in destroyed {
+            let part = impact.address;
+            if native_parts.binary_search(&part).is_err()
+                || !is_targetable_module(ship, part)
+                || read::<i64>(part + offset_of!(Node, id)) != impact.id
+            {
+                continue;
+            }
+            // If this part still owns surviving children in `Node::children`, zero its health
+            // without calling `Body_Kill`, which recursively kills every child in `+0x100`.
+            let kill_natively = !has_live_children(part);
+            if write_part_health(part, 0.0, kill_natively) {
+                changed += 1;
+                removed += usize::from(kill_natively);
             }
             // The native kill queues dead nodes and may invalidate the ship hierarchy. Do not
             // touch more saved part addresses once the defender itself is gone.
             if !is_ship(ship) || !crate::native::live_ship(ship) {
+                log::info!(
+                    "CCU: shelling calculated damage: ship {} became inactive after {changed}/{planned} part writes ({removed} removed)",
+                    self.ship_id,
+                );
                 break;
             }
+        }
+        if changed > 0 && is_ship(ship) && crate::native::live_ship(ship) {
+            // SAFETY: `ship` is a verified live campaign Creature on the game thread;
+            // `Creature_CalculateStats(ship, 1, 0)` refreshes derived stats and part links.
+            let calculate_stats: unsafe extern "win64" fn(usize, u8, u8) =
+                std::mem::transmute(CALCULATE_STATS);
+            calculate_stats(ship, 1, 0);
         }
         (planned, changed, removed)
     }
 }
 
-/// Transfer one simulated HP value. Zero uses the native non-explosive kill path: the blast has
-/// already been simulated, so this must not start a second secondary explosion.
-unsafe fn write_part_health(part: usize, after: f32) -> bool {
+/// Depth of `part` below `ship` in the `Node::master` hierarchy, bounded by `MAX_PART_DEPTH`.
+unsafe fn part_depth(ship: usize, part: usize) -> usize {
+    let mut depth = 0;
+    let mut current = part;
+    while depth < MAX_PART_DEPTH {
+        let Some(master) =
+            rd::<usize>(current + offset_of!(Node, master) + offset_of!(Link, target))
+        else {
+            break;
+        };
+        if master == 0 || master == ship || !plausible(master) {
+            break;
+        }
+        depth += 1;
+        current = master;
+    }
+    depth
+}
+
+/// True when `part` still has entries in its `Node::children` list.
+unsafe fn has_live_children(part: usize) -> bool {
+    rd::<usize>(part + offset_of!(Node, children) + offset_of!(SentinelList<usize>, length))
+        .is_some_and(|count| count > 0)
+}
+
+/// Transfer one simulated HP value. When `kill_natively` is true, zero uses the native
+/// non-explosive kill path: the blast has already been simulated, so this must not start a second
+/// secondary explosion.
+unsafe fn write_part_health(part: usize, after: f32, kill_natively: bool) -> bool {
     let health_address = part + offset_of!(Body, health);
     let health = read::<f32>(health_address);
     if !health.is_finite() || after >= health {
         return false;
     }
-    if after == 0.0 {
+    if after == 0.0 && kill_natively {
         let vtable = read::<usize>(part);
         let Some(entry) = rd::<usize>(vtable.saturating_add(KILL_SLOT)).filter(|&entry| entry != 0)
         else {

@@ -41,13 +41,20 @@ const DRAW_CIRCLE_CLIPPED: usize = 0x1_4024_4b00;
 /// `0x1403c11c4` when its zoom-scale flag is set. `ZOOM_LEVEL` (`0x1403c11cc`) is the mode int the
 /// projections test against 1.
 const MAP_ZOOM_SCALE: usize = 0x1_403c_11c4;
-/// The escadra's list of per-ship map bodies: the sentinel head at `+0x288`, walked by
-/// `UpdateStrategicFleet` at `0x140113c30` to call `MapShipBody_FollowRoute` on each node's `+0x10`.
+/// The escadra's list of per-ship map bodies: sentinel head at `+0x288`, count at `+0x290`,
+/// walked by `UpdateStrategicFleet` (`0x140113c30`) and `Player_GetAimPoint` (`0x1400f4fd0`).
 const FLEET_MAP_BODIES: usize = 0x288;
+const FLEET_MAP_BODY_COUNT: usize = 0x290;
 const LIST_NEXT: usize = 0x0;
 const LIST_DATA: usize = 0x10;
 /// `MapShipBody + 0x50`: the `Body` whose position `MapShipBody_FollowRoute` steers.
 const MAP_SHIP_BODY: usize = 0x50;
+/// `MapShipBody` grid cell coordinates; `Player_GetAimPoint` selects the lead `(0, 0)` entry.
+const MAP_SHIP_CELL_X: usize = 0x90;
+const MAP_SHIP_CELL_Y: usize = 0x94;
+/// Cached screen-space aim point read by `Player_GetAimPoint` (`0x1400f4fd0`) in high zoom.
+const MAP_SHIP_BODY_SCREEN_POS: usize = 0xa40;
+const MAX_MAP_BODIES: usize = 64;
 /// The escadra's own map position, the same `+0x150` the fleet icon body is moved to every frame.
 const FLEET_POSITION: usize = 0x150;
 /// The line style and width the missile radius uses: `style = 3`, `width = 5`, solid, zoom-scaled.
@@ -71,12 +78,11 @@ const BURST_FRACTION: f64 = 0.06;
 const MIN_BURST_SECONDS: f64 = 15.0;
 /// Give the last bursts a visible fade even when the final campaign tick jumps.
 const BURST_TAIL: Duration = Duration::from_millis(650);
-/// A shell is a filled round dot. `Gfx_DrawCircleClipped` draws a ring from straight segments and
-/// clamps its segment count to six below a 6 px radius, so one wide stroke turns into radial spokes
-/// — an asterisk. Concentric rings whose stroke is no wider than their own segments close into a
-/// disc instead. Radii are in screen pixels.
-const SHELL_DOT_RINGS_PX: [f32; 3] = [0.5, 2.0, 3.5];
-const SHELL_DOT_WIDTH: i32 = 2;
+/// A shell is a small filled round dot. `Gfx_DrawCircleClipped` draws a ring from straight
+/// segments and clamps its segment count to six below a 6 px radius, so concentric thin rings
+/// close into a compact ~3.4 px disc instead of an asterisk or oversized blob.
+const SHELL_DOT_RINGS_PX: [f32; 2] = [0.5, 1.2];
+const SHELL_DOT_WIDTH: i32 = 1;
 const SHELL_COLOR: u32 = 0xffff_f2a0;
 /// Shockwave rings expand from this fraction of their final radius to the full one as the burst
 /// ages, so a landing reads as a wave leaving the city rather than a static mark.
@@ -563,57 +569,86 @@ pub(super) unsafe fn world_line(from: [f32; 2], to: [f32; 2], width: f32, color:
     draw(from.into(), to.into(), width, color, 0, 0, 0.0, 1, 0.0);
 }
 
+/// The lead `(0, 0)` per-ship map body of `fleet`, matching `Player_GetAimPoint` (`0x1400f4fd0`).
+///
+/// # Safety
+/// Call with `fleet` a live escadra revalidated in this callback; every pointer is read once and
+/// never retained.
+unsafe fn flagship_map_body(fleet: usize) -> Option<usize> {
+    if rd::<usize>(fleet + FLEET_MAP_BODY_COUNT)? == 0 {
+        return None;
+    }
+    let head = rd::<usize>(fleet + FLEET_MAP_BODIES)?;
+    if !plausible(head) {
+        return None;
+    }
+    let mut node = rd::<usize>(head + LIST_NEXT)?;
+    let mut fallback = None;
+    for _ in 0..MAX_MAP_BODIES {
+        if node == head || !plausible(node) {
+            break;
+        }
+        if let Some(map_ship) = rd::<usize>(node + LIST_DATA).filter(|&ptr| plausible(ptr)) {
+            if let Some(body) = rd::<usize>(map_ship + MAP_SHIP_BODY).filter(|&ptr| plausible(ptr))
+            {
+                if fallback.is_none() {
+                    fallback = Some(body);
+                }
+                let cell_x = rd::<i32>(map_ship + MAP_SHIP_CELL_X).unwrap_or(1);
+                let cell_y = rd::<i32>(map_ship + MAP_SHIP_CELL_Y).unwrap_or(1);
+                if cell_x == 0 && cell_y == 0 {
+                    return Some(body);
+                }
+            }
+        }
+        node = rd::<usize>(node + LIST_NEXT)?;
+    }
+    fallback
+}
+
 /// Where a fleet is drawn on the map, in world coordinates.
 ///
-/// While the fleet is in the air the game draws its ships as per-ship map bodies that
-/// `MapShipBody_FollowRoute` (`0x1401186a0`) steers toward the fleet's cell with a rate limit and a
-/// 20-unit step clamp, so they trail the fleet's logical position; `UpdateStrategicFleet` clears the
-/// list once the fleet has landed. The first body of the list is therefore what the ring has to be
-/// centred on in the air, and the logical position (`+0x150`) is what is drawn on the ground.
+/// Mirrors `Player_GetAimPoint` (`0x1400f4fd0`): when zoomed out (`ZOOM_LEVEL != 1`), the fleet is
+/// drawn as the escadra circle at its logical position (`+0x150`). Only in high zoom
+/// (`ZOOM_LEVEL == 1`), where individual ship bodies are drawn, does it follow the lead `(0, 0)`
+/// per-ship map body.
 ///
 /// # Safety
 /// Call with `fleet` a live escadra revalidated in this callback; every pointer is read once and
 /// never retained.
 pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
-    let head = rd::<usize>(fleet + FLEET_MAP_BODIES)?;
-    if !plausible(head) {
-        return None;
+    if read::<i32>(MAP_ZOOM_MODE) == 1 {
+        if let Some(body) = flagship_map_body(fleet) {
+            if let Some(position) = rd::<[f32; 2]>(body + offset_of!(Body, position_x))
+                .filter(|pos| pos.iter().all(|value| value.is_finite()))
+            {
+                return Some(position);
+            }
+        }
     }
-    let node = rd::<usize>(head + LIST_NEXT)?;
-    if node == head || !plausible(node) {
-        return None;
-    }
-    let map_ship = rd::<usize>(node + LIST_DATA)?;
-    if !plausible(map_ship) {
-        return None;
-    }
-    let body = rd::<usize>(map_ship + MAP_SHIP_BODY)?;
-    if !plausible(body) {
-        return None;
-    }
-    let position = rd::<[f32; 2]>(body + offset_of!(Body, position_x))?;
-    position
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(position)
+    rd::<[f32; 2]>(fleet + FLEET_POSITION).filter(|pos| pos.iter().all(|value| value.is_finite()))
 }
 
-/// The screen point the shelling radius is centred on: where the fleet is drawn, projected the way
-/// the arrow's base is.
+/// The screen point the shelling radius is centred on, matching `Player_GetAimPoint` (`0x1400f4fd0`).
 ///
-/// The game's own missile ring is centred on `Player_GetAimPoint`, which is the fleet position
-/// projected in the normal map but a tracked sensor contact's aim point in high zoom — and in the
-/// air it is the logical position, which is not where the ships are drawn. This projects the drawn
-/// position instead, so the ring stays on the ship.
+/// Zoomed out (`ZOOM_LEVEL != 1`), this projects `fleet + 0x150` with scale `1.0` — the exact
+/// centre of the player escadra circle. Zoomed in (`ZOOM_LEVEL == 1`), it reads the lead `(0, 0)`
+/// map body's cached screen position at `+0xa40` (falling back to projecting its world position).
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
 /// this callback.
 pub(super) unsafe fn ring_centre(fleet: usize) -> Option<[f32; 2]> {
-    let point = project(match drawn_fleet_position(fleet) {
-        Some(drawn) => drawn,
-        None => rd::<[f32; 2]>(fleet + FLEET_POSITION)?,
-    });
+    if read::<i32>(MAP_ZOOM_MODE) == 1 {
+        if let Some(body) = flagship_map_body(fleet) {
+            if let Some(screen) = rd::<[f32; 2]>(body + MAP_SHIP_BODY_SCREEN_POS).filter(|pos| {
+                pos.iter().all(|value| value.is_finite()) && (pos[0] != 0.0 || pos[1] != 0.0)
+            }) {
+                return Some(screen);
+            }
+        }
+    }
+    let point = project(drawn_fleet_position(fleet)?);
     point.iter().all(|value| value.is_finite()).then_some(point)
 }
 

@@ -249,6 +249,16 @@ const IDENTIFIER_READ_LIMIT: usize = 48;
 const BODY_TRANSFORM: usize = 0x1_4004_dd50;
 /// Its first instruction, `mov [rsp+0x18], rbx`, which the detour replays after the callback.
 const BODY_TRANSFORM_PROLOGUE: [u8; 5] = [0x48, 0x89, 0x5c, 0x24, 0x18];
+/// `ArrayLoadedByMedia_res`: the active D3D/HGE renderer singleton flushed by `checkD3DEngineStatus_`.
+const D3D_ENGINE: usize = 0x1_43a1_3950;
+/// `checkD3DEngineStatus_(engine, flush)`: flushes queued HGE/D3D quads before a shader or state change.
+const D3D_FLUSH: usize = 0x1_4008_3b50;
+/// `Property_SetFloat(param, &value)`: writes a scalar shader parameter.
+const PROPERTY_SET_FLOAT: usize = 0x1_400a_0010;
+/// The two shaders `VideoTask_RenderMapScene` updates right after `Body_UpdateRenderTransform` at
+/// `0x14030d31d` and `0x14030d33a`, both with their `floatParam1` pointer at `+0x1c0`.
+const MAP_SHADERS: [usize; 2] = [0x1_43a1_3a20, 0x1_43a1_3a30];
+const SHADER_FLOAT_PARAM_1: usize = 0x1c0;
 /// The return address of the call to it at `0x14030d2e2`, in `VideoTask_RenderMapScene`'s first
 /// stage loop: the pass that draws the screen-space GUI, and the cursor right after it.
 ///
@@ -375,7 +385,46 @@ unsafe extern "C" fn on_body_transform(body: usize, frame: i32, caller: usize) {
     if DRAWN_SINCE_M11.swap(true, Relaxed) {
         return;
     }
+    // `VideoTask_RenderMapScene` calls `Body_UpdateRenderTransform` BEFORE setting `floatParam1`
+    // (`0x14030d31d` / `0x14030d33a`) for the cursor, so the previous HUD element's queued quads
+    // and its `+0x954` shader float are still live here. Flush the prior batch, reset `floatParam1`
+    // to 1.0 for our sprites, draw, and flush again before the game sets the cursor's own float.
+    flush_d3d();
+    set_map_shader_float(1.0);
     draw_sprites();
+    flush_d3d();
+}
+
+/// Flushes queued D3D/HGE quads on the active renderer singleton.
+///
+/// # Safety
+/// Call only on the game thread during an active map render pass.
+unsafe fn flush_d3d() {
+    let Some(engine) = rd::<usize>(D3D_ENGINE).filter(|&ptr| plausible(ptr)) else {
+        return;
+    };
+    let flush: unsafe extern "win64" fn(usize, u8) = std::mem::transmute(D3D_FLUSH);
+    flush(engine, 1);
+}
+
+/// Sets `floatParam1` on the two map-scene HUD shaders so our overlay never inherits the previous
+/// HUD element's `+0x954` fade/lightness value.
+///
+/// # Safety
+/// Call only on the game thread during an active map render pass.
+unsafe fn set_map_shader_float(value: f32) {
+    let set_float: unsafe extern "win64" fn(usize, *const f32) =
+        std::mem::transmute(PROPERTY_SET_FLOAT);
+    for shader_slot in MAP_SHADERS {
+        let Some(shader) = rd::<usize>(shader_slot).filter(|&ptr| plausible(ptr)) else {
+            continue;
+        };
+        let Some(param) = rd::<usize>(shader + SHADER_FLOAT_PARAM_1).filter(|&ptr| plausible(ptr))
+        else {
+            continue;
+        };
+        set_float(param, &value);
+    }
 }
 
 // --- pointer and interaction -----------------------------------------------------------------
@@ -844,10 +893,10 @@ unsafe fn shade_pass_active() -> bool {
 /// # Safety
 /// Call on the game thread with the native GUI list live.
 unsafe fn scan_gui_state() {
-    let elements = gui::scan_gui_list().elements;
+    let scan = gui::scan_gui_list();
     let mut built = false;
     let mut panel = 0;
-    for &element in &elements {
+    for &element in &scan.elements {
         if identifier_is(element + gui::GUI_NAME, SHAKE_PANEL) {
             panel = element;
             built = true;
@@ -859,8 +908,14 @@ unsafe fn scan_gui_state() {
             built = true;
         }
     }
-    COCKPIT_BUILT.store(built, Relaxed);
-    SHAKE_PANEL_ELEMENT.store(panel, Relaxed);
+    // Never clear `COCKPIT_BUILT` on a truncated scan: an incomplete walk would otherwise blank
+    // the overlay for a frame.
+    if scan.complete || built {
+        COCKPIT_BUILT.store(built, Relaxed);
+    }
+    if scan.complete || panel != 0 {
+        SHAKE_PANEL_ELEMENT.store(panel, Relaxed);
+    }
 }
 
 // --- map-mode panel shake (Gui_ApplyMapModePanelShake, 0x1402641f0) -------------------------
@@ -928,14 +983,16 @@ unsafe fn panel_shake() -> [f32; 2] {
 /// # Safety
 /// Call on the game thread inside the strategic map's render pass, after its flush.
 pub(crate) unsafe fn draw() {
+    // Always consume the stage-loop flag here, even when `map_ready()` is false: returning before
+    // clearing it would leave it armed into the next frame and drop both draw sites.
+    let drawn_in_stage = DRAWN_SINCE_M11.swap(false, Relaxed);
     if !crate::shelling::map_ready() {
         OVERLAY_LIVE.store(false, Relaxed);
         return;
     }
     // The stage loop submits the overlay immediately before the game's own cursor draw, so once it
-    // has, M11 must leave it alone. The flag is consumed either way, which keeps the two seams in
-    // step across renders.
-    if DRAWN_SINCE_M11.swap(false, Relaxed) {
+    // has, M11 must leave it alone.
+    if drawn_in_stage {
         return;
     }
     if M11_FALLBACK_LOGS.load(Relaxed) < 8 {

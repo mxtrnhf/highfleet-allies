@@ -94,12 +94,15 @@ const MAX_REAL_SHELLS: u32 = 240;
 /// How far above the aim point a shell spawns when the framed viewport is not known yet. The
 /// camera leaves at least 1,200 world units of sky above the ground, so this is always off screen.
 const SHELL_FALLBACK_RISE: f32 = 1_600.0;
-/// Sideways scatter of the entry point, so two shells of one salvo do not share a path.
-const SHELL_SPAWN_SCATTER: f32 = 120.0;
+/// Sideways scatter of the entry point, so two shells of one salvo do not share a tight track.
+const SHELL_SPAWN_SCATTER: f32 = 220.0;
 /// Shortest and longest pause between two real shells. The gap shrinks as the barrage resolves
-/// more shells, so a heavy barrage stays watchable without dragging on.
-const REAL_SHELL_GAP_MAX: f64 = 0.22;
-const REAL_SHELL_GAP_MIN: f64 = 0.05;
+/// more shells, so a heavy barrage stays watchable without turning into a focused burst.
+const REAL_SHELL_GAP_MAX: f64 = 0.30;
+const REAL_SHELL_GAP_MIN: f64 = 0.12;
+/// Minimum pause before the same defender is targeted again when another live defender still has
+/// shells left, preventing 5–6 shells in a row from locking onto one hull.
+const PER_SHIP_REAL_GAP: f64 = 0.35;
 /// Fraction of a module's radius a shell may be aimed away from its centre.
 const AIM_JITTER_SHARE: f32 = 0.6;
 /// After the last shell lands, let secondary explosions, fires and sinking play out.
@@ -184,6 +187,9 @@ struct Raid {
     fleet_ids: Vec<i64>,
     /// Identities of the defenders this raid actually targets with real shells.
     targeted_ids: Vec<i64>,
+    /// Hull sizes (metres) of the staged defenders, kept so calculated damage for untargeted
+    /// garrison ships shares one combined `shells_on_ships` roll across the whole garrison.
+    staged_sizes: Vec<f32>,
     /// Defender creature pointers, borrowed for this raid only and revalidated before each use.
     defenders: Vec<usize>,
     /// The defenders' hulls as captured at setup, for the cosmetic depth offsets.
@@ -191,11 +197,11 @@ struct Raid {
     /// Real shells still to spawn, one entry per defender.
     shells: Vec<u32>,
     /// Defenders with no module left to aim at, one entry per defender.
-    ///
-    /// A defender in this state hands its shells to another and must never receive any back: two
-    /// such defenders pass the same shells to each other for ever, `real_shells_left` never reaches
-    /// zero, the barrage never ends and the game never leaves the raid level.
     exhausted: Vec<bool>,
+    /// Earliest moment each defender should be picked again while other defenders remain ready.
+    target_next_at: Vec<f64>,
+    /// Index of the defender that took the previous real shell, for anti-repeat spreading.
+    last_target: Option<usize>,
     /// Real shells the hit model resolved, before the raid cap.
     resolved_shells: u32,
     spawned_shells: u32,
@@ -617,10 +623,13 @@ unsafe extern "C" fn after_setup() -> u8 {
         volume,
         fleet_ids,
         targeted_ids,
+        staged_sizes: sizes,
         defenders,
         hulls,
         shells,
         exhausted: vec![false; defender_count],
+        target_next_at: vec![f64::NEG_INFINITY; defender_count],
+        last_target: None,
         resolved_shells: resolved,
         spawned_shells: 0,
         failed_shells: 0,
@@ -1170,7 +1179,7 @@ fn descent_seconds(top: f32, target: Point, direction: f32) -> f64 {
     (f64::from(path) / SHELL_MAX_SPEED).clamp(FLIGHT_SECONDS_MIN, FLIGHT_SECONDS_MAX)
 }
 
-/// Spawn one real 180 mm shell at the next defender that still has shells to take.
+/// Spawn one real 180 mm shell at a weighted-random live defender that still has shells to take.
 ///
 /// The aim point is a live module of that ship, offset by a fraction of the module's radius, so
 /// the shells of one salvo walk across the hull instead of all striking the centre. The shell
@@ -1179,9 +1188,7 @@ fn descent_seconds(top: f32, target: Point, direction: f32) -> f64 {
 ///
 /// Returns false when no shell could be spawned; the round is then played as a ground miss.
 unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
-    // Prefer the defender with the most shells left, so a large ship keeps taking fire while a
-    // small one still gets its share. Dead defenders hand their shells to the survivors.
-    let Some(index) = next_target(raid) else {
+    let Some(index) = next_target(raid, now) else {
         // Nothing is left to shoot at; drop the remaining shells so the barrage can end.
         let dropped = raid.real_shells_left();
         if dropped != 0 {
@@ -1195,28 +1202,18 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     let ship = raid.defenders[index];
     let points = strike::aim_points(ship);
     if points.is_empty() {
-        // Every module of this ship is gone. Its shells pass to a defender that still has modules,
-        // and never back to one that has none — see `Raid::exhausted`.
+        // Every module of this ship is gone. Rather than artificially re-aiming its remaining
+        // shells onto another hull mid-barrage, let them fall as ground/wreck misses within the
+        // scene's cosmetic ground cap.
         raid.exhausted[index] = true;
         let remaining = raid.shells[index];
         raid.shells[index] = 0;
-        let heir = raid
-            .defenders
-            .iter()
-            .enumerate()
-            .filter(|&(other, &defender)| {
-                other != index
-                    && !raid.exhausted[other]
-                    && is_ship(defender)
-                    && crate::native::live_ship(defender)
-            })
-            .max_by_key(|&(other, _)| raid.shells[other])
-            .map(|(other, _)| other);
-        if let Some(heir) = heir {
-            raid.shells[heir] = raid.shells[heir].saturating_add(remaining);
-        } else if remaining != 0 {
+        let room = MAX_GROUND_ROUNDS.saturating_sub(raid.ground_scheduled + raid.ground_left);
+        let converted = remaining.min(room);
+        raid.ground_left = raid.ground_left.saturating_add(converted);
+        if remaining != 0 {
             log::info!(
-                "CCU: shelling barrage dropped {remaining} shells: no defender is left to take them"
+                "CCU: shelling defender {index} destroyed; {remaining} remaining shells fell as ground misses ({converted} shown)"
             );
         }
         return false;
@@ -1242,6 +1239,8 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     let flight = descent_seconds(top, target, raid.incoming_direction);
     // The shell is spent either way, so a failed spawn can never stall the barrage.
     raid.shells[index] -= 1;
+    raid.last_target = Some(index);
+    raid.target_next_at[index] = now + PER_SHIP_REAL_GAP * (0.8 + 0.4 * raid.sample());
     if shell::spawn(origin, target, flight).is_none() {
         raid.failed_shells += 1;
         if !SHELL_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
@@ -1256,19 +1255,51 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     true
 }
 
-/// The index of the live defender with the most shells still to take.
-unsafe fn next_target(raid: &Raid) -> Option<usize> {
-    raid.defenders
-        .iter()
-        .enumerate()
-        .filter(|&(index, &ship)| {
-            raid.shells[index] != 0
-                && !raid.exhausted[index]
-                && is_ship(ship)
-                && crate::native::live_ship(ship)
-        })
-        .max_by_key(|&(index, _)| raid.shells[index])
-        .map(|(index, _)| index)
+/// Weighted-random live defender with shells left, spreading consecutive real shells across the
+/// formation instead of focus-firing whichever hull has the largest remaining count.
+unsafe fn next_target(raid: &mut Raid, now: f64) -> Option<usize> {
+    let pick_weighted = |raid: &mut Raid, prefer_other: bool, respect_cooldown: bool| {
+        let mut total: u64 = 0;
+        let mut candidates = [(0usize, 0u64); MAX_DEFENDERS];
+        let mut count = 0;
+        for (index, &ship) in raid.defenders.iter().enumerate() {
+            let weight = u64::from(raid.shells[index]);
+            if weight == 0
+                || raid.exhausted[index]
+                || !is_ship(ship)
+                || !crate::native::live_ship(ship)
+            {
+                continue;
+            }
+            if prefer_other && raid.last_target == Some(index) {
+                continue;
+            }
+            if respect_cooldown && now < raid.target_next_at[index] {
+                continue;
+            }
+            total += weight;
+            if count < candidates.len() {
+                candidates[count] = (index, weight);
+                count += 1;
+            }
+        }
+        if total == 0 {
+            return None;
+        }
+        let mut roll = u64::from(raid.roll()) % total;
+        for &(index, weight) in &candidates[..count] {
+            if roll < weight {
+                return Some(index);
+            }
+            roll -= weight;
+        }
+        Some(candidates[count - 1].0)
+    };
+
+    pick_weighted(raid, true, true)
+        .or_else(|| pick_weighted(raid, false, true))
+        .or_else(|| pick_weighted(raid, true, false))
+        .or_else(|| pick_weighted(raid, false, false))
 }
 
 extern "C" fn after_teardown() {
@@ -1374,30 +1405,35 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
         .iter()
         .map(|&ship| campaign_hull_size_m(ship))
         .collect();
-    let mut counts = estimate::shells_on_ships(
+    // Roll once over the whole garrison (staged + untargeted) so untargeted ships share the same
+    // dispersion pool and cap rather than receiving an independent full-barrage roll.
+    let staged_count = raid.staged_sizes.len();
+    let mut combined_sizes = Vec::with_capacity(staged_count + sizes.len());
+    combined_sizes.extend_from_slice(&raid.staged_sizes);
+    combined_sizes.extend_from_slice(&sizes);
+    let mut combined_counts = estimate::shells_on_ships(
         raid.volume.seed,
         raid.volume.rounds,
         raid.volume.distance_km,
-        &sizes,
+        &combined_sizes,
         raid.volume.hit_multiplier,
     );
-    // The same ceiling the raid applies to its real shells, so one barrage cannot resolve an
-    // unbounded number of simulated hits at close range.
-    let resolved: u32 = counts.iter().sum();
+    let resolved: u32 = combined_counts.iter().sum();
     if resolved > MAX_REAL_SHELLS {
-        for count in &mut counts {
+        for count in &mut combined_counts {
             *count =
                 ((u64::from(*count) * u64::from(MAX_REAL_SHELLS)) / u64::from(resolved)) as u32;
         }
         log::warn!(
-            "CCU: shelling calculated damage capped at {MAX_REAL_SHELLS} shells; the hit model resolved {resolved}"
+            "CCU: shelling calculated damage capped at {MAX_REAL_SHELLS} total garrison shells; the hit model resolved {resolved}"
         );
     }
+    let counts = &combined_counts[staged_count..];
     log::info!(
         "CCU: shelling calculated damage: {} garrison ships were not in the raid, hull sizes {sizes:?} m, resolved shells {counts:?}",
         ships.len(),
     );
-    for (&ship, (&size, &count)) in ships.iter().zip(sizes.iter().zip(&counts)) {
+    for (&ship, (&size, &count)) in ships.iter().zip(sizes.iter().zip(counts)) {
         let id = read::<i64>(ship + offset_of!(Node, id));
         if size <= 0.0 {
             log::warn!(

@@ -1,3 +1,32 @@
+# 0.3.56
+
+- Stopped CCU's strategic-map overlay (`map_overlay`) from flickering: `on_body_transform` now
+  flushes `D3DEngine` (`0x140083b50`) before and after submitting our sprites and sets both map
+  HUD shaders' `floatParam1` (`0x143a13a20` / `0x143a13a30` `+0x1c0`) to `1.0` so we never
+  inherit the prior HUD element's `+0x954` fade/lightness; `map_overlay::draw` always clears
+  `DRAWN_SINCE_M11` before checking `map_ready()`; and `scan_gui_state` no longer clears
+  `COCKPIT_BUILT` on a truncated GUI list scan. `paint_button` also skips `move_gui_rect` when
+  a button's position and size have not changed.
+- Fixed the shelling range ring and strategic shell launch origin to match `Player_GetAimPoint`
+  (`0x1400f4fd0`): zoomed out (`ZOOM_LEVEL != 1`) both centre on the player escadra circle
+  (`fleet + 0x150`), and in high zoom (`ZOOM_LEVEL == 1`) both follow the lead `(0, 0)` flagship
+  map body (with its cached `+0xa40` screen centre for the ring).
+- Shrunk strategic-map shell dots from ~9 px (`[0.5, 2.0, 3.5]` width 2) to a compact ~3.4 px dot
+  (`[0.5, 1.2]` width 1).
+- Fixed calculated damage on untargeted garrison ships: destroyed parts are now removed
+  deepest-first (leaves before parents) and any destroyed structural parent that still owns
+  surviving children stays at zero HP without calling `Body_Kill` (preventing `KillAndQueueDead`
+  from recursively wiping surviving child modules); `Creature_CalculateStats(ship, 1, 0)`
+  (`0x14007fcf0`) now refreshes the ship's derived stats after `commit()`; and untargeted ships
+  share one combined `shells_on_ships` roll with the staged defenders instead of taking an
+  independent full-barrage roll.
+- Improved `Missile.seria` artillery strike visualization: real-shell targeting is now weighted
+  random with anti-repeat and a per-ship cooldown (`0.35 s`) instead of greedily focus-firing
+  the ship with the most shells left; leftover shells from a destroyed ship fall as cosmetic
+  ground/wreck misses instead of dumping onto a single surviving heir; and real-shell spacing
+  (`0.12–0.30 s`) and entry scatter (`220` units) are widened so salvos read as an area
+  bombardment.
+
 # 0.3.55
 
 - The calculated damage removes the parts it destroys again, so a bombarded ship comes back with

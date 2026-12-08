@@ -614,18 +614,18 @@ unsafe fn campaign_fleet_slots() -> Option<Range<usize>> {
     .then_some(begin..end)
 }
 
-/// Read the original battery's position, not the newly selected fleet's position.
+/// Read the original battery's visual map position, not the newly selected fleet's position.
+///
+/// Uses `visual::drawn_fleet_position` (`fleet + 0x150` when zoomed out, flagship body in high
+/// zoom) so the targeting arrow, range ring and shell launch origins all agree on the escadra
+/// circle centre.
 ///
 /// # Safety
 /// Called on the live map seam. Revalidate against the current selection or campaign roster
 /// before reading the captured address; only scalar position is returned to the visual plan.
 unsafe fn firing_fleet_position(identity: (usize, i64)) -> Option<[f32; 2]> {
     let fleet = live_fleet(identity)?;
-    let position: [f32; 2] = read(fleet + MAP_POSITION);
-    position
-        .iter()
-        .all(|value| value.is_finite())
-        .then_some(position)
+    visual::drawn_fleet_position(fleet)
 }
 
 /// The live escadra behind a planned fleet identity, or `None` once it is gone or no longer part of
@@ -1309,7 +1309,17 @@ unsafe fn paint_button(
     if created {
         log::debug!("shelling GUI ready: {name:?} ({x}, {y}) stage {COCKPIT_CONTROL_STAGE}");
     } else {
-        gui::move_gui_rect(gui, position, dimensions);
+        let cur_x = read::<f32>(gui + offset_of!(Body, position_x));
+        let cur_y = read::<f32>(gui + offset_of!(Body, position_y));
+        let cur_w = read::<f32>(gui + 0x218);
+        let cur_h = read::<f32>(gui + 0x21c);
+        if (cur_x - position[0]).abs() > 0.5
+            || (cur_y - position[1]).abs() > 0.5
+            || (cur_w - dimensions[0]).abs() > 0.5
+            || (cur_h - dimensions[1]).abs() > 0.5
+        {
+            gui::move_gui_rect(gui, position, dimensions);
+        }
     }
     // SAFETY: the live root-owned GUI contains a native text std::string. Assignment
     // synchronously copies exactly these ASCII bytes; Rust never owns its storage.
