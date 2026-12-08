@@ -1,3 +1,8 @@
+# 0.3.42
+
+- The left knob sits 22 px further left, at (1355, 253) instead of (1377, 253). The counter under the
+  knobs stays where it was.
+
 # 0.3.41
 
 - The map overlay's two knobs and its panel button are wired to the artillery amount.

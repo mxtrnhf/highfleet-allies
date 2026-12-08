@@ -115,7 +115,10 @@ const KNOB_SCALE: f32 = 0.5;
 /// the shadow keeps the same proportion at any `KNOB_SCALE`.
 const SHADOW_OFFSET: [f32; 2] = [5.0, 10.0];
 /// Knob centres in the top-left-origin virtual 1920x1080 frame.
-const KNOB_CENTERS: [[f32; 2]; 2] = [[1377.0, 253.0], [1417.0, 253.0]];
+///
+/// The left knob was moved 22 px left of where it sat beside the right one, so the two are 62 px
+/// apart rather than 40. The counter below stays where it was; it is centred on the old midpoint.
+const KNOB_CENTERS: [[f32; 2]; 2] = [[1355.0, 253.0], [1417.0, 253.0]];
 
 /// The three `Animation`s of `Media/Tex_Extra/button_artillery.png`, one sheet with the states side
 /// by side: the base art at `0,0,86,41`, `_check` at `86,0,86,41` and `_on` at `172,0,86,41`, all
