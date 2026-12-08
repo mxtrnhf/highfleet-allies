@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "hf-ccu"
-version = "0.3.49"
+version = "0.3.50"
 dependencies = [
  "hf-mod-support",
  "highfleet",

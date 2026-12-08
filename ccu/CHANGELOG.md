@@ -1,3 +1,7 @@
+# 0.3.50
+
+- The shell icon moves 10 px left: centre (1481.75, 296) instead of (1491.75, 296).
+
 # 0.3.49
 
 - The shell icon moves 15 px right: centre (1491.75, 296) instead of (1476.75, 296).
