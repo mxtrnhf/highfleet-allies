@@ -1,3 +1,8 @@
+# 0.3.49
+
+- The shell icon moves 15 px right: centre (1491.75, 296) instead of (1476.75, 296).
+- Its tint is `C2B7A5` at full alpha (`0xffc2b7a5`) instead of `B1A694`.
+
 # 0.3.48
 
 - The shell icon moves 10 px right and 2 px up: centre (1476.75, 296) instead of (1466.75, 298).

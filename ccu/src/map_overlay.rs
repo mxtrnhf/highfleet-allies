@@ -198,12 +198,12 @@ const COUNTER_CENTER: [f32; 2] = [1414.5, 287.5];
 /// white shell that labels the counter.
 const COUNTER_ICON: &CStr = c"sign_shell_hi";
 /// Centre of that icon in the top-left-origin virtual 1920x1080 frame, and the scale it is drawn at:
-/// half size, so 6.5x14.5, at panel (388.25, 496).
-const COUNTER_ICON_CENTER: [f32; 2] = [1476.75, 296.0];
+/// half size, so 6.5x14.5, at panel (403.25, 496).
+const COUNTER_ICON_CENTER: [f32; 2] = [1491.75, 296.0];
 const COUNTER_ICON_SCALE: f32 = 0.5;
-/// The tint the shell icon is drawn with, so the white art takes the panel's beige: `B1A694` at full
+/// The tint the shell icon is drawn with, so the white art takes the panel's beige: `C2B7A5` at full
 /// alpha.
-const COUNTER_ICON_TINT: u32 = 0xffb1_a694;
+const COUNTER_ICON_TINT: u32 = 0xffc2_b7a5;
 /// `hgeFont` fields the overlay styles and puts back: scale, colour, blend.
 const FONT_SCALE: usize = 0x100c;
 const FONT_COLOR: usize = 0x1020;
