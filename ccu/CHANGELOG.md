@@ -1,3 +1,12 @@
+# 0.3.46
+
+- The shell counter sits one character width (19 px) further left in the readout box, so the line
+  starts against the box's left border; its centre is now x 1404.5 instead of 1423.5.
+- A shell icon labels it in the space that leaves free at the right of the box: `Animation
+  sign_shell_hi` of `Media/Tex/Midground2.res` (rect 4056,2512,13x29, hotspot 6,14), drawn untinted at
+  (1482.75, 298), the middle of panel x 373.5..415 at the box's own y 498. A missing resource only
+  costs the icon.
+
 # 0.3.45
 
 - The shell counter is drawn inside the readout box now painted into the lower part of the
