@@ -1,3 +1,22 @@
+# 0.3.61
+
+- The two map knobs are native now. They are a `Gui` child of `MAPMODE_FLEET` with the same
+  `radio_switch_01(_sh)` sprites and stage 2 as the game's `MAPMODE_FUEL_HANDLE` /
+  `MAPMODE_MISSILE_TYPE_SELECT` knobs, so the game draws them with the cockpit, applies the
+  map post-process lightness and the event effects, and hides/dims/shakes them with the panel.
+  The seam knob draw, its manual tint and the `Body_UpdateRenderTransform` detour are gone.
+- The counter and the artillery button stay on M11: the `fleet_panel_04` pixels are a post-post
+  composite (`0x14030d9b5`) and no sprite or child of the element is drawn there. M11 is after
+  that composite and inside the ESC shade. When the pointer is over the button, the cursor's own
+  sprite is re-submitted on top.
+- `map_ready()` no longer hides the overlay on `MAP_TARGET_TOOL` (the missile-aiming latch) or on
+  `ACTIVE_DIALOG` (a drag-capture element). The overlay stays with the panels during missile
+  target selection; the artillery menu refuses to open while a warhead is armed so the two
+  targeting modes do not compete.
+- The overlay hides on the native landing ship-selection screen (`PRELANDING_TXT` /
+  `PRELANDING_OK`, `Landing_BuildPrelandingPanel` `0x1401dbdc0`), and keeps drawing under the ESC
+  shade, which dims it like the panels.
+
 # 0.3.60
 
 - Reverted the v0.3.59 M11-only overlay draw. The move fixed the draw-order mismatch on paper, but

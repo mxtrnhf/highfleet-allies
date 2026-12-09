@@ -79,6 +79,7 @@ unsafe fn install() -> Result<(), String> {
 }
 
 unsafe extern "C" fn tick() {
+    map_overlay::tick();
     shelling::tick();
 }
 

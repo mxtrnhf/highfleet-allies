@@ -27,8 +27,8 @@ use crate::{
     gui, hgbb_stock,
     memory::{rd, readable_span},
     native::{
-        plausible, read, GetProfileFn, ACTIVE_DIALOG, GET_PROFILE, IN_COMBAT, OFF_ACTIVE,
-        SCENE_FLAGS, SHIP_LIST_LIMIT,
+        plausible, read, GetProfileFn, GET_PROFILE, IN_COMBAT, OFF_ACTIVE, SCENE_FLAGS,
+        SHIP_LIST_LIMIT,
     },
     native_layout::{Body, CVec, Creature, Gui, Link, Node, PartStats, SentinelList, NODE_CODE},
     sound,
@@ -40,7 +40,6 @@ use estimate::{estimate, mount_rate, Estimate};
 const CAMPAIGN_MAP: usize = 0x1_47fc_6fd0;
 const MAP_DIALOGUE: usize = 0x1_47fc_6fd2;
 const MAP_DETACH: usize = 0x1_47fc_6fd6;
-const MAP_TARGET_TOOL: usize = 0x1_47fc_6fd7;
 const PLAYER_ESCADRA: usize = 0x1_43a1_3eb0;
 const PROFILE_FLEETS_BEGIN: usize = 0x1f8;
 const PROFILE_FLEETS_END: usize = 0x200;
@@ -651,13 +650,14 @@ unsafe fn live_fleet((fleet, id): (usize, i64)) -> Option<usize> {
 
 pub(crate) unsafe fn map_ready() -> bool {
     // SAFETY: fixed image globals for Steam 1.163. The game-thread caller serializes UI access.
+    // `MAP_TARGET_TOOL` is the missile-aiming latch, not a dialogue: the panels stay on screen
+    // while it is set, so it must not hide the overlay. `ACTIVE_DIALOG` is a drag-capture element,
+    // also not a dialogue; clicks over the overlay are handled by the input hook.
     read::<u8>(CAMPAIGN_MAP) != 0
         && read::<u8>(MAP_DIALOGUE) == 0
         && read::<u8>(IN_COMBAT) == 0
         && read::<u8>(MAP_DETACH) == 0
-        && read::<u8>(MAP_TARGET_TOOL) == 0
         && read::<u8>(SCENE_FLAGS[2]) == 0
-        && read::<usize>(ACTIVE_DIALOG) == 0
 }
 
 fn remaining(barrage: &Barrage, clock: f64) -> Option<f64> {
