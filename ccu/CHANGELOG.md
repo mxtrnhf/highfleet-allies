@@ -1,3 +1,13 @@
+# 0.3.68
+
+- Counter look restored to the pre-native overlay instead of the generic `dinpro_18_black`:
+  - font `radio_20`, the vanilla `MAPMODE_CARGO_GOLD`/`MAPMODE_RP` counter face (19x21 glyph
+    cells with the dark readout baked in), tinted white, blend 2;
+  - six characters, centre-aligned in the 114x21 box, exactly as before;
+  - the `sign_shell_hi` shell icon is back as a native sprite of the counter element: offset
+    `+67.25/+8.5` from the counter centre, scale 0.5, tint `0xFFC2B7A5`, which reproduces the
+    old seam-drawn screen point `(1481.75, 296.0)`.
+
 # 0.3.67
 
 - Crash fix (C++ `0xe06d7363` / `stringTooLongError`): `CopyString` is
