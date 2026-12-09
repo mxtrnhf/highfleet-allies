@@ -1,3 +1,7 @@
+# 0.3.71
+
+- Lower the shell icon 5 px from v0.3.70 (10 px above the old seam-drawn point).
+
 # 0.3.70
 
 - Move the shell icon 15 px up inside the counter box.
