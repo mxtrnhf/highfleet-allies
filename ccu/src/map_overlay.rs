@@ -11,9 +11,10 @@
 //! Each child uses the vanilla seven-step sequence: `New` + `GUI_DefaultConstructor` + parent
 //! `+0x50` add + `Body_ConfigureGuiShell` + `SetBackground_` + `GUI_Load` + `resetGuiStrings`.
 //!
-//! The only input CCU still handles is the knob wheel/drag (to change the shelling amount) and
-//! the button click via the `ClickFunc` hook. The `Body_UpdateRenderTransform` detour, the
-//! `hgeFont` counter draw and the M11 fallback are gone.
+//! Input is native too: the button and the knobs swallow their `ClickFunc` click, and the knob
+//! wheel is handled by a `GUI_WheelFunc` (`0x140159440`) entry hook, the same body the vanilla
+//! `MAPMODE_MISSILE_TYPE_SELECT` knob uses. The `Input_PushEvent` interception, the
+//! `Body_UpdateRenderTransform` detour, the `hgeFont` counter draw and the M11 fallback are gone.
 
 use std::{
     ffi::{c_char, CStr},
@@ -234,17 +235,18 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .map(|_| ())
         .map_err(|error| error.to_string())?;
 
-    let mut push = Trampoline::new();
-    push.bytes(&[0x48, 0x83, 0xec, 0x08]); // sub rsp, 8
-    push.preserved_call(on_push_event as *const (), &[], &[], ReturnType::Rax);
-    push.bytes(&[0x48, 0x83, 0xc4, 0x08]); // add rsp, 8
-    push.bytes(&[0x48, 0x85, 0xc0]); // test rax, rax
-    push.bytes(&[0x74, 0x02]); // jz +2: keep the event
-    push.bytes(&[0x31, 0xd2]); // xor edx, edx: drop the event
-    push.bytes(&PUSH_EVENT_PROLOGUE);
-    push.relative_jump(PUSH_EVENT + PUSH_EVENT_PROLOGUE.len());
+    let mut wheel = Trampoline::new();
+    wheel.bytes(&[0x48, 0x83, 0xec, 0x08]); // sub rsp, 8
+    wheel.preserved_call(on_wheel as *const (), &[], &[], ReturnType::Rax);
+    wheel.bytes(&[0x48, 0x83, 0xc4, 0x08]); // add rsp, 8
+    wheel.bytes(&[0x48, 0x85, 0xc0]); // test rax, rax
+    wheel.bytes(&[0x74, 0x02]); // jz +2: run the original
+    wheel.bytes(&[0xc3]); // ret: CCU consumed the wheel
+    wheel.bytes(&[0x48, 0x8b, 0xc4]); // mov rax, rsp
+    wheel.bytes(&[0x48, 0x89, 0x58, 0x08]); // mov [rax+8], rbx
+    wheel.relative_jump(GUI_WHEEL_RESUME);
     session
-        .detour_trampoline(PUSH_EVENT, PUSH_EVENT_PROLOGUE.len(), push)
+        .detour_trampoline(GUI_WHEEL_HOOK, GUI_WHEEL_HOOK_SIZE, wheel)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -403,7 +405,7 @@ unsafe fn build_controls() -> Result<(), String> {
             write_f32(sprite + SPRITE_SCALE_X, KNOB_SCALE);
             write_f32(sprite + SPRITE_SCALE_Y, KNOB_SCALE);
         }
-        set_flags(child, 2, 0, 1, 1);
+        set_flags(child, 2, 1, 1, 1);
     }
 
     if find_active(CCU_COUNT) == 0 {
@@ -484,10 +486,6 @@ const MOUSE_WHEEL: usize = 0x1_403c_0e0c;
 /// The divisor `variousRadioIRSTPanels_` (`0x140159440`) applies to `MAPMODE_FUEL_HANDLE` before it
 /// adds the result to the knob sprite's rotation: `delta * mouseWheel / 10.0`.
 const KNOB_WHEEL_DIVISOR: f32 = 10.0;
-/// Radians of knob rotation per pixel of drag.
-const KNOB_DRAG_GAIN: f32 = 0.02;
-/// A tick sound every this many radians of rotation.
-const KNOB_DETENT: f32 = 0.261_799_4;
 /// Shells one adjustment of each knob is worth, indexed like `KNOB_CENTERS`: the left knob moves the
 /// amount by hundreds, the right one by tens. One adjustment is one wheel notch, or one detent of
 /// drag.
@@ -522,51 +520,28 @@ type PlaySfxFn = unsafe extern "win64" fn(
     u8,
 ) -> f32;
 
-/// Half of the drawn knob (80x82 at `KNOB_SCALE`) and of the button art (86x41), used for the hit
-/// test.
-const KNOB_HALF: [f32; 2] = [20.0, 20.5];
+// --- the native wheel virtual ----------------------------------------------------------------
 
-// --- the event source: what the overlay consumes never reaches the game ------------------------
-
-/// `HGE_Impl::Input_PushEvent(hge, eventType, key, flags, modifiers, x, y)` (`0x140173910`): turns
-/// one Win32 input message into a queued 0x28-byte event and updates the engine's key state. The
-/// window procedure pushes key and mouse-move events through it and the raw-input handler
-/// (`0x14017e6b0` onwards) pushes the mouse buttons and the wheel, so this is the one place every
-/// mouse event passes before `SomethingInputTask` (`0x14018dbf0`) can drain it.
-const PUSH_EVENT: usize = 0x1_4017_3910;
-/// Its first six bytes, `mov r11, rsp` / `push rbx` / `push rsi` / `push rdi`, which the detour
-/// replays after the callback.
-const PUSH_EVENT_PROLOGUE: [u8; 6] = [0x4c, 0x8b, 0xdc, 0x53, 0x56, 0x57];
-/// `Input_PushEvent` event types. Types 1, 2 and 5 are key down, key up and mouse move;
-/// `SomethingInputTask` switches on 1 to 6 only, so an event rewritten to type 0 is queued and then
-/// dropped by every task that drains the queue.
-const EVENT_BUTTON_DOWN: u32 = 3;
-const EVENT_BUTTON_UP: u32 = 4;
-const EVENT_WHEEL: u32 = 6;
-/// The `key` argument of a button event. The raw-input handler passes 1 for the left button, 2 for
-/// the right, 4 for the middle and 5 / 6 for the extra buttons; 0 is accepted as well so that a
-/// non-raw-input path cannot slip a left click past.
-const LEFT_BUTTON_KEYS: [u32; 2] = [1, 0];
-/// `PRESS_TARGET` value while no knob owns the press.
-const NO_TARGET: i32 = -1;
+/// `GUI_WheelFunc` (`0x140159440`): the shared wheel body behind the GUI wheel virtual
+/// `Radio_HandlePanelClick` (`0x14012ee40`, vtable `+0x2b0`). It receives the highlighted element
+/// in RDX and the wheel delta in XMM2. `SomethingInputTask` (`0x14018e486`) reads that delta from
+/// `InputTask+0x90`, where the raw-input handler has already divided the Win32 `usButtonData` by
+/// 120, so the delta is ±1 per notch. The vanilla knobs divide `delta * mouseWheel` by 20
+/// (`RADIO_BEARING_SWITCH`), 15 (`MAPMODE_RADAR_BEARING`) or 30 (`MAPMODE_IRST_BEARING`); CCU
+/// keeps its own `/10` feel.
+const GUI_WHEEL_FUNC: usize = 0x1_4015_9440;
+/// Hook point after the function's own `test rdx,rdx; jz` null guard: `mov rax,rsp` and
+/// `mov [rax+8],rbx` (7 bytes), which the trampoline replays. The site is reached from the only
+/// code caller, `Radio_HandlePanelClick`, which already dereferenced the element.
+const GUI_WHEEL_HOOK: usize = GUI_WHEEL_FUNC + 9;
+const GUI_WHEEL_HOOK_SIZE: usize = 7;
+/// `push rbp`, the instruction after the two replayed bytes.
+const GUI_WHEEL_RESUME: usize = 0x1_4015_9450;
 
 /// Rotation of each knob in radians, indexed like `KNOB_CENTERS`.
 static KNOB_ANGLE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-/// The knob that owns the press the game is not allowed to see: `NO_TARGET` or a knob index.
-/// Written by the event callback, read by the tick.
-static PRESS_TARGET: AtomicI32 = AtomicI32::new(NO_TARGET);
-/// Wheel notches swallowed since the draw path last consumed them, as signed steps: +1 for a notch
-/// up, -1 for a notch down.
-static WHEEL_STEPS: AtomicI32 = AtomicI32::new(0);
-/// Rotation each knob has accumulated while dragged, unwrapped, so the detents crossed are a
-/// difference of two floors rather than a comparison of wrapped angles.
-static DRAG_TOTAL: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-/// True while the overlay is on screen. The event callback only swallows while it is.
-static OVERLAY_LIVE: AtomicBool = AtomicBool::new(false);
-/// The shake of the last drawn frame, so the event callback hit-tests where the sprites are.
-static LAST_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-/// The pointer on the previous frame, for the drag delta.
-static LAST_POINTER: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+/// One-shot diagnostic for the native wheel path.
+static WHEEL_PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// The pointer in the top-left-origin virtual 1920x1080 frame, or `None` while no cursor exists.
 ///
@@ -585,88 +560,6 @@ unsafe fn pointer() -> Option<[f32; 2]> {
         return None;
     }
     Some([x + half_x, y + half_y])
-}
-
-/// The same pointer, page-checked, for the window-procedure thread the event callback runs on.
-///
-/// # Safety
-/// Call with the cursor link and the screen globals at their fixed 1.163 addresses.
-unsafe fn pointer_checked() -> Option<[f32; 2]> {
-    let body = rd::<usize>(CURSOR_LINK + LINK_NODE)?;
-    if body == 0 {
-        return None;
-    }
-    let x = rd::<f32>(body + POSITION_X)?;
-    let y = rd::<f32>(body + POSITION_Y)?;
-    let half_x = rd::<f32>(SCREEN_HALF_X)?;
-    let half_y = rd::<f32>(SCREEN_HALF_Y)?;
-    if !(x.is_finite() && y.is_finite() && half_x.is_finite() && half_y.is_finite()) {
-        return None;
-    }
-    Some([x + half_x, y + half_y])
-}
-
-/// The shake of the last drawn frame.
-fn last_shake() -> [f32; 2] {
-    [
-        f32::from_bits(LAST_SHAKE[0].load(Relaxed)),
-        f32::from_bits(LAST_SHAKE[1].load(Relaxed)),
-    ]
-}
-
-/// `Input_PushEvent` detour: swallows the left-button press that starts on a knob or the button,
-/// the release that ends it, and the wheel while it is over a knob.
-///
-/// Returning non-zero makes the trampoline rewrite the event type to 0, which no input task
-/// handles, so the game sees neither the press nor the release and never starts a map drag or a
-/// zoom. Nothing else changes: the engine's own key state and capture are untouched, because
-/// `Input_PushEvent` still runs.
-///
-/// The callback only records what it swallowed. The turning, the click sound and the pressed look
-/// all happen on the render thread, where the game's own functions may be called.
-///
-/// # Safety
-/// Called by the trampoline with the game's own `hge`, `eventType`, `key` and `flags` in RCX, EDX,
-/// R8D and R9D. It runs on the window-procedure thread and must not unwind into the game.
-unsafe extern "C" fn on_push_event(_hge: usize, event_type: u32, key: u32, _flags: u32) -> u64 {
-    if !OVERLAY_LIVE.load(Relaxed) || !crate::shelling::map_ready() {
-        return 0;
-    }
-    match event_type {
-        EVENT_BUTTON_DOWN if LEFT_BUTTON_KEYS.contains(&key) => {
-            let Some(point) = pointer_checked() else {
-                return 0;
-            };
-            match knob_at(point, last_shake()) {
-                Some(index) => {
-                    PRESS_TARGET.store(index as i32, Relaxed);
-                    1
-                }
-                None => 0,
-            }
-        }
-        EVENT_BUTTON_UP if LEFT_BUTTON_KEYS.contains(&key) => {
-            if PRESS_TARGET.swap(NO_TARGET, Relaxed) == NO_TARGET {
-                0
-            } else {
-                1
-            }
-        }
-        EVENT_WHEEL => {
-            let Some(point) = pointer_checked() else {
-                return 0;
-            };
-            if knob_at(point, last_shake()).is_none() {
-                return 0;
-            }
-            let direction = (key as i32).signum();
-            if direction != 0 {
-                WHEEL_STEPS.fetch_add(direction, Relaxed);
-            }
-            1
-        }
-        _ => 0,
-    }
 }
 
 /// Plays one of the game's own sound effects through `SX::play`.
@@ -700,79 +593,52 @@ fn wrap_angle(angle: f32) -> f32 {
     angle - (angle / std::f32::consts::TAU).round() * std::f32::consts::TAU
 }
 
-/// Turns one knob by `delta` radians, wrapping the way the native panels do, and ticks once per
-/// detent crossed.
+/// `GUI_WheelFunc` entry hook. Matches the two CCU knobs, turns the native angle and the shelling
+/// amount, plays the vanilla `switch_on` tick and updates the counter text, then returns non-zero
+/// so the trampoline skips the rest of the game function and the wheel event stays swallowed.
+///
+/// # Safety
+/// Called by the trampoline on the input/game thread with the wheeled element in RDX and the wheel
+/// delta in XMM2. It must not unwind into the game.
+unsafe extern "C" fn on_wheel(_context: usize, element: usize, delta: f32) -> u64 {
+    if element == 0 || !delta.is_finite() || delta == 0.0 {
+        return 0;
+    }
+    let index = if element == find_active(CCU_KNOB_L) {
+        0
+    } else if element == find_active(CCU_KNOB_R) {
+        1
+    } else {
+        return 0;
+    };
+    if !WHEEL_PROBE_LOGGED.swap(true, Relaxed) {
+        log::info!("CCU: native wheel reached knob {index}");
+    }
+    let sensitivity: f32 = read(MOUSE_WHEEL);
+    if !sensitivity.is_finite() {
+        return 1;
+    }
+    turn(index, delta * sensitivity / KNOB_WHEEL_DIVISOR);
+    play_sfx(KNOB_SFX, KNOB_SFX_VOLUME, KNOB_SFX_PITCH);
+    let steps = delta.round() as i32;
+    if steps != 0 {
+        adjust(index, steps);
+    }
+    apply_knob_angles();
+    update_counter_text();
+    1
+}
+
+/// Turns one knob by `delta` radians, wrapping the way the native panels do.
 ///
 /// # Safety
 /// Call on the game thread with the native sound system live.
-unsafe fn turn(index: usize, delta: f32, tick: bool) {
+unsafe fn turn(index: usize, delta: f32) {
     if !delta.is_finite() || delta == 0.0 {
         return;
     }
     let current = f32::from_bits(KNOB_ANGLE[index].load(Relaxed));
-    let next = wrap_angle(current + delta);
-    KNOB_ANGLE[index].store(next.to_bits(), Relaxed);
-    if !tick {
-        return;
-    }
-    let before = (current / KNOB_DETENT).floor() as i32;
-    let after = (next / KNOB_DETENT).floor() as i32;
-    if before != after {
-        play_sfx(KNOB_SFX, KNOB_SFX_VOLUME, KNOB_SFX_PITCH);
-    }
-}
-
-/// Turns a knob while it is dragged or while the wheel turns over it, and reports a button click
-/// when the press that started on it ends over it. Everything here is driven by what the event
-/// callback swallowed; the game never saw any of it.
-///
-/// # Safety
-/// Call on the game thread, once per frame, with the shake of the current frame.
-unsafe fn update_input(shake: [f32; 2]) {
-    let Some(point) = pointer() else {
-        return;
-    };
-    let last = [
-        f32::from_bits(LAST_POINTER[0].load(Relaxed)),
-        f32::from_bits(LAST_POINTER[1].load(Relaxed)),
-    ];
-    LAST_POINTER[0].store(point[0].to_bits(), Relaxed);
-    LAST_POINTER[1].store(point[1].to_bits(), Relaxed);
-
-    let target = PRESS_TARGET.load(Relaxed);
-    if (0..KNOB_CENTERS.len() as i32).contains(&target) {
-        let index = target as usize;
-        let dx = point[0] - last[0];
-        let dy = point[1] - last[1];
-        let delta = (dx - dy) * KNOB_DRAG_GAIN;
-        turn(index, delta, true);
-        if delta.is_finite() {
-            let before = f32::from_bits(DRAG_TOTAL[index].load(Relaxed));
-            let after = before + delta;
-            DRAG_TOTAL[index].store(after.to_bits(), Relaxed);
-            let crossed =
-                (after / KNOB_DETENT).floor() as i32 - (before / KNOB_DETENT).floor() as i32;
-            if crossed != 0 {
-                adjust(index, crossed);
-            }
-        }
-    }
-
-    let steps = WHEEL_STEPS.swap(0, Relaxed);
-    if steps != 0 && target == NO_TARGET {
-        if let Some(index) = knob_at(point, shake) {
-            let sensitivity: f32 = read(MOUSE_WHEEL);
-            if sensitivity.is_finite() {
-                turn(
-                    index,
-                    steps as f32 * sensitivity / KNOB_WHEEL_DIVISOR,
-                    false,
-                );
-                play_sfx(KNOB_SFX, KNOB_SFX_VOLUME, KNOB_SFX_PITCH);
-            }
-            adjust(index, steps);
-        }
-    }
+    KNOB_ANGLE[index].store(wrap_angle(current + delta).to_bits(), Relaxed);
 }
 
 /// One adjustment of a knob: `steps` steps of that knob's own shell count. The shelling side decides
@@ -782,17 +648,6 @@ unsafe fn update_input(shake: [f32; 2]) {
 /// Call on the game thread with the campaign map live.
 unsafe fn adjust(index: usize, steps: i32) {
     crate::shelling::adjust_rounds(steps, KNOB_STEP_SHELLS[index]);
-}
-
-/// The knob under `point` this frame, if any.
-fn knob_at(point: [f32; 2], shake: [f32; 2]) -> Option<usize> {
-    KNOB_CENTERS.iter().position(|centre| {
-        inside(
-            point,
-            [centre[0] + shake[0], centre[1] + shake[1]],
-            KNOB_HALF,
-        )
-    })
 }
 
 // --- cockpit gate ---------------------------------------------------------------------------
@@ -853,13 +708,16 @@ unsafe fn identifier_data(element: usize, length: usize) -> Option<usize> {
 /// and identifier checks are not optional.
 ///
 /// With the shade up, the first stage loop aborts at `QUIT_BLACK` **before** it reaches
-/// `Body_UpdateRenderTransform`, so the overlay's detour only fires in the second loop — after the
-/// shade pass. M11 (`0x14030dae4`) sits between the two loops and before the pass, which is where
-/// the overlay has to draw to be dimmed with everything else; the cursor is drawn in the second
-/// loop and still lands on top.
+/// `Body_UpdateRenderTransform`, and M11 (`0x14030dae4`) sits between the two loops and before the
+/// pass. CCU no longer draws in that seam; the helper is retained as the verified reference for
+/// the shade test.
 ///
 /// # Safety
 /// Call on the game thread with the native GUI live.
+#[expect(
+    dead_code,
+    reason = "kept as the verified 1.163 shade-test reference; the native controls no longer gate input on it"
+)]
 unsafe fn shade_pass_active() -> bool {
     let Some(amount) = rd::<f32>(SHADE_AMOUNT) else {
         return false;
@@ -978,25 +836,13 @@ unsafe fn panel_shake() -> [f32; 2] {
 /// angles, the counter text and the input gates in step.
 pub(crate) unsafe fn tick() {
     if !crate::shelling::map_ready() {
-        clear_input_capture();
         return;
     }
     scan_gui_state();
     if PRELANDING_UP.load(Relaxed) {
-        clear_input_capture();
         return;
     }
     let shake = panel_shake();
-    LAST_SHAKE[0].store(shake[0].to_bits(), Relaxed);
-    LAST_SHAKE[1].store(shake[1].to_bits(), Relaxed);
-    let live = !shade_pass_active();
-    OVERLAY_LIVE.store(live, Relaxed);
-    if live {
-        update_input(shake);
-    } else {
-        PRESS_TARGET.store(NO_TARGET, Relaxed);
-        WHEEL_STEPS.store(0, Relaxed);
-    }
     apply_knob_angles();
     update_counter_text();
     if let Some(button) = Some(find_active(CCU_BTN)).filter(|&e| e != 0) {
@@ -1032,15 +878,12 @@ pub(crate) unsafe fn tick() {
     }
 }
 
-/// Clears a press that must not survive the overlay becoming inactive.
-unsafe fn clear_input_capture() {
-    OVERLAY_LIVE.store(false, Relaxed);
-    PRESS_TARGET.store(NO_TARGET, Relaxed);
-    WHEEL_STEPS.store(0, Relaxed);
-}
-
-/// `ClickFunc` handler for the native artillery button.
+/// `ClickFunc` handler for the native controls: swallow knob clicks so a press on a knob cannot
+/// start a map drag, and run the artillery button.
 pub(crate) unsafe fn on_click(name: &str, _element: usize, _button: usize) -> bool {
+    if name == "CCU_KNOB_L" || name == "CCU_KNOB_R" {
+        return true;
+    }
     if name != "CCU_BTN" {
         return false;
     }

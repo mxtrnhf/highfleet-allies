@@ -1,3 +1,16 @@
+# 0.3.72
+
+- Knob input is native now. Removed the whole `Input_PushEvent` detour, including the knob
+  drag and the press/release swallowing. A `GUI_WheelFunc` (`0x140159440`) entry hook handles
+  the wheel the same way the vanilla `MAPMODE_MISSILE_TYPE_SELECT` knob does: it matches the
+  two CCU knobs, turns the native angle (`wheelDelta * mouseWheel / 10`), plays `switch_on`
+  (15.0, pitch 0.7), changes the shelling amount by `wheelDelta` steps, re-applies the knob
+  angles and refreshes the counter text, then returns early so the event is swallowed.
+- The knobs are now `clickable = 1` and their `ClickFunc` handler swallows the click, so a
+  press on a knob cannot start a map drag now that the event interception is gone.
+- Diagnostics: a one-shot `CCU: native wheel reached knob N` line proves the native wheel
+  dispatch is reaching the child.
+
 # 0.3.71
 
 - Lower the shell icon 5 px from v0.3.70 (10 px above the old seam-drawn point).
