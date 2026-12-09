@@ -1,3 +1,16 @@
+# 0.3.60
+
+- Reverted the v0.3.59 M11-only overlay draw. The move fixed the draw-order mismatch on paper, but
+  it regressed four visible cases: the knobs lost the map post-process lightness and read at the
+  wrong brightness; the overlay vanished when missile target selection started; it stayed visible
+  over the landing ship-selection screen; and it vanished under the ESC shade. In all four the
+  state (`MAP_TARGET_TOOL`, `ACTIVE_DIALOG`, the landing screen, the shade) is set after the first
+  stage loop but before M11, so the stage-loop draw still runs while the M11-only draw is gated off.
+  The overlay is back on the `Body_UpdateRenderTransform` stage-loop detour with the M11 fallback.
+- The draw-order split (knobs inside the post-process, the fleet-panel counter and button outside
+  it) needs a separate pass with in-game checks; see
+  `hf_notes/docs/findings/gui-render/04-draw-order-and-symptoms.md`.
+
 # 0.3.58
 
 - Fixed shells vanishing when aimed at the 4th defender in `Missile.seria`:
