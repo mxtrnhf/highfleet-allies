@@ -85,5 +85,7 @@ unsafe extern "C" fn tick() {
 
 unsafe extern "C" fn click(_: usize, element: usize, button: usize, _: usize) -> bool {
     let name = gui::cstr(element + gui::GUI_NAME);
-    hgbb_shop::on_click(&name, element, button) || shelling::on_click(&name, element, button)
+    hgbb_shop::on_click(&name, element, button)
+        || shelling::on_click(&name, element, button)
+        || map_overlay::on_click(&name, element, button)
 }

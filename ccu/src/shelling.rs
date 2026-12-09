@@ -536,8 +536,6 @@ unsafe extern "C" fn on_map_frame() {
     // before the menu snapshot and independently of whether a fleet is selected. It keeps its own
     // `map_ready` gate, which keeps it off the intro and every other dialogue scene that renders
     // over the map.
-    // SAFETY: M11 runs on the game thread with the native map renderer active.
-    crate::map_overlay::draw();
     let (selecting, picking, targeting_fleet, target_city, firing_fleet) = {
         let Ok(menu) = MENU.try_lock() else {
             return;

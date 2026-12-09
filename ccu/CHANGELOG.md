@@ -1,3 +1,23 @@
+# 0.3.64
+
+- The two knobs, the six-digit shell counter and the artillery button are now created as native
+  `Gui` children of `MAPMODE_FLEET` at the return of `initializeFleetMapGui?`
+  (`0x1401e2300`). The return hook detours the single epilogue at `0x1401e4a7c`
+  (`pop r15/r14/r13`), after the panel Link `0x143a13e90` is set. Each child uses the vanilla
+  sequence: `New(0xe70)` + `GUI_DefaultConstructor` + parent vtable `+0x50` add +
+  `Body_ConfigureGuiShell` + `SetBackground_` (shadow/knob or button art) + `GUI_Load` +
+  `resetGuiStrings`, then font/text/flags.
+- Layers: button and knobs are stage 2 (panel stage `0x41` -> `0x43`), the counter stage 3
+  (`0x44`). The engine now owns their visibility, lighting, shake, depth and lifetime. The
+  `Body_UpdateRenderTransform` seam detour, the M11 fallback, the `hgeFont` counter and the
+  late tick/ensure path are gone.
+- Input: the `ClickFunc` hook handles the native button (`CCU_BTN`); the `Input_PushEvent`
+  hook only consumes knob wheel/drag (the knobs are `wheelable=1`). The counter text is copied
+  into `GUI.text` (`+0xca8`) only when the shell count changes.
+- Confirmed: `Body_ConfigureGuiShell` width/height are caller stack slots `[rsp+0x20]` /
+  `[rsp+0x28]` (callee-entry `0x28`/`0x30`); `resetGuiStrings` clears only `mediaHandle` and
+  the four backname strings, so text/font are set after it.
+
 # 0.3.63
 
 - The native knobs now land on layer `0x44`: `MAPMODE_FLEET` is stage `0x41` (written at the end
