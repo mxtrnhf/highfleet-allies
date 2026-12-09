@@ -53,8 +53,24 @@ const BUTTON_CENTER: [f32; 2] = [1292.5, 280.5];
 const COUNTER_CENTER: [f32; 2] = [1414.5, 287.5];
 const COUNTER_SIZE: [f32; 2] = [114.0, 21.0];
 const COUNTER_DIGITS: usize = 6;
-const COUNTER_FONT_NAME: &CStr = c"dinpro_18_black";
-const COUNTER_FONT_COLOR: u32 = 0x00c2_b7a5;
+/// The font the game gives `MAPMODE_CARGO_GOLD` and `MAPMODE_RP`, the strategic map's gold and
+/// spare-parts counters: 19x21 glyph cells with the dark readout background baked into the art,
+/// digits and space only. This is the CCU counter's original font (`hf_ccu` before v0.3.64).
+const COUNTER_FONT_NAME: &CStr = c"radio_20";
+/// The glyph art carries its own beige-on-dark colour, so the element tint stays white.
+const COUNTER_FONT_COLOR: u32 = 0x00ff_ffff;
+/// `Gui::fontBlend` (`+0xdac`), passed to `Font_SetupByName`; the original counter used blend 2.
+const COUNTER_FONT_BLEND: u32 = 2;
+/// `Animation sign_shell_hi` of `Media/Tex/Midground2.res` (rect 4056,2512,13x29, hotspot 6,14):
+/// the white shell that labels the counter.
+const COUNTER_ICON: &CStr = c"sign_shell_hi";
+/// Icon centre relative to the counter element's centre: the old screen point (1481.75, 296.0)
+/// minus the counter centre (1414.5, 287.5).
+const COUNTER_ICON_OFFSET: [f32; 2] = [67.25, 8.5];
+/// Half size, so 6.5x14.5 px, as the seam-drawn counter had it.
+const COUNTER_ICON_SCALE: f32 = 0.5;
+/// `0xFFC2B7A5` as the sprite's RGBA multiplier: the white shell takes the panel's beige.
+const COUNTER_ICON_TINT: [f32; 4] = [0.760_784_3, 0.717_647_1, 0.647_058_8, 1.0];
 const DEFAULT_FONT: &CStr = c"flash_large_shadow";
 /// The global `Link` `Gui_ShowCursorTooltip` points at the cursor body.
 const CURSOR_LINK: usize = 0x1_403c_0d38;
@@ -122,11 +138,13 @@ const ELEMENT_FONTCOLOR: usize = 0xa8c;
 const ELEMENT_FONTNAME: usize = 0xd88;
 const ELEMENT_TEXT: usize = 0xca8;
 const ELEMENT_ALIGN: usize = 0xdb4;
+const ELEMENT_FONTBLEND: usize = 0xdac;
 const SPRITE_POS_X: usize = 0x58;
 const SPRITE_POS_Y: usize = 0x5c;
 const SPRITE_ROTATION: usize = 0x60;
 const SPRITE_SCALE_X: usize = 0x68;
 const SPRITE_SCALE_Y: usize = 0x6c;
+const SPRITE_COLOR: usize = 0x118;
 
 const CCU_BTN: &CStr = c"CCU_BTN";
 const CCU_KNOB_L: &CStr = c"CCU_KNOB_L";
@@ -400,14 +418,27 @@ unsafe fn build_controls() -> Result<(), String> {
             empty,
             COUNTER_FONT_NAME,
         )?;
+        // The shell icon is an ordinary sprite of the counter element, so the sprite pass draws it
+        // with the panel. `radio_20` and the icon reproduce the pre-v0.3.64 counter exactly.
+        let icon = add_sprite(child, COUNTER_ICON);
         load_and_reset(child);
+        if plausible(icon) {
+            write_f32(icon + SPRITE_POS_X, COUNTER_ICON_OFFSET[0]);
+            write_f32(icon + SPRITE_POS_Y, COUNTER_ICON_OFFSET[1]);
+            write_f32(icon + SPRITE_SCALE_X, COUNTER_ICON_SCALE);
+            write_f32(icon + SPRITE_SCALE_Y, COUNTER_ICON_SCALE);
+            for (index, value) in COUNTER_ICON_TINT.iter().enumerate() {
+                write_f32(icon + SPRITE_COLOR + index * 4, *value);
+            }
+        }
         // `Body_UpdateHudMarkers` gives every body with opacity > 0 and the ready flag +0x910 a
         // type-1 marker, whose renderer (`Hud_MarkerType1Render` `0x1402e1140`) calls the GUI
         // draw virtual `+0x238`; `Gui_Draw` (`0x140166420`) draws `text` with `fontname` and
-        // `fontcolor`. No sprite or `meta` (`+0x1c0`) change is needed for that path.
+        // `fontcolor`. No `meta` (`+0x1c0`) change is needed for that path.
         let assign: AssignCStrFn = std::mem::transmute(ASSIGN_CSTR);
         assign(child + ELEMENT_FONTNAME, COUNTER_FONT_NAME.as_ptr());
         write_u32(child + ELEMENT_FONTCOLOR, COUNTER_FONT_COLOR);
+        write_u32(child + ELEMENT_FONTBLEND, COUNTER_FONT_BLEND);
         write_u32(child + ELEMENT_ALIGN, 2);
         set_flags(child, 3, 0, 0, 0);
         COUNTER_VALUE.store(u32::MAX, Relaxed);

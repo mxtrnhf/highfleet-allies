@@ -1,5 +1,7 @@
-# 0.3.68
+# 0.3.69
 
+- The v0.3.68 build only bumped the version and changelog; its source change never landed, so it
+  behaves exactly like v0.3.67. This build carries the change.
 - Counter look restored to the pre-native overlay instead of the generic `dinpro_18_black`:
   - font `radio_20`, the vanilla `MAPMODE_CARGO_GOLD`/`MAPMODE_RP` counter face (19x21 glyph
     cells with the dark readout baked in), tinted white, blend 2;
