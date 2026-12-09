@@ -1,3 +1,18 @@
+# 0.3.67
+
+- Crash fix (C++ `0xe06d7363` / `stringTooLongError`): `CopyString` is
+  `assign(dst, src, count)`, not a C-string setter. The counter font-name and text assignments
+  passed only two arguments, leaving `count` (`r8`) as garbage; v0.3.66 happened to leave a huge
+  value there and the native string threw. Both now go through the game's own
+  `EscadraName_AssignFromCStr` (`0x140015390`), which computes `strlen` first.
+- Counter text: this is also the real cause of the invisible font. With the broken call the
+  font name was written with a zero/garbage length, so `Gui_Draw` had no font. Removed the
+  speculative `sprite_unset` backing sprite and the `Body+0x1c0` `meta` write: the type-1
+  marker is emitted for every body with opacity > 0 and the ready flag `+0x910`, so no sprite
+  or meta change is needed. The one-shot probe now records `meta`, `code`, `stage`, `ready`,
+  `opacity`, `computed`, projected screen position, text/font length and sprite count.
+- Hover, pressed art and the `switch_press` click sound are unchanged from v0.3.66.
+
 # 0.3.66
 
 - Counter text: added the zero-scale `sprite_unset` backing sprite that v0.3.65 announced but

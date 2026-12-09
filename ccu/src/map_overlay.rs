@@ -94,7 +94,11 @@ const GUI_CONFIGURE_SHELL: usize = 0x1_4016_a350;
 const SET_BACKGROUND: usize = 0x1_4001_be50;
 const GUI_LOAD: usize = 0x1_4016_3110;
 const RESET_GUI_STRINGS: usize = 0x1_4015_cc30;
-const COPY_STRING: usize = 0x1_4000_56e0;
+/// `EscadraName_AssignFromCStr` (`0x140015390`): resets the name to SSO capacity, then calls
+/// `CopyString(this, text, strlen(text))`. `CopyString` (`0x1400056e0`) is
+/// `assign(dst, src, count)` and throws `stringTooLongError` when the third argument is garbage,
+/// so a plain C string must go through this wrapper rather than a two-argument call.
+const ASSIGN_CSTR: usize = 0x1_4001_5390;
 const FIND_GUI_ELEMENT: usize = 0x1_401a_9170;
 const NODE_ADD_SLOT: usize = 0x50;
 /// `initializeFleetMapGui?` single epilogue: `pop r15; pop r14; pop r13`, then `pop r12`.
@@ -104,6 +108,9 @@ const INITIALIZE_RESUME: usize = 0x1_401e_4a82;
 
 const ELEMENT_STAGE: usize = 0x8d8;
 const ELEMENT_OPACITY: usize = 0x8f8;
+const ELEMENT_COMPUTED_OPACITY: usize = 0x98c;
+const ELEMENT_SCREEN_X: usize = 0x95c;
+const ELEMENT_SCREEN_Y: usize = 0x960;
 const ELEMENT_SPRITES_BEGIN: usize = 0x8c0;
 const ELEMENT_SPRITES_END: usize = 0x8c8;
 const ELEMENT_FOCUSABLE: usize = 0xa38;
@@ -160,7 +167,7 @@ type ConfigureShellFn = unsafe extern "win64" fn(
 );
 type SetBackgroundFn = unsafe extern "win64" fn(usize, i32, *const c_char, f32, u8, i32) -> usize;
 type LoadFn = unsafe extern "win64" fn(usize);
-type CopyStringFn = unsafe extern "win64" fn(usize, *const c_char);
+type AssignCStrFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
 type FindGuiFn = unsafe extern "win64" fn(*const c_char) -> usize;
 type SetSpriteAnimationFn = unsafe extern "win64" fn(usize, *const c_char, i32, u8, f32);
 
@@ -189,16 +196,6 @@ unsafe fn write_u32(addr: usize, value: u32) {
 unsafe fn write_f32(addr: usize, value: f32) {
     if rd::<u32>(addr).is_some() {
         (addr as *mut f32).write_unaligned(value);
-    }
-}
-
-/// Writes one 64-bit value into game memory after a readability check.
-///
-/// # Safety
-/// `addr` must be inside a mapped, game-owned field; the check is only a page guard.
-unsafe fn write_u64(addr: usize, value: u64) {
-    if rd::<u64>(addr).is_some() {
-        (addr as *mut u64).write_unaligned(value);
     }
 }
 
@@ -364,6 +361,8 @@ unsafe fn build_controls() -> Result<(), String> {
         add_sprite(child, BUTTON);
         load_and_reset(child);
         set_flags(child, 2, 1, 1, 0);
+        BUTTON_ART_STATE.store(0, Relaxed);
+        BUTTON_FLASH.store(0, Relaxed);
     }
 
     for (index, guid) in [CCU_KNOB_L, CCU_KNOB_R].iter().enumerate() {
@@ -401,25 +400,13 @@ unsafe fn build_controls() -> Result<(), String> {
             empty,
             COUNTER_FONT_NAME,
         )?;
-        let blank = add_sprite(child, c"sprite_unset");
         load_and_reset(child);
-        if plausible(blank) {
-            write_f32(blank + SPRITE_SCALE_X, 0.0);
-            write_f32(blank + SPRITE_SCALE_Y, 0.0);
-        }
-        // `Body_UpdateHudMarkers` registers a body for the type-1 (draw-virtual) pass when
-        // `(*(u8*)(body+0x1c0) & 5) == 5`; a Gui child otherwise gets only the type-2
-        // sprite marker. Copy those low flags from a vanilla text control.
-        let mut flags = rd::<u64>(child + 0x1c0).unwrap_or(0);
-        if let Some(vanilla) = Some(find_active(c"MAPMODE_MISSILE_TYPE")).filter(|&e| e != 0) {
-            if let Some(vanilla_flags) = rd::<u64>(vanilla + 0x1c0) {
-                flags = (flags & !5) | (vanilla_flags & 5);
-            }
-        }
-        flags |= 5;
-        write_u64(child + 0x1c0, flags);
-        let copy: CopyStringFn = std::mem::transmute(COPY_STRING);
-        copy(child + ELEMENT_FONTNAME, COUNTER_FONT_NAME.as_ptr());
+        // `Body_UpdateHudMarkers` gives every body with opacity > 0 and the ready flag +0x910 a
+        // type-1 marker, whose renderer (`Hud_MarkerType1Render` `0x1402e1140`) calls the GUI
+        // draw virtual `+0x238`; `Gui_Draw` (`0x140166420`) draws `text` with `fontname` and
+        // `fontcolor`. No sprite or `meta` (`+0x1c0`) change is needed for that path.
+        let assign: AssignCStrFn = std::mem::transmute(ASSIGN_CSTR);
+        assign(child + ELEMENT_FONTNAME, COUNTER_FONT_NAME.as_ptr());
         write_u32(child + ELEMENT_FONTCOLOR, COUNTER_FONT_COLOR);
         write_u32(child + ELEMENT_ALIGN, 2);
         set_flags(child, 3, 0, 0, 0);
@@ -429,11 +416,15 @@ unsafe fn build_controls() -> Result<(), String> {
             let begin = rd::<usize>(child + ELEMENT_SPRITES_BEGIN).unwrap_or(0);
             let end = rd::<usize>(child + ELEMENT_SPRITES_END).unwrap_or(0);
             log::info!(
-                "CCU: counter probe flags1c0={:#x} code={:#x} stage={:?} opacity={:?} text_len={:?} font_len={:?} sprites={}",
-                flags,
+                "CCU: counter probe meta={:#x} code={:#x} stage={:?} ready={:?} opacity={:?} computed={:?} screen=({:?},{:?}) text_len={:?} font_len={:?} sprites={}",
+                rd::<u64>(child + 0x1c0).unwrap_or(0),
                 rd::<u32>(child + 0x28).unwrap_or(0),
                 rd::<i32>(child + ELEMENT_STAGE),
+                rd::<u8>(child + 0x910),
                 rd::<f32>(child + ELEMENT_OPACITY),
+                rd::<f32>(child + ELEMENT_COMPUTED_OPACITY),
+                rd::<f32>(child + ELEMENT_SCREEN_X),
+                rd::<f32>(child + ELEMENT_SCREEN_Y),
                 rd::<usize>(child + ELEMENT_TEXT + 0x10),
                 rd::<usize>(child + ELEMENT_FONTNAME + 0x10),
                 if begin != 0 && end > begin { (end - begin) / 8 } else { 0 }
@@ -1093,6 +1084,6 @@ unsafe fn update_counter_text() {
             break;
         }
     }
-    let copy: CopyStringFn = std::mem::transmute(COPY_STRING);
-    copy(child + ELEMENT_TEXT, text.as_ptr().cast());
+    let assign: AssignCStrFn = std::mem::transmute(ASSIGN_CSTR);
+    assign(child + ELEMENT_TEXT, text.as_ptr().cast());
 }
