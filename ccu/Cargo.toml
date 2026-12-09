@@ -1,6 +1,6 @@
 [package]
 name = "hf-ccu"
-version = "0.3.65"
+version = "0.3.66"
 edition = "2021"
 description = "Cruisers & Carriers Update: campaign shelling for HighFleet Steam 1.163."
 

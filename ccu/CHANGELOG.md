@@ -1,3 +1,15 @@
+# 0.3.66
+
+- Counter text: added the zero-scale `sprite_unset` backing sprite that v0.3.65 announced but
+  did not actually contain, and set the `Body+0x1c0` low flags (`&5`) so
+  `Body_UpdateHudMarkers` registers the element for the type-1 draw-virtual pass
+  (`Hud_MarkerType1Render`). The low flags are copied from `MAPMODE_MISSILE_TYPE` when it is
+  present. A one-shot `CCU: counter probe …` line records the resulting flags, code, stage,
+  opacity, text/font lengths and sprite count.
+- Button: restored hover art (`button_artillery_on`), pressed art (`button_artillery_check`) and
+  the `switch_press` sound on click; art state changes only when the hover/press state changes.
+  The `CCU: button click …` / `CCU: shelling menu open=…` probes remain.
+
 # 0.3.65
 
 - Native button click: removed the `OVERLAY_LIVE` gate from the `ClickFunc` handler (it can be

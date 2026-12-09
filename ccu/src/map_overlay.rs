@@ -40,8 +40,12 @@ const SHADOW_OFFSET: [f32; 2] = [5.0, 10.0];
 const KNOB_CENTERS: [[f32; 2]; 2] = [[1355.0, 253.0], [1417.0, 253.0]];
 /// The artillery button art from `Media/Tex_Extra/button_artillery.png`.
 const BUTTON: &CStr = c"button_artillery";
+const BUTTON_ON: &CStr = c"button_artillery_on";
 const BUTTON_CHECK: &CStr = c"button_artillery_check";
 const BUTTON_FLASH_FRAMES: i32 = 6;
+const BUTTON_HALF: [f32; 2] = [43.0, 20.5];
+const BUTTON_SFX: &CStr = c"switch_press";
+const BUTTON_SFX_VOLUME: f32 = 80.0;
 const BUTTON_SIZE: [f32; 2] = [86.0, 41.0];
 /// Button centre in the top-left-origin virtual 1920x1080 frame.
 const BUTTON_CENTER: [f32; 2] = [1292.5, 280.5];
@@ -133,6 +137,10 @@ static COUNTER_VALUE: AtomicU32 = AtomicU32::new(u32::MAX);
 static BUILD_LOGGED: AtomicBool = AtomicBool::new(false);
 /// Frames of pressed button art left after a click.
 static BUTTON_FLASH: AtomicI32 = AtomicI32::new(0);
+/// Native button art state: 0 base, 1 hover, 2 pressed.
+static BUTTON_ART_STATE: AtomicU32 = AtomicU32::new(0);
+/// One-shot counter diagnostic.
+static COUNTER_PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
 
 type NewFn = unsafe extern "win64" fn(usize) -> usize;
 type CtorFn = unsafe extern "win64" fn(usize, u8) -> usize;
@@ -181,6 +189,16 @@ unsafe fn write_u32(addr: usize, value: u32) {
 unsafe fn write_f32(addr: usize, value: f32) {
     if rd::<u32>(addr).is_some() {
         (addr as *mut f32).write_unaligned(value);
+    }
+}
+
+/// Writes one 64-bit value into game memory after a readability check.
+///
+/// # Safety
+/// `addr` must be inside a mapped, game-owned field; the check is only a page guard.
+unsafe fn write_u64(addr: usize, value: u64) {
+    if rd::<u64>(addr).is_some() {
+        (addr as *mut u64).write_unaligned(value);
     }
 }
 
@@ -383,7 +401,23 @@ unsafe fn build_controls() -> Result<(), String> {
             empty,
             COUNTER_FONT_NAME,
         )?;
+        let blank = add_sprite(child, c"sprite_unset");
         load_and_reset(child);
+        if plausible(blank) {
+            write_f32(blank + SPRITE_SCALE_X, 0.0);
+            write_f32(blank + SPRITE_SCALE_Y, 0.0);
+        }
+        // `Body_UpdateHudMarkers` registers a body for the type-1 (draw-virtual) pass when
+        // `(*(u8*)(body+0x1c0) & 5) == 5`; a Gui child otherwise gets only the type-2
+        // sprite marker. Copy those low flags from a vanilla text control.
+        let mut flags = rd::<u64>(child + 0x1c0).unwrap_or(0);
+        if let Some(vanilla) = Some(find_active(c"MAPMODE_MISSILE_TYPE")).filter(|&e| e != 0) {
+            if let Some(vanilla_flags) = rd::<u64>(vanilla + 0x1c0) {
+                flags = (flags & !5) | (vanilla_flags & 5);
+            }
+        }
+        flags |= 5;
+        write_u64(child + 0x1c0, flags);
         let copy: CopyStringFn = std::mem::transmute(COPY_STRING);
         copy(child + ELEMENT_FONTNAME, COUNTER_FONT_NAME.as_ptr());
         write_u32(child + ELEMENT_FONTCOLOR, COUNTER_FONT_COLOR);
@@ -391,6 +425,20 @@ unsafe fn build_controls() -> Result<(), String> {
         set_flags(child, 3, 0, 0, 0);
         COUNTER_VALUE.store(u32::MAX, Relaxed);
         update_counter_text();
+        if !COUNTER_PROBE_LOGGED.swap(true, Relaxed) {
+            let begin = rd::<usize>(child + ELEMENT_SPRITES_BEGIN).unwrap_or(0);
+            let end = rd::<usize>(child + ELEMENT_SPRITES_END).unwrap_or(0);
+            log::info!(
+                "CCU: counter probe flags1c0={:#x} code={:#x} stage={:?} opacity={:?} text_len={:?} font_len={:?} sprites={}",
+                flags,
+                rd::<u32>(child + 0x28).unwrap_or(0),
+                rd::<i32>(child + ELEMENT_STAGE),
+                rd::<f32>(child + ELEMENT_OPACITY),
+                rd::<usize>(child + ELEMENT_TEXT + 0x10),
+                rd::<usize>(child + ELEMENT_FONTNAME + 0x10),
+                if begin != 0 && end > begin { (end - begin) / 8 } else { 0 }
+            );
+        }
     }
     Ok(())
 }
@@ -928,14 +976,35 @@ pub(crate) unsafe fn tick() {
     }
     apply_knob_angles();
     update_counter_text();
-    if BUTTON_FLASH.load(Relaxed) > 0 {
-        let left = BUTTON_FLASH.fetch_sub(1, Relaxed) - 1;
-        if left <= 0 {
-            let button = find_active(CCU_BTN);
-            if button != 0 {
-                let set_animation: SetSpriteAnimationFn = std::mem::transmute(0x1_4005_2a10usize);
-                set_animation(button, BUTTON.as_ptr(), 0, 0, 0.0);
-            }
+    if let Some(button) = Some(find_active(CCU_BTN)).filter(|&e| e != 0) {
+        let flash = BUTTON_FLASH.load(Relaxed);
+        let hover = pointer().is_some_and(|point| {
+            inside(
+                point,
+                [BUTTON_CENTER[0] + shake[0], BUTTON_CENTER[1] + shake[1]],
+                BUTTON_HALF,
+            )
+        });
+        let desired = if flash > 0 {
+            2
+        } else if hover {
+            1
+        } else {
+            0
+        };
+        if BUTTON_ART_STATE.swap(desired, Relaxed) != desired {
+            let art = if desired == 2 {
+                BUTTON_CHECK
+            } else if desired == 1 {
+                BUTTON_ON
+            } else {
+                BUTTON
+            };
+            let set_animation: SetSpriteAnimationFn = std::mem::transmute(0x1_4005_2a10usize);
+            set_animation(button, art.as_ptr(), 0, 0, 0.0);
+        }
+        if flash > 0 {
+            BUTTON_FLASH.store(flash - 1, Relaxed);
         }
     }
 }
@@ -965,6 +1034,7 @@ pub(crate) unsafe fn on_click(name: &str, _element: usize, _button: usize) -> bo
         log::info!("CCU: artillery button ignored while missile aiming");
         return true;
     }
+    play_sfx(BUTTON_SFX, BUTTON_SFX_VOLUME, 1.0);
     let opened = crate::shelling::open_menu();
     log::info!("CCU: shelling menu open={opened}");
     let button = find_active(CCU_BTN);
