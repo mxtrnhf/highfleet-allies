@@ -1,3 +1,7 @@
+# 0.3.70
+
+- Move the shell icon 15 px up inside the counter box.
+
 # 0.3.69
 
 - The v0.3.68 build only bumped the version and changelog; its source change never landed, so it

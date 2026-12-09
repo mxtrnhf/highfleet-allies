@@ -64,9 +64,9 @@ const COUNTER_FONT_BLEND: u32 = 2;
 /// `Animation sign_shell_hi` of `Media/Tex/Midground2.res` (rect 4056,2512,13x29, hotspot 6,14):
 /// the white shell that labels the counter.
 const COUNTER_ICON: &CStr = c"sign_shell_hi";
-/// Icon centre relative to the counter element's centre: the old screen point (1481.75, 296.0)
-/// minus the counter centre (1414.5, 287.5).
-const COUNTER_ICON_OFFSET: [f32; 2] = [67.25, 8.5];
+/// Icon centre relative to the counter element's centre. The old seam-drawn point was
+/// (1481.75, 296.0), i.e. offset `[67.25, 8.5]`; the icon sits 15 px higher from v0.3.70.
+const COUNTER_ICON_OFFSET: [f32; 2] = [67.25, -6.5];
 /// Half size, so 6.5x14.5 px, as the seam-drawn counter had it.
 const COUNTER_ICON_SCALE: f32 = 0.5;
 /// `0xFFC2B7A5` as the sprite's RGBA multiplier: the white shell takes the panel's beige.
