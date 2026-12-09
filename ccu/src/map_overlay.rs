@@ -237,6 +237,10 @@ const GUI_CREATE_STD_CHILD: usize = 0x1_4020_2e30;
 /// `+0x114` layer offset and added to the body stage by `Body_UpdateHudMarkers`; the vanilla
 /// knobs pass 0 (campaign layer 6). `insertIndex = -1` appends.
 const SET_BACKGROUND: usize = 0x1_4001_be50;
+/// `GUI::Load` is vtable slot `+0x88`; every vanilla builder adds its sprites **before** this
+/// call. `resetGuiStrings` (`0x14015cc30`) clears the shell strings afterwards.
+const GUI_LOAD_SLOT: usize = 0x88;
+const RESET_GUI_STRINGS: usize = 0x1_4015_cc30;
 const ELEMENT_STAGE: usize = 0x8d8;
 const ELEMENT_SIZE_X: usize = 0x218;
 const ELEMENT_SIZE_Y: usize = 0x21c;
@@ -269,6 +273,8 @@ static FLEET_PANEL_ELEMENT: AtomicUsize = AtomicUsize::new(0);
 static NATIVE_KNOBS: AtomicUsize = AtomicUsize::new(0);
 /// One-shot log if the native child cannot be created.
 static KNOB_CREATE_LOGGED: AtomicBool = AtomicBool::new(false);
+/// One-shot probe for the first native knob child.
+static KNOB_PROBE_LOGGED: AtomicBool = AtomicBool::new(false);
 /// One-shot probes for the first ESC frame, to separate "not drawn" from "too dark".
 static ESC_FRAME_LOGGED: AtomicBool = AtomicBool::new(false);
 static ESC_DRAWN_LOGGED: AtomicBool = AtomicBool::new(false);
@@ -1159,19 +1165,48 @@ unsafe fn ensure_native_knobs() {
     NATIVE_KNOBS.store(child, Relaxed);
 }
 
+/// Calls `GUI::Load` (vtable `+0x88`) to resolve the sprites' media after they are appended.
+///
+/// # Safety
+/// `child` must be a live GUI element with a valid vtable.
+unsafe fn gui_load(child: usize) {
+    let Some(vtable) = rd::<usize>(child) else {
+        return;
+    };
+    let Some(slot) = rd::<usize>(vtable + GUI_LOAD_SLOT) else {
+        return;
+    };
+    let load: unsafe extern "win64" fn(usize) = std::mem::transmute(slot);
+    load(child);
+}
+
+/// Calls `resetGuiStrings` (`0x14015cc30`) to clear the shell strings after the native build.
+///
+/// # Safety
+/// Call on the game thread with `child` a live GUI element.
+unsafe fn reset_gui_strings(child: usize) {
+    let reset: unsafe extern "win64" fn(usize) = std::mem::transmute(RESET_GUI_STRINGS);
+    reset(child);
+}
+
 /// Adds the knob and shadow sprites to a newly created `CCU_KNOBS` child.
+///
+/// The build order matches the vanilla knob builders: `SetBackground_` appends the sprites,
+/// then `GUI::Load` resolves the media, then the sprite offsets/scales are written. The final
+/// stage is `3`, which the parent `MAPMODE_FLEET` (`+0x8d8 = 0x41`) turns into layer `0x44`,
+/// one below the cursor and above the panel face (`0x43`).
 ///
 /// # Safety
 /// Call on the game thread with `child` an active `Gui` element.
 unsafe fn configure_native_knobs(child: usize) {
-    write_u32(child + ELEMENT_STAGE, 2);
+    write_u32(child + ELEMENT_STAGE, 3);
     write_f32(child + ELEMENT_SIZE_X, 124.0);
     write_f32(child + ELEMENT_SIZE_Y, 41.0);
     write_f32(child + ELEMENT_OPACITY, 1.0);
 
     let set_background: SetBackgroundFn = std::mem::transmute(SET_BACKGROUND);
     // Append order is shadow then knob; the second knob sits 62 px right of the first.
-    let sprites = [
+    let art = [
         (
             KNOB_SHADOW.as_ptr(),
             SHADOW_OFFSET[0] * KNOB_SCALE,
@@ -1185,15 +1220,38 @@ unsafe fn configure_native_knobs(child: usize) {
         ),
         (KNOB.as_ptr(), KNOB_CENTERS[1][0] - KNOB_CENTERS[0][0], 0.0),
     ];
-    for (name, x, y) in sprites {
-        let sprite = set_background(child, 0, name, -1.0, 0, -1);
+    let mut sprites = [0usize; 4];
+    for (index, (name, _, _)) in art.iter().enumerate() {
+        let sprite = set_background(child, 0, *name, -1.0, 0, -1);
+        if plausible(sprite) {
+            sprites[index] = sprite;
+        }
+    }
+    // Vanilla order: sprites -> Load -> reset strings. Writing the offsets before Load can be
+    // undone by the media resolution, which is one of the two reasons the v0.3.62 art vanished.
+    gui_load(child);
+    reset_gui_strings(child);
+    for (index, (_, x, y)) in art.iter().enumerate() {
+        let sprite = sprites[index];
         if !plausible(sprite) {
             continue;
         }
-        write_f32(sprite + SPRITE_POS_X, x);
-        write_f32(sprite + SPRITE_POS_Y, y);
+        write_f32(sprite + SPRITE_POS_X, *x);
+        write_f32(sprite + SPRITE_POS_Y, *y);
         write_f32(sprite + SPRITE_SCALE_X, KNOB_SCALE);
         write_f32(sprite + SPRITE_SCALE_Y, KNOB_SCALE);
+    }
+    // Body::Add rebases the stage at attach time; keep the final layer 0x44 after the build.
+    write_u32(child + ELEMENT_STAGE, 3);
+    if !KNOB_PROBE_LOGGED.swap(true, Relaxed) {
+        log::info!(
+            "CCU: knob probe panel_stage={:?} child_stage={:?} sprite0_114={:?} sprite0_68={:?} sprite0_128={:?}",
+            rd::<i32>(FLEET_PANEL_ELEMENT.load(Relaxed) + ELEMENT_STAGE),
+            rd::<i32>(child + ELEMENT_STAGE),
+            rd::<i32>(sprites[0] + 0x114),
+            rd::<f32>(sprites[0] + SPRITE_SCALE_X),
+            rd::<f32>(sprites[0] + 0x128),
+        );
     }
 }
 

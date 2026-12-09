@@ -1,3 +1,16 @@
+# 0.3.63
+
+- The native knobs now land on layer `0x44`: `MAPMODE_FLEET` is stage `0x41` (written at the end
+  of `initializeFleetMapGui?`), so `CCU_KNOBS+0x8d8 = 3` puts them one layer above the panel face
+  (`SetBackground_` index 2 -> `0x43`) and one below the cursor (`0x45`). v0.3.62's stage 2 was
+  the same layer as the face.
+- The child build now follows the vanilla order: `SetBackground_` appends the four sprites, then
+  `GUI::Load` (vtable `+0x88`) resolves them, then the sprite offsets/scales are written. v0.3.62
+  wrote the offsets/scales before `Load`, which can be undone by the media resolution. The
+  sprite scale is still `0.5`.
+- One-shot log: `CCU: knob probe panel_stage=… child_stage=… sprite0_114=… sprite0_68=… sprite0_128=…`
+  on the first successful child build, so the next run can prove the layer and sprite state.
+
 # 0.3.62
 
 - The native map knobs now actually draw. `SetBackground_`'s index argument is written to
