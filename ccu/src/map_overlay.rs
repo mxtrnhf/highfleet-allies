@@ -16,11 +16,12 @@
 //! `ShaderMapPostProcessing`, and hides, dims and shakes them with the panel. No seam, tint or
 //! frame-stamp bookkeeping is involved.
 //!
-//! The counter and the artillery button sit on the same `fleet_panel_04` art, but that panel's
-//! pixels are a post-post composite at `0x14030d9b5`; no sprite or child of the element is drawn
-//! there. They stay on the clean screen-space seam M11 (`0x14030dae4`), which is after that
-//! composite and inside the ESC shade. M11 is after the game's cursor draw, so when the pointer is
-//! over the button the cursor's own sprite is re-submitted with `Hud_DrawSpriteAt` (`0x1402e0bd0`).
+//! The counter and the artillery button sit on the same `fleet_panel_04` art, whose visible
+//! face is drawn inside the map post-process. They are submitted from the first stage loop's
+//! `Body_UpdateRenderTransform` detour, before the cursor and before the post, so they are shaded
+//! with the panel face and the cursor stays above them. M11 (`0x14030dae4`) is the fallback for
+//! the frames where loop 1 aborts at `QUIT_BLACK` (ESC) or never reaches the cursor; it is after
+//! the panel composite and inside the ESC shade, and the loop-2 cursor is drawn above it.
 //!
 //! The M11 seam already runs behind the intro logos and the title, so the overlay additionally
 //! requires the strategic-map cockpit GUI to have been built.
@@ -207,23 +208,22 @@ const WHITE: u32 = 0xffff_ffff;
 const IDENTIFIER_LENGTH: usize = 0x10;
 const IDENTIFIER_READ_LIMIT: usize = 48;
 
-// --- cursor and the M11 fleet items ---------------------------------------------------------
+// --- cursor and the stage/M11 fleet items ----------------------------------------------------
 
 /// The global `Link` `Gui_ShowCursorTooltip` (`0x1401c5b40`) points at the cursor body. `SetLink`
 /// (`0x140194de0`) keeps the node at `+0x8` and the cached id at `+0x10`.
 const CURSOR_LINK: usize = 0x1_403c_0d38;
 const LINK_NODE: usize = 0x8;
-/// `Hud_DrawSpriteAt(sprite, body, render_pos*, projected_pos*, angle, matrix*, scale_pair*,
-/// scale, alpha, flag)` (`0x1402e0bd0`): resubmits the cursor over the M11 button.
-const HUD_DRAW_SPRITE_AT: usize = 0x1_402e_0bd0;
-const CURSOR_SPRITE: usize = 0x8b8;
-const CURSOR_RENDER_POS: usize = 0x964;
-const CURSOR_PROJECTED_POS: usize = 0x95c;
-const CURSOR_ANGLE: usize = 0x96c;
-const CURSOR_MATRIX: usize = 0x970;
-const CURSOR_SCALE_PAIR: usize = 0x980;
-const CURSOR_SCALE: usize = 0x988;
-const CURSOR_ALPHA: usize = 0x98c;
+/// `Body_UpdateRenderTransform(body, frame_stamp)` (`0x14004dd50`), detoured so the counter and
+/// button are submitted in the first stage loop, before the map post-process and before the
+/// cursor draw.
+const BODY_TRANSFORM: usize = 0x1_4004_dd50;
+const BODY_TRANSFORM_PROLOGUE: [u8; 5] = [0x48, 0x89, 0x5c, 0x24, 0x18];
+/// Return address of the cursor transform call at `0x14030d2e2` in the first stage loop.
+const STAGE_LOOP_1_RETURN: usize = 0x1_4030_d2e7;
+/// Set when the stage-loop detour has drawn the fleet items this frame; M11 then leaves them
+/// alone. M11 still draws when loop 1 aborted (ESC shade) or never reached the cursor.
+static DRAWN_SINCE_M11: AtomicBool = AtomicBool::new(false);
 
 // --- native cockpit knobs -------------------------------------------------------------------
 
@@ -232,8 +232,10 @@ const FIND_GUI_ELEMENT: usize = 0x1_401a_9170;
 /// `Gui_CreateStdChild(parent, name, x, y)` (`0x140202e30`): a bare `gui_std` child with the
 /// shell strings already reset; no sprite, no stage.
 const GUI_CREATE_STD_CHILD: usize = 0x1_4020_2e30;
-/// `SetBackground_(body, index, name, -1.0f, asFileName, insertIndex)` (`0x14001be50`): appends
-/// a sprite to the element's `+0x8c0` vector; `index = -1` appends.
+/// `SetBackground_(body, index, name, -1.0f, asFileName, insertIndex)` (`0x14001be50`):
+/// appends a sprite to the element's `+0x8c0` vector. `index` is written into the sprite's
+/// `+0x114` layer offset and added to the body stage by `Body_UpdateHudMarkers`; the vanilla
+/// knobs pass 0 (campaign layer 6). `insertIndex = -1` appends.
 const SET_BACKGROUND: usize = 0x1_4001_be50;
 const ELEMENT_STAGE: usize = 0x8d8;
 const ELEMENT_SIZE_X: usize = 0x218;
@@ -299,12 +301,27 @@ unsafe fn write_f32(addr: usize, value: f32) {
     }
 }
 
-/// Detours `Input_PushEvent` so the clicks the overlay consumes never reach the game.
+/// Detours `Body_UpdateRenderTransform` so the counter and button are submitted in the first
+/// stage loop (inside the map post, before the cursor), and `Input_PushEvent` so the clicks the
+/// overlay consumes never reach the game.
 ///
 /// # Safety
 /// Call during serialized initialization after verifying the Steam 1.163 image base. Patchy
 /// rejects a conflicting patch.
 pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
+    let mut transform = Trampoline::new();
+    // R8 is volatile; it carries the game's return address into the callback.
+    transform.bytes(&[0x4c, 0x8b, 0x04, 0x24]); // mov r8, [rsp]
+    transform.bytes(&[0x48, 0x83, 0xec, 0x08]); // sub rsp, 8
+    transform.preserved_call(on_body_transform as *const (), &[], &[], ReturnType::None);
+    transform.bytes(&[0x48, 0x83, 0xc4, 0x08]); // add rsp, 8
+    transform.bytes(&BODY_TRANSFORM_PROLOGUE);
+    transform.relative_jump(BODY_TRANSFORM + BODY_TRANSFORM_PROLOGUE.len());
+    session
+        .detour_trampoline(BODY_TRANSFORM, BODY_TRANSFORM_PROLOGUE.len(), transform)
+        .map(|_| ())
+        .map_err(|error| error.to_string())?;
+
     let mut push = Trampoline::new();
     push.bytes(&[0x48, 0x83, 0xec, 0x08]); // sub rsp, 8
     push.preserved_call(on_push_event as *const (), &[], &[], ReturnType::Rax);
@@ -318,6 +335,34 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .detour_trampoline(PUSH_EVENT, PUSH_EVENT_PROLOGUE.len(), push)
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// `Body_UpdateRenderTransform` detour: submits the counter and button in the first stage loop.
+///
+/// Only the call from the first stage loop for the cursor body counts (`0x14030d2e7`). That call
+/// is before the cursor's own draw and before the map post-process, so the cursor stays above
+/// the button and the fleet items are shaded like the panel face. With the ESC shade up the loop
+/// aborts before the cursor, so M11 draws instead.
+///
+/// # Safety
+/// Called by the trampoline with the game's `body` and `frame_stamp` in RCX and EDX, and the
+/// return address in R8.
+unsafe extern "C" fn on_body_transform(body: usize, _frame: i32, caller: usize) {
+    if body == 0 || body != cursor_body() || caller != STAGE_LOOP_1_RETURN {
+        return;
+    }
+    if !crate::shelling::map_ready() {
+        return;
+    }
+    scan_gui_state();
+    if PRELANDING_UP.load(Relaxed) {
+        return;
+    }
+    if DRAWN_SINCE_M11.swap(true, Relaxed) {
+        return;
+    }
+    ensure_native_knobs();
+    draw_sprites();
 }
 
 // --- pointer and interaction -----------------------------------------------------------------
@@ -834,10 +879,16 @@ unsafe fn scan_gui_state() {
         FLEET_PANEL_ELEMENT.store(fleet, Relaxed);
     }
     if !prelanding {
-        // The prelanding builder also covers the map with the stage-0x44 `BLACK` body; use it as
-        // a fallback if the PRELANDING text elements were not in this scan.
+        // The prelanding builder also covers the map with the stage-0x44 `BLACK` body. The
+        // singleton survives the screen and fades to opacity 0 at the same stage, so require it
+        // to be active and still visible; otherwise the cover would latch the overlay off after
+        // returning to the map.
         if let Some(black) = rd::<usize>(BLACK_OVERLAY_SINGLETON) {
-            if black != 0 && rd::<i32>(black + ELEMENT_STAGE) == Some(0x44) {
+            if black != 0
+                && rd::<i32>(black + ELEMENT_ACTIVE).is_some_and(|state| state >= 2)
+                && rd::<i32>(black + ELEMENT_STAGE) == Some(0x44)
+                && rd::<f32>(black + ELEMENT_OPACITY).is_some_and(|opacity| opacity > 0.0)
+            {
                 prelanding = true;
             }
         }
@@ -866,8 +917,6 @@ type SetColorFn = unsafe extern "win64" fn(usize, u32, i32);
 type FindGuiFn = unsafe extern "win64" fn(*const c_char) -> usize;
 type CreateStdChildFn = unsafe extern "win64" fn(usize, *const c_char, f32, f32);
 type SetBackgroundFn = unsafe extern "win64" fn(usize, i32, *const c_char, f32, u8, i32) -> usize;
-type HudDrawSpriteAtFn =
-    unsafe extern "win64" fn(usize, usize, usize, usize, f32, usize, usize, f32, f32, u8);
 
 /// The shake `Gui_ApplyMapModePanelShake` has applied to the instrument panel, in pixels.
 ///
@@ -925,21 +974,28 @@ pub(crate) unsafe fn tick() {
     ensure_native_knobs();
 }
 
-/// Draws the fleet-panel items from M11 and keeps the native knobs in step.
+/// Clears a pending overlay press when the overlay is not live.
 ///
-/// The knobs are a native child of `MAPMODE_FLEET`, created by [`ensure_native_knobs`]: the game
-/// draws them with the panel before the map post-process, and hides, dims and shakes them by
-/// itself. The counter and the button cannot be attached to that panel — its pixels are a
-/// post-post composite at `0x14030d9b5` — so they stay on M11, which is after that composite and
-/// inside the ESC shade.
+/// A press swallowed by the input hook must not be delivered after the overlay stops drawing
+/// (landing screen, dialogue, map not ready).
+unsafe fn clear_input_capture() {
+    OVERLAY_LIVE.store(false, Relaxed);
+    PRESS_TARGET.store(NO_TARGET, Relaxed);
+    RELEASE_PENDING.store(NO_TARGET, Relaxed);
+    BUTTON_HELD.store(false, Relaxed);
+}
+
+/// Draws the fleet-panel items from M11 only when the first stage loop did not.
 ///
-/// M11 is after the game's cursor draw. When the pointer is over the button, the cursor's own
-/// sprite is re-submitted on top. The native knobs are stage 2, below the cursor, so they need no
-/// re-submit.
+/// The normal map frame is drawn from the `Body_UpdateRenderTransform` detour, inside the map
+/// post-process and before the cursor. M11 is the fallback for the frames where loop 1 aborts at
+/// `QUIT_BLACK` (ESC) or never reaches the cursor; it is after the panel composite and inside the
+/// ESC shade. The native knobs are not drawn here.
 ///
 /// # Safety
 /// Call on the game thread inside the strategic map's render pass, after its flush.
 pub(crate) unsafe fn draw() {
+    let drawn_in_stage = DRAWN_SINCE_M11.swap(false, Relaxed);
     if shade_pass_active() && !ESC_FRAME_LOGGED.swap(true, Relaxed) {
         log::info!(
             "CCU: ESC frame map_ready={} cockpit={} prelanding={} fleet={:#x}",
@@ -950,12 +1006,15 @@ pub(crate) unsafe fn draw() {
         );
     }
     if !crate::shelling::map_ready() {
-        OVERLAY_LIVE.store(false, Relaxed);
+        clear_input_capture();
         return;
     }
     scan_gui_state();
     if PRELANDING_UP.load(Relaxed) {
-        OVERLAY_LIVE.store(false, Relaxed);
+        clear_input_capture();
+        return;
+    }
+    if drawn_in_stage {
         return;
     }
     ensure_native_knobs();
@@ -966,12 +1025,10 @@ pub(crate) unsafe fn draw() {
             BUTTON_AVAILABLE.load(Relaxed)
         );
     }
-    if OVERLAY_LIVE.load(Relaxed) {
-        redraw_cursor_over_button();
-    }
 }
 
-/// Draws the counter, its icon and the artillery button at M11.
+/// Draws the counter, its icon and the artillery button for the stage-loop seam or the M11
+/// fallback.
 ///
 /// The lookups run per frame so no borrowed resource pointer is retained across frames. The knob
 /// art is native now and is not drawn here. The panel shake comes from `MAPMODE_INSTRUMENTS`,
@@ -1129,7 +1186,7 @@ unsafe fn configure_native_knobs(child: usize) {
         (KNOB.as_ptr(), KNOB_CENTERS[1][0] - KNOB_CENTERS[0][0], 0.0),
     ];
     for (name, x, y) in sprites {
-        let sprite = set_background(child, -1, name, -1.0, 0, -1);
+        let sprite = set_background(child, 0, name, -1.0, 0, -1);
         if !plausible(sprite) {
             continue;
         }
@@ -1167,57 +1224,6 @@ unsafe fn apply_knob_angles(child: usize) {
             f32::from_bits(KNOB_ANGLE[knob].load(Relaxed)),
         );
     }
-}
-
-/// Re-submits the cursor's own sprite when the M11 button covers it.
-///
-/// The native knobs are stage 2, so the cursor is above them; only the M11 button needs this.
-///
-/// # Safety
-/// Call on the game thread inside the map render pass, after `draw_sprites`.
-unsafe fn redraw_cursor_over_button() {
-    if !BUTTON_AVAILABLE.load(Relaxed) {
-        return;
-    }
-    let Some(point) = pointer() else {
-        return;
-    };
-    let shake = last_shake();
-    if !inside(
-        point,
-        [BUTTON_CENTER[0] + shake[0], BUTTON_CENTER[1] + shake[1]],
-        BUTTON_HALF,
-    ) {
-        return;
-    }
-    let body = cursor_body();
-    if body == 0 {
-        return;
-    }
-    let (Some(sprite), Some(angle), Some(scale), Some(alpha)) = (
-        rd::<usize>(body + CURSOR_SPRITE),
-        rd::<f32>(body + CURSOR_ANGLE),
-        rd::<f32>(body + CURSOR_SCALE),
-        rd::<f32>(body + CURSOR_ALPHA),
-    ) else {
-        return;
-    };
-    if !plausible(sprite) || !angle.is_finite() || !scale.is_finite() || !alpha.is_finite() {
-        return;
-    }
-    let draw: HudDrawSpriteAtFn = std::mem::transmute(HUD_DRAW_SPRITE_AT);
-    draw(
-        sprite,
-        body,
-        body + CURSOR_RENDER_POS,
-        body + CURSOR_PROJECTED_POS,
-        angle,
-        body + CURSOR_MATRIX,
-        body + CURSOR_SCALE_PAIR,
-        scale,
-        alpha,
-        1,
-    );
 }
 
 /// Draws the shell counter under the knobs with the game's own counter font.

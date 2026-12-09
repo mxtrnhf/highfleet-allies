@@ -1,3 +1,22 @@
+# 0.3.62
+
+- The native map knobs now actually draw. `SetBackground_`'s index argument is written to
+  `Sprite+0x114` and added to the body's stage layer; v0.3.61 passed `-1`, which put them on
+  layer 5, below the campaign band (`Hud_MarkerRenderLayers` `0x1402fd1a0` starts at layer 6).
+  Passing `0` puts them on layer 6, the same first campaign layer as the vanilla
+  `MAPMODE_FUEL_HANDLE` / `MAPMODE_MISSILE_TYPE_SELECT` knobs. The child then inherits the
+  panel's transform, opacity, `+0x954` lightness and shadow, inside the map post.
+- The counter and artillery button are submitted from the first stage loop's
+  `Body_UpdateRenderTransform` detour again, inside the map post and before the cursor, so they
+  are shaded like the `fleet_panel_04` face and the cursor stays above them. M11 remains the
+  fallback for the frames where loop 1 aborts (ESC) or never reaches the cursor; loop 2's cursor
+  is above it there. The M11 cursor re-submit was removed: the cursor body's first sprite is at
+  `+0x8c0`, not `+0x8b8`, so the old re-submit never drew.
+- The prelanding hide now requires the stage-`0x44` `BLACK` cover to be active **and visible**
+  (opacity > 0). The cover survives the screen faded at the same stage, so the old stage-only
+  test latched the overlay off after returning to the map. A pending swallowed press is cleared
+  when the overlay stops drawing.
+
 # 0.3.61
 
 - The two map knobs are native now. They are a `Gui` child of `MAPMODE_FLEET` with the same
