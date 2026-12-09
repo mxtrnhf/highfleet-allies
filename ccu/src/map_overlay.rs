@@ -10,27 +10,40 @@
 //!
 //! ## Where they are drawn, and why the cursor stays on top
 //!
-//! The map scene draws the cockpit panels, then its full-frame `ShaderMapPostProcessing` pass
-//! (`0x14030d9b0`), then re-draws `MAPMODE_FLEET` (`0x14030d9b5`), and only then reaches the clean
-//! screen-space seam M11 (`0x14030dae4`). The post-process applies the map's time-of-day
-//! `lightness` and, during take-off, landing or a missile hit, the brightness/contrast/glitch/
-//! screen-on globals. `MAPMODE_FLEET` is drawn *after* it, so the `fleet_panel_04` art is not
-//! processed.
+//! The map scene calls `Body_UpdateRenderTransform` (`0x14004dd50`) for every body it is about to
+//! draw, from several passes, and only afterwards reaches the clean screen-space seam M11
+//! (`0x14030dae4`). Anything drawn from M11 therefore lands **above** the cursor.
 //!
-//! The overlay sits on that fleet panel, so it belongs on the clean side: it is drawn from M11,
-//! after the post-process and after the panel. v0.3.36..v0.3.58 drew it from a detour on
-//! `Body_UpdateRenderTransform` in the first stage loop (`0x14030d2e7`), which is *before* the
-//! post-process: the time-of-day tint and the event brightness then applied to the knobs, counter
-//! and button but not to the panel underneath them. The M11 fallback was on the other side of the
-//! post, so the two seams also disagreed with each other.
+//! The overlay is drawn from a detour on `Body_UpdateRenderTransform` itself, and only when the
+//! call comes from `VideoTask_RenderMapScene`'s first stage loop (`0x14030d2e2`, return address
+//! `0x14030d2e7`): the overlay is submitted first and the game's own cursor draw follows, so the
+//! cursor ends up above the knobs and the button while the overlay still sits above the cockpit
+//! panels. M11 keeps drawing the overlay as a fallback for the renders in which that loop never
+//! reaches the cursor body.
 //!
-//! M11 is after the game's own cursor draw. When the pointer is over a knob or the button, the
-//! overlay would cover the cursor, so the draw re-submits the cursor's own sprite on top through
-//! `Hud_DrawSpriteAt` (`0x1402e0bd0`). The sprite and its cached render transform are the ones the
-//! game just used; nothing is written.
+//! The call site is filtered, not assumed. v0.3.36 logged every call site the cursor body is
+//! transformed from, and there are at least three: `0x140313101` in `VideoTask_RenderMenuScene`
+//! (the title/menu renderer, which has none of the map's render state), `0x14030d2e7` in the map
+//! scene's first stage loop, and `0x14030df33` in its second loop, which only runs behind the ESC
+//! shade. Whichever touched the cursor first used to take the draw, so the sprites landed in the
+//! wrong scene or in a pass that runs before the game's own `MAPMODE_SHADOW` overlay — which then
+//! darkened the knobs on top of the overlay's own tint.
 //!
 //! The M11 seam already runs behind the intro logos and the title, so the overlay additionally
 //! requires the strategic-map cockpit GUI to have been built.
+//!
+//! ## One draw per map render, and never on the game's frame stamp
+//!
+//! Every pass of the scene passes the same frame stamp: an int the scene takes once, from the HGE
+//! vtable `+0x108` at `0x14030b8cf`, and keeps at `[RSP+0x54]`. The overlay used to key its "already
+//! drawn this frame" test on that stamp, and the fallback at M11 compared the same two values — so
+//! a render whose stamp was not new drew nothing at all, neither from the detour nor from M11. That
+//! is what made the knobs and the button blink while the map zoomed, and a reused stamp is now in
+//! the log to prove it.
+//!
+//! The overlay now owns its scheduling. The detour draws on the first call it sees for the cursor in
+//! a render, and M11 draws only when no draw has happened since the previous M11 — one flag, rather
+//! than an inference from two values the game owns.
 //!
 //! ## Why the clicks do not reach the map
 //!
@@ -229,30 +242,57 @@ const WHITE: u32 = 0xffff_ffff;
 const IDENTIFIER_LENGTH: usize = 0x10;
 const IDENTIFIER_READ_LIMIT: usize = 48;
 
-// --- cursor ---------------------------------------------------------------------------------
+// --- cursor ordering ------------------------------------------------------------------------
 
+/// `Body_UpdateRenderTransform(body, frame_stamp)`: refreshes a body's cached render transform.
+/// The map scene calls it for every body it is about to draw, from several passes.
+const BODY_TRANSFORM: usize = 0x1_4004_dd50;
+/// Its first instruction, `mov [rsp+0x18], rbx`, which the detour replays after the callback.
+const BODY_TRANSFORM_PROLOGUE: [u8; 5] = [0x48, 0x89, 0x5c, 0x24, 0x18];
+/// `ArrayLoadedByMedia_res`: the active D3D/HGE renderer singleton flushed by `checkD3DEngineStatus_`.
+const D3D_ENGINE: usize = 0x1_43a1_3950;
+/// `checkD3DEngineStatus_(engine, flush)`: flushes queued HGE/D3D quads before a shader or state change.
+const D3D_FLUSH: usize = 0x1_4008_3b50;
+/// `Property_SetFloat(param, &value)`: writes a scalar shader parameter.
+const PROPERTY_SET_FLOAT: usize = 0x1_400a_0010;
+/// The two shaders `VideoTask_RenderMapScene` updates right after `Body_UpdateRenderTransform` at
+/// `0x14030d31d` and `0x14030d33a`, both with their `floatParam1` pointer at `+0x1c0`.
+const MAP_SHADERS: [usize; 2] = [0x1_43a1_3a20, 0x1_43a1_3a30];
+const SHADER_FLOAT_PARAM_1: usize = 0x1c0;
+/// The return address of the call to it at `0x14030d2e2`, in `VideoTask_RenderMapScene`'s first
+/// stage loop: the pass that draws the screen-space GUI, and the cursor right after it.
+///
+/// It is the only place the overlay may be submitted from, and the log of v0.3.36 is what says so.
+/// The cursor body is also transformed from `0x140313101` in `VideoTask_RenderMenuScene` — the
+/// title/menu renderer, which has none of the map's render state — and from `0x14030df33`, the map
+/// scene's second loop, which only runs behind the ESC shade. Whichever of them touches the cursor
+/// first in a frame used to take the draw, and the game's own `MAPMODE_SHADOW` overlay then
+/// darkened the knobs on top of the overlay's tint, or the sprites landed in the wrong scene
+/// altogether.
+const STAGE_LOOP_1_RETURN: usize = 0x1_4030_d2e7;
 /// The global `Link` `Gui_ShowCursorTooltip` (`0x1401c5b40`) points at the cursor body. `SetLink`
 /// (`0x140194de0`) keeps the node at `+0x8` and the cached id at `+0x10`.
 const CURSOR_LINK: usize = 0x1_403c_0d38;
 const LINK_NODE: usize = 0x8;
-/// `Hud_DrawSpriteAt(sprite, body, render_pos*, projected_pos*, angle, matrix*, scale_pair*,
-/// scale, alpha, flag)` (`0x1402e0bd0`): resubmits one body sprite with the transform the body
-/// pass cached. The overlay uses it to put the cursor back over a knob or the button at M11.
-const HUD_DRAW_SPRITE_AT: usize = 0x1_402e_0bd0;
-/// The cursor body's first sprite, and the render transform `Body_UpdateRenderTransform` cached
-/// for it this frame: positions, angle, rotation matrix, scale pair, scale and opacity.
-const CURSOR_SPRITE: usize = 0x8b8;
-const CURSOR_RENDER_POS: usize = 0x964;
-const CURSOR_PROJECTED_POS: usize = 0x95c;
-const CURSOR_ANGLE: usize = 0x96c;
-const CURSOR_MATRIX: usize = 0x970;
-const CURSOR_SCALE_PAIR: usize = 0x980;
-const CURSOR_SCALE: usize = 0x988;
-const CURSOR_ALPHA: usize = 0x98c;
 
-/// Whether the knob resource resolved on the last draw. The cursor is only re-submitted when the
-/// overlay art actually covers it.
-static KNOB_AVAILABLE: AtomicBool = AtomicBool::new(false);
+/// Set by the stage-loop callback when it submits the overlay, and consumed by M11: while it is
+/// set, M11 leaves the overlay alone because the stage loop already drew it in this render.
+///
+/// A flag rather than a frame stamp, and it is the only thing the fallback looks at. The stamp the
+/// game passes is a value the scene takes once per render and reuses for every pass, so a render
+/// that reuses the previous one used to switch both draw sites off at once.
+static DRAWN_SINCE_M11: AtomicBool = AtomicBool::new(false);
+/// The frame stamp of the previous stage-loop call, and whether a repeat has been reported. The
+/// overlay no longer schedules on it; the log line is how a repeat can be confirmed from a run.
+static LAST_STAGE_STAMP: AtomicI32 = AtomicI32::new(i32::MIN);
+static STAMP_REUSED_LOGGED: AtomicBool = AtomicBool::new(false);
+/// How often M11 has had to draw the overlay itself, reported for the first few renders.
+static M11_FALLBACK_LOGS: AtomicU32 = AtomicU32::new(0);
+/// The call site the cursor body's transform was last seen from, and how many changes have been
+/// reported. This is what says which pass of `VideoTask_RenderMapScene` draws the cursor, and
+/// whether more than one pass touches it.
+static LAST_CALLER: AtomicUsize = AtomicUsize::new(0);
+static CALLER_LOGS: AtomicU32 = AtomicU32::new(0);
 /// Whether the strategic-map cockpit GUI exists, from the scan every draw starts with.
 static COCKPIT_BUILT: AtomicBool = AtomicBool::new(false);
 
@@ -264,12 +304,36 @@ unsafe fn cursor_body() -> usize {
     read::<usize>(CURSOR_LINK + LINK_NODE)
 }
 
-/// Detours `Input_PushEvent` so the clicks the overlay consumes never reach the game.
+/// Detours `Body_UpdateRenderTransform` so the overlay can be submitted immediately before the
+/// game's own cursor draw, and `Input_PushEvent` so the clicks the overlay consumes never reach the
+/// game.
+///
+/// The hook is on the function's entry on purpose. `VideoTask_RenderMapScene` calls it from five
+/// places, and the two that look like the screen-space stage loops (`0x14030d2e2`, `0x14030df2e`)
+/// iterate the HUD marker layer tables — `g_pHudMarkerTable`, `0xea600` bytes per layer, counts at
+/// `g_nHudMarkerCounts` (`0x143a51160 + layer * 4`) — which never contain the cursor body. The
+/// cursor is transformed in one of the earlier passes, and only a detour on the entry is guaranteed
+/// to run there.
 ///
 /// # Safety
 /// Call during serialized initialization after verifying the Steam 1.163 image base. Patchy
 /// rejects a conflicting patch.
 pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
+    let mut transform = Trampoline::new();
+    // R8 is volatile, so the call site cannot be relying on it across this call; it carries the
+    // game's return address into the callback and is restored by the bridge afterwards.
+    transform.bytes(&[0x4c, 0x8b, 0x04, 0x24]); // mov r8, [rsp]: the call site
+                                                // At a function entry RSP is 8 mod 16 and [RSP] is the return address.
+    transform.bytes(&[0x48, 0x83, 0xec, 0x08]); // sub rsp, 8
+    transform.preserved_call(on_body_transform as *const (), &[], &[], ReturnType::None);
+    transform.bytes(&[0x48, 0x83, 0xc4, 0x08]); // add rsp, 8
+    transform.bytes(&BODY_TRANSFORM_PROLOGUE);
+    transform.relative_jump(BODY_TRANSFORM + BODY_TRANSFORM_PROLOGUE.len());
+    session
+        .detour_trampoline(BODY_TRANSFORM, BODY_TRANSFORM_PROLOGUE.len(), transform)
+        .map(|_| ())
+        .map_err(|error| error.to_string())?;
+
     let mut push = Trampoline::new();
     push.bytes(&[0x48, 0x83, 0xec, 0x08]); // sub rsp, 8
     push.preserved_call(on_push_event as *const (), &[], &[], ReturnType::Rax);
@@ -283,6 +347,85 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .detour_trampoline(PUSH_EVENT, PUSH_EVENT_PROLOGUE.len(), push)
         .map(|_| ())
         .map_err(|error| error.to_string())
+}
+
+/// `Body_UpdateRenderTransform` detour: draws the overlay just before the game's own cursor draw.
+///
+/// Only the call from `VideoTask_RenderMapScene`'s first stage loop counts — see
+/// [`STAGE_LOOP_1_RETURN`]. Every other pass that touches the cursor body is reported and then
+/// left alone. With the ESC shade up the callback stays out of the way and M11 draws the overlay
+/// inside the shaded frame instead.
+///
+/// # Safety
+/// Called by the trampoline with the game's own `body` and `frame_stamp` in RCX and EDX, and the
+/// return address of the game's call in R8.
+unsafe extern "C" fn on_body_transform(body: usize, frame: i32, caller: usize) {
+    if body == 0 || body != cursor_body() {
+        return;
+    }
+    let previous_caller = LAST_CALLER.swap(caller, Relaxed);
+    if previous_caller != caller && CALLER_LOGS.load(Relaxed) < 24 {
+        CALLER_LOGS.store(CALLER_LOGS.load(Relaxed) + 1, Relaxed);
+        log::info!("CCU: cursor transform call site {caller:#x} (was {previous_caller:#x})");
+    }
+    let previous = LAST_STAGE_STAMP.swap(frame, Relaxed);
+    if previous == frame && !STAMP_REUSED_LOGGED.swap(true, Relaxed) {
+        log::info!("CCU: map render reused frame stamp {frame}");
+    }
+    if caller != STAGE_LOOP_1_RETURN {
+        return;
+    }
+    if shade_pass_active() {
+        return;
+    }
+    if !crate::shelling::map_ready() {
+        OVERLAY_LIVE.store(false, Relaxed);
+        return;
+    }
+    if DRAWN_SINCE_M11.swap(true, Relaxed) {
+        return;
+    }
+    // `VideoTask_RenderMapScene` calls `Body_UpdateRenderTransform` BEFORE setting `floatParam1`
+    // (`0x14030d31d` / `0x14030d33a`) for the cursor, so the previous HUD element's queued quads
+    // and its `+0x954` shader lightness are still live here. Flush the prior batch, reset
+    // `floatParam1` to 0.0 (normal unhighlighted shading) for our sprites, draw, and flush again
+    // before the game sets the cursor's own float.
+    flush_d3d();
+    set_map_shader_float(0.0);
+    draw_sprites();
+    flush_d3d();
+}
+
+/// Flushes queued D3D/HGE quads on the active renderer singleton.
+///
+/// # Safety
+/// Call only on the game thread during an active map render pass.
+unsafe fn flush_d3d() {
+    let Some(engine) = rd::<usize>(D3D_ENGINE).filter(|&ptr| plausible(ptr)) else {
+        return;
+    };
+    let flush: unsafe extern "win64" fn(usize, u8) = std::mem::transmute(D3D_FLUSH);
+    flush(engine, 1);
+}
+
+/// Sets `floatParam1` on the two map-scene HUD shaders so our overlay never inherits the previous
+/// HUD element's `+0x954` fade/lightness value.
+///
+/// # Safety
+/// Call only on the game thread during an active map render pass.
+unsafe fn set_map_shader_float(value: f32) {
+    let set_float: unsafe extern "win64" fn(usize, *const f32) =
+        std::mem::transmute(PROPERTY_SET_FLOAT);
+    for shader_slot in MAP_SHADERS {
+        let Some(shader) = rd::<usize>(shader_slot).filter(|&ptr| plausible(ptr)) else {
+            continue;
+        };
+        let Some(param) = rd::<usize>(shader + SHADER_FLOAT_PARAM_1).filter(|&ptr| plausible(ptr))
+        else {
+            continue;
+        };
+        set_float(param, &value);
+    }
 }
 
 // --- pointer and interaction -----------------------------------------------------------------
@@ -715,10 +858,11 @@ unsafe fn identifier_data(element: usize, length: usize) -> Option<usize> {
 /// (`Menu_SetupQuitScreen` `0x140243530`) and can briefly hold freed memory, so the code, active
 /// and identifier checks are not optional.
 ///
-/// With the shade up, the first stage loop aborts at `QUIT_BLACK` and the cursor is drawn in the
-/// second loop. The overlay still draws at M11 (`0x14030dae4`), which sits between the two loops
-/// and before the shade pass, so the shade dims it with everything else and the later cursor draw
-/// lands on top without a re-submit.
+/// With the shade up, the first stage loop aborts at `QUIT_BLACK` **before** it reaches
+/// `Body_UpdateRenderTransform`, so the overlay's detour only fires in the second loop — after the
+/// shade pass. M11 (`0x14030dae4`) sits between the two loops and before the pass, which is where
+/// the overlay has to draw to be dimmed with everything else; the cursor is drawn in the second
+/// loop and still lands on top.
 ///
 /// # Safety
 /// Call on the game thread with the native GUI live.
@@ -791,8 +935,6 @@ static SHAKE_PANEL_ELEMENT: AtomicUsize = AtomicUsize::new(0);
 type GetAnimationFn = unsafe extern "win64" fn(usize, *const c_char) -> usize;
 type RenderExFn = unsafe extern "win64" fn(usize, f32, f32, f32, f32, f32);
 type SetColorFn = unsafe extern "win64" fn(usize, u32, i32);
-type HudDrawSpriteAtFn =
-    unsafe extern "win64" fn(usize, usize, usize, usize, f32, usize, usize, f32, f32, u8);
 
 /// The shake `Gui_ApplyMapModePanelShake` has applied to the instrument panel, in pixels.
 ///
@@ -833,37 +975,47 @@ unsafe fn panel_shake() -> [f32; 2] {
 
 /// Draws the overlay from the map renderer's clean screen-space seam (M11).
 ///
-/// M11 is after `ShaderMapPostProcessing` (`0x14030d9b0`) and after the game's re-draw of
-/// `MAPMODE_FLEET` (`0x14030d9b5`), so the overlay sits on the same clean side as the fleet panel
-/// it belongs to. The seam is also before the screen-shade pass, so the ESC shade still dims it.
-///
-/// M11 is after the game's own cursor draw. When a control covers the cursor, the cursor's sprite
-/// is re-submitted on top so the pointer stays visible over the knob or button.
+/// M11 runs after the first stage loop and before the screen-shade post-process, so while the ESC
+/// menu is up this is the seam that puts the overlay inside the shaded frame; the cursor is drawn
+/// afterwards, in the second stage loop, and still lands on top. Without the shade it stays the
+/// fallback for the renders in which the stage loop never reached the cursor body, because here the
+/// overlay would cover the cursor.
 ///
 /// # Safety
 /// Call on the game thread inside the strategic map's render pass, after its flush.
 pub(crate) unsafe fn draw() {
+    // Always consume the stage-loop flag here, even when `map_ready()` is false: returning before
+    // clearing it would leave it armed into the next frame and drop both draw sites.
+    let drawn_in_stage = DRAWN_SINCE_M11.swap(false, Relaxed);
     if !crate::shelling::map_ready() {
         OVERLAY_LIVE.store(false, Relaxed);
         return;
     }
-    draw_sprites();
-    if OVERLAY_LIVE.load(Relaxed) {
-        redraw_cursor_over_controls();
+    // The stage loop submits the overlay immediately before the game's own cursor draw, so once it
+    // has, M11 must leave it alone.
+    if drawn_in_stage {
+        return;
     }
+    if M11_FALLBACK_LOGS.load(Relaxed) < 8 {
+        M11_FALLBACK_LOGS.store(M11_FALLBACK_LOGS.load(Relaxed) + 1, Relaxed);
+        log::info!(
+            "CCU: map overlay drawn from M11; last cursor call site {:#x}",
+            LAST_CALLER.load(Relaxed)
+        );
+    }
+    draw_sprites();
 }
 
 /// Draws every sprite, shadows first, at its fixed screen position plus the panel shake.
 ///
-/// Called once per map render from M11, so it is also where the GUI list is scanned. The lookups
-/// run per frame so no borrowed resource pointer is retained across frames. The knob quad's four
-/// corner colours are saved and restored around the tint; nothing else of the shared quads is
-/// written.
+/// Both seams call this at most once per map render, so it is also where the GUI list is scanned.
+/// The lookups run per frame so no borrowed resource pointer is retained across frames. The knob
+/// quad's four corner colours are saved and restored around the tint; nothing else of the shared
+/// quads is written.
 ///
 /// # Safety
 /// Call on the game thread inside the strategic map's render pass, with the native renderer live.
 unsafe fn draw_sprites() {
-    KNOB_AVAILABLE.store(false, Relaxed);
     scan_gui_state();
     if !COCKPIT_BUILT.load(Relaxed) {
         OVERLAY_LIVE.store(false, Relaxed);
@@ -880,7 +1032,6 @@ unsafe fn draw_sprites() {
         OVERLAY_LIVE.store(false, Relaxed);
         return;
     }
-    KNOB_AVAILABLE.store(true, Relaxed);
     // A missing shadow only costs the drop shadow; the knob still draws.
     let shadow = get_animation(manager, KNOB_SHADOW.as_ptr());
     let shadow = plausible(shadow).then_some(shadow);
@@ -889,8 +1040,8 @@ unsafe fn draw_sprites() {
     LAST_SHAKE[0].store(shake_x.to_bits(), Relaxed);
     LAST_SHAKE[1].store(shake_y.to_bits(), Relaxed);
     // With the ESC shade up the overlay is drawn from M11, before the shade pass, so the game's own
-    // screen-shade post-process dims it and no tint of our own is needed. The overlay must not
-    // swallow clicks then, because the menu is what is under the pointer.
+    // post-process dims it and no tint of our own is needed. The overlay must not swallow clicks
+    // then, because the menu is what is under the pointer.
     let live = !shade_pass_active();
     OVERLAY_LIVE.store(live, Relaxed);
     update_input([shake_x, shake_y]);
@@ -956,60 +1107,6 @@ unsafe fn draw_sprites() {
         let art = if plausible(art) { art } else { button };
         render_quad(render, art, centre[0], centre[1], 0.0, 1.0, WHITE);
     }
-}
-
-/// Re-submits the cursor's own sprite after the overlay when a knob or the button covers it.
-///
-/// M11 is after the game's cursor draw, and the overlay's control art is opaque, so without this
-/// the pointer would disappear while it is over a knob or the button. The cursor body's first
-/// sprite and the render transform the game cached this frame are read back and passed to the same
-/// `Hud_DrawSpriteAt` the body pass uses. Nothing is written and no resource is retained.
-///
-/// # Safety
-/// Call on the game thread inside the strategic map's render pass, after `draw_sprites`.
-unsafe fn redraw_cursor_over_controls() {
-    let Some(point) = pointer() else {
-        return;
-    };
-    let shake = last_shake();
-    let over_knob = KNOB_AVAILABLE.load(Relaxed) && knob_at(point, shake).is_some();
-    let over_button = BUTTON_AVAILABLE.load(Relaxed)
-        && inside(
-            point,
-            [BUTTON_CENTER[0] + shake[0], BUTTON_CENTER[1] + shake[1]],
-            BUTTON_HALF,
-        );
-    if !over_knob && !over_button {
-        return;
-    }
-    let body = cursor_body();
-    if body == 0 {
-        return;
-    }
-    let (Some(sprite), Some(angle), Some(scale), Some(alpha)) = (
-        rd::<usize>(body + CURSOR_SPRITE),
-        rd::<f32>(body + CURSOR_ANGLE),
-        rd::<f32>(body + CURSOR_SCALE),
-        rd::<f32>(body + CURSOR_ALPHA),
-    ) else {
-        return;
-    };
-    if !plausible(sprite) || !angle.is_finite() || !scale.is_finite() || !alpha.is_finite() {
-        return;
-    }
-    let draw: HudDrawSpriteAtFn = std::mem::transmute(HUD_DRAW_SPRITE_AT);
-    draw(
-        sprite,
-        body,
-        body + CURSOR_RENDER_POS,
-        body + CURSOR_PROJECTED_POS,
-        angle,
-        body + CURSOR_MATRIX,
-        body + CURSOR_SCALE_PAIR,
-        scale,
-        alpha,
-        1,
-    );
 }
 
 /// Draws the shell counter under the knobs with the game's own counter font.

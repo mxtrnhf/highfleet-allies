@@ -1,17 +1,3 @@
-# 0.3.59
-
-- The strategic-map overlay now draws at M11, after the map post-process and after the game's own
-  `MAPMODE_FLEET` re-draw. `ShaderMapPostProcessing` (`0x14030d9b0`) applies the map's time-of-day
-  lightness and, during take-off, landing or a missile hit, the brightness/contrast/glitch globals
-  to everything drawn before it; the game then re-draws `MAPMODE_FLEET` at `0x14030d9b5`, after the
-  pass. Drawing the knobs, counter and button from the first stage loop put them under the pass
-  while the `fleet_panel_04` under them stayed clean, which is the event-dependent brightness
-  mismatch. The overlay now draws from M11 only.
-- Removed the `Body_UpdateRenderTransform` detour and its frame-stamp/dual-seam scheduling: one
-  draw site, no alternating between the inside and outside of the post-process.
-- M11 is after the game's cursor draw, so when the pointer is over a knob or the button the
-  cursor's own sprite is re-submitted on top through `Hud_DrawSpriteAt` (`0x1402e0bd0`).
-
 # 0.3.58
 
 - Fixed shells vanishing when aimed at the 4th defender in `Missile.seria`:
