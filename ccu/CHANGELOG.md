@@ -1,3 +1,13 @@
+# 0.3.65
+
+- Native button click: removed the `OVERLAY_LIVE` gate from the `ClickFunc` handler (it can be
+  false at the input moment) and added `CCU: button click …` / `CCU: shelling menu open=…` log
+  lines. A click now also swaps the button sprite to `button_artillery_check` for six ticks as
+  visual feedback.
+- Counter: added a zero-scale `sprite_unset` backing sprite so the marker pass registers and
+  transforms the text element; the native `GUI.text` draw should now have a live screen position
+  and computed opacity.
+
 # 0.3.64
 
 - The two knobs, the six-digit shell counter and the artillery button are now created as native

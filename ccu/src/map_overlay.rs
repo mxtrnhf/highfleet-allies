@@ -40,6 +40,8 @@ const SHADOW_OFFSET: [f32; 2] = [5.0, 10.0];
 const KNOB_CENTERS: [[f32; 2]; 2] = [[1355.0, 253.0], [1417.0, 253.0]];
 /// The artillery button art from `Media/Tex_Extra/button_artillery.png`.
 const BUTTON: &CStr = c"button_artillery";
+const BUTTON_CHECK: &CStr = c"button_artillery_check";
+const BUTTON_FLASH_FRAMES: i32 = 6;
 const BUTTON_SIZE: [f32; 2] = [86.0, 41.0];
 /// Button centre in the top-left-origin virtual 1920x1080 frame.
 const BUTTON_CENTER: [f32; 2] = [1292.5, 280.5];
@@ -129,6 +131,8 @@ static PRELANDING_UP: AtomicBool = AtomicBool::new(false);
 static COUNTER_VALUE: AtomicU32 = AtomicU32::new(u32::MAX);
 /// One-shot build diagnostics.
 static BUILD_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Frames of pressed button art left after a click.
+static BUTTON_FLASH: AtomicI32 = AtomicI32::new(0);
 
 type NewFn = unsafe extern "win64" fn(usize) -> usize;
 type CtorFn = unsafe extern "win64" fn(usize, u8) -> usize;
@@ -150,6 +154,7 @@ type SetBackgroundFn = unsafe extern "win64" fn(usize, i32, *const c_char, f32, 
 type LoadFn = unsafe extern "win64" fn(usize);
 type CopyStringFn = unsafe extern "win64" fn(usize, *const c_char);
 type FindGuiFn = unsafe extern "win64" fn(*const c_char) -> usize;
+type SetSpriteAnimationFn = unsafe extern "win64" fn(usize, *const c_char, i32, u8, f32);
 
 /// The mouse-cursor body, or zero while no cursor exists.
 ///
@@ -923,6 +928,16 @@ pub(crate) unsafe fn tick() {
     }
     apply_knob_angles();
     update_counter_text();
+    if BUTTON_FLASH.load(Relaxed) > 0 {
+        let left = BUTTON_FLASH.fetch_sub(1, Relaxed) - 1;
+        if left <= 0 {
+            let button = find_active(CCU_BTN);
+            if button != 0 {
+                let set_animation: SetSpriteAnimationFn = std::mem::transmute(0x1_4005_2a10usize);
+                set_animation(button, BUTTON.as_ptr(), 0, 0, 0.0);
+            }
+        }
+    }
 }
 
 /// Clears a press that must not survive the overlay becoming inactive.
@@ -937,14 +952,27 @@ pub(crate) unsafe fn on_click(name: &str, _element: usize, _button: usize) -> bo
     if name != "CCU_BTN" {
         return false;
     }
-    if !crate::shelling::map_ready() || !OVERLAY_LIVE.load(Relaxed) || PRELANDING_UP.load(Relaxed) {
+    log::info!(
+        "CCU: button click map_ready={} prelanding={} targeting={}",
+        crate::shelling::map_ready(),
+        PRELANDING_UP.load(Relaxed),
+        read::<u8>(MAP_TARGET_TOOL) != 0
+    );
+    if !crate::shelling::map_ready() || PRELANDING_UP.load(Relaxed) {
         return true;
     }
     if read::<u8>(MAP_TARGET_TOOL) != 0 {
         log::info!("CCU: artillery button ignored while missile aiming");
         return true;
     }
-    crate::shelling::open_menu();
+    let opened = crate::shelling::open_menu();
+    log::info!("CCU: shelling menu open={opened}");
+    let button = find_active(CCU_BTN);
+    if button != 0 {
+        let set_animation: SetSpriteAnimationFn = std::mem::transmute(0x1_4005_2a10usize);
+        set_animation(button, BUTTON_CHECK.as_ptr(), 0, 0, 0.0);
+        BUTTON_FLASH.store(BUTTON_FLASH_FRAMES, Relaxed);
+    }
     true
 }
 
