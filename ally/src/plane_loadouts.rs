@@ -289,6 +289,11 @@ pub unsafe fn available_arms(ship: usize, craft: usize) -> Vec<usize> {
         .collect()
 }
 
+/// The ship carries at least one plane part.
+pub unsafe fn has_planes(ship: usize) -> bool {
+    !planes_of(ship).is_empty()
+}
+
 /// The ship carries at least one plane of type `craft`.
 pub unsafe fn has_craft(ship: usize, craft: usize) -> bool {
     planes_of(ship)

@@ -46,6 +46,7 @@ mod precombat;
 mod second_player;
 mod ship_switch;
 mod sound;
+mod support_carrier;
 mod template_health;
 
 #[no_mangle]

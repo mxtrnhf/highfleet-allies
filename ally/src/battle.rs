@@ -43,6 +43,7 @@ use crate::precombat;
 use crate::second_player;
 use crate::ship_switch;
 use crate::sound;
+use crate::support_carrier;
 use windows_sys::Win32::System::Threading::GetCurrentProcessId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -490,6 +491,8 @@ pub(crate) unsafe extern "C" fn on_spawn(template: usize, caller: usize) {
         PRIZE_LINES.store(0, Ordering::Relaxed);
         let armed = precombat::take_seen();
         ARMED.store(armed, Ordering::Relaxed);
+        // the Support Carrier role applies per ship number: check it against this battle's reserve
+        support_carrier::begin_battle(&reserve_ships());
         log::info!(
             "ALLY battle start: scene selector {}, {}",
             read::<u32>(SCENE_SELECTOR),
@@ -515,6 +518,29 @@ pub(crate) unsafe extern "C" fn on_spawn(template: usize, caller: usize) {
         SUM_LOST.store(0, Ordering::Relaxed);
     }
     lifecycle_log::log_spawn(template, caller);
+}
+
+/// The ships behind the reserve list in list order (front first), entry `k` being ship number `k + 2`.
+/// Read-only: the list itself is never relinked here.
+///
+/// # Safety
+/// Call on the game thread while the native reserve list is this battle's. The walked nodes must be live.
+unsafe fn reserve_ships() -> Vec<usize> {
+    let sentinel: usize = read(RESERVE);
+    let size: usize = read(RESERVE + RESERVE_SIZE);
+    let mut ships = Vec::new();
+    if sentinel == 0 {
+        return ships;
+    }
+    let mut node: usize = read(sentinel + RESERVE_NEXT);
+    for _ in 0..size.min(RESERVE_LIMIT) {
+        if node == 0 || node == sentinel {
+            break;
+        }
+        ships.push(plane_loadouts::ship_of_link(read::<usize>(node + 0x18)));
+        node = read(node + RESERVE_NEXT);
+    }
+    ships
 }
 
 /// Moves reserve entry `k` (0 = the front) to the front of the circular sentinel list at `RESERVE`.
@@ -1366,12 +1392,18 @@ unsafe extern "C" fn on_battle_tick() {
     }
 
     // the next ship switched on that has not been brought yet; its place in the reserve is its number minus 2,
-    // minus the lower-numbered ships already deployed
+    // minus the lower-numbered ships already deployed. A Support Carrier stays in the reserve, so it is skipped
+    // here without changing the places of the higher numbers.
     let mask = precombat::selected_mask();
     let used = USED_MASK.load(Ordering::Relaxed);
     let candidate = (FIRST_ALLY_SHIP_NUMBER
         ..(FIRST_ALLY_SHIP_NUMBER + reserve + used.count_ones() as usize))
-        .find(|n| *n <= MAX_SHIP_NUMBER && mask & (1 << n) != 0 && used & (1 << n) == 0);
+        .find(|n| {
+            *n <= MAX_SHIP_NUMBER
+                && mask & (1 << n) != 0
+                && used & (1 << n) == 0
+                && !support_carrier::in_battle(*n)
+        });
     let Some(slot) = candidate else {
         ALLY_DONE.store(true, Ordering::Relaxed);
         if SUM_SPAWNED.load(Ordering::Relaxed) == 0 {
