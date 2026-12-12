@@ -20,7 +20,7 @@
 
 use std::{
     ffi::CString,
-    mem::offset_of,
+    mem::{offset_of, size_of},
     sync::{Mutex, OnceLock},
 };
 
@@ -59,6 +59,18 @@ const CALCULATE_STATS: usize = 0x1_4007_fcf0;
 const CREATURE_ESCADRA: usize = 0xa70;
 const ESCADRA_CAN_BE_UNLOADED: usize = 0x52c;
 const ESCADRA_CLASS: u16 = 0x147;
+/// The ship record's design name, as the fleet preparer reads it.
+const SHIP_DESIGN_NAME: usize = 0xa90;
+/// `GetProfile()` and the profile's fleet vector (diag.rs reads the same header).
+const GET_PROFILE: usize = 0x1_4029_2a90;
+const PROFILE_FLEETS_BEGIN: usize = 0x1f8;
+const PROFILE_FLEETS_END: usize = 0x200;
+const PROFILE_FLEET_LIMIT: usize = 256;
+/// A fleet's ship list sentinel and the bound on the entries walked.
+const FLEET_SHIP_LIST: usize = 0x100;
+const FLEET_SHIP_LIMIT: usize = 64;
+/// `GetPropertyLinkedObject(Property*)`: the ship behind a fleet list entry.
+const LINKED_OBJECT: usize = 0x1_4021_b070;
 const NODE_CODE: usize = crate::native_layout::NODE_CODE;
 /// Plane parts are bodies with this logic id; the body's take-off counter (`+0x3cc`) reaches this value when the
 /// aircraft logic starts ticking.
@@ -82,6 +94,8 @@ const LOGIC_SPEED: usize = 0x64;
 const BOUNDS: [usize; 4] = [0x1_403c_2bc0, 0x1_403c_2bc4, 0x1_403c_2bc8, 0x1_403c_2bcc];
 /// How far inside the arena edge a launched plane appears.
 const EDGE_MARGIN: f32 = 250.0;
+/// Distance between the planes of a wing as they appear at the arena edge.
+const FORMATION_SPACING: f32 = 140.0;
 const PLAYER_SIDE: f32 = 1.0;
 /// The bomber mode (bombs and rockets) and the interceptor mode (gun and K-13 loadouts).
 const MODE_BOMBER: i32 = 3;
@@ -208,9 +222,12 @@ pub(crate) unsafe fn begin_battle(carriers: &[(usize, usize)]) {
         adopted.clear();
     }
     for &(slot, ship) in carriers {
+        let design = design_of(ship);
+        // a record rebuilt from its design since the last battle has the lost planes back
+        reapply_losses(ship, &design);
         let parts = wing_parts(ship);
         log::info!(
-            "SUPPORT CARRIER: ship number {slot} (record {ship:#x}) fields {} planes",
+            "SUPPORT CARRIER: ship number {slot} (record {ship:#x}, design {design}) fields {} planes",
             parts.len()
         );
         if parts.is_empty() {
@@ -251,23 +268,82 @@ unsafe fn has_live_children(part: usize) -> bool {
     read::<usize>(part + offset_of!(Node, children) + offset_of!(SentinelList<usize>, length)) > 0
 }
 
+/// The fleet that owns `ship`: the record's own Escadra link, else the profile fleet whose ship list
+/// links to it (`diag::fleet_has_ship` walks the same lists).
+unsafe fn owning_fleet(ship: usize) -> usize {
+    let linked = read::<usize>(ship + CREATURE_ESCADRA);
+    if plausible(linked) && read::<u16>(linked + NODE_CODE) == ESCADRA_CLASS {
+        return linked;
+    }
+    let get_profile: unsafe extern "C" fn() -> usize = std::mem::transmute(GET_PROFILE);
+    let profile = get_profile();
+    if !plausible(profile) {
+        return 0;
+    }
+    let (begin, end) = (
+        read::<usize>(profile + PROFILE_FLEETS_BEGIN),
+        read::<usize>(profile + PROFILE_FLEETS_END),
+    );
+    if begin < 0x10000 || end < begin {
+        return 0;
+    }
+    let count = (end - begin) / size_of::<usize>();
+    if count > PROFILE_FLEET_LIMIT {
+        return 0;
+    }
+    let linked_object: unsafe extern "win64" fn(usize) -> usize =
+        std::mem::transmute(LINKED_OBJECT);
+    for index in 0..count {
+        let fleet = read::<usize>(begin + index * size_of::<usize>());
+        if !plausible(fleet) {
+            continue;
+        }
+        let sentinel = read::<usize>(fleet + FLEET_SHIP_LIST);
+        if !plausible(sentinel) {
+            continue;
+        }
+        let mut node = read::<usize>(sentinel);
+        for _ in 0..FLEET_SHIP_LIMIT {
+            if node == sentinel || !plausible(node) {
+                break;
+            }
+            let property = read::<usize>(node + 0x10);
+            if plausible(property) && linked_object(property) == ship {
+                return fleet;
+            }
+            node = read::<usize>(node);
+        }
+    }
+    0
+}
+
+/// Keeps the fleet that owns `ship` from being unloaded and rebuilt from its design name: that rebuild
+/// would bring a lost plane back. Returns whether the fleet was found.
+unsafe fn keep_record(ship: usize) -> bool {
+    let fleet = owning_fleet(ship);
+    if fleet == 0 {
+        log::warn!(
+            "SUPPORT CARRIER: no fleet found for record {ship:#x}: a lost plane may come back"
+        );
+        return false;
+    }
+    let address = fleet + ESCADRA_CAN_BE_UNLOADED;
+    let before = read::<u8>(address);
+    (address as *mut u8).write_unaligned(0);
+    log::info!("SUPPORT CARRIER: record {ship:#x} fleet {fleet:#x} canBeUnloaded {before} -> 0");
+    true
+}
+
 /// Loses `part` from the carrier's ship record for good: the game's own non-explosive kill of a zero-health part,
 /// followed by the stats refresh the game runs after parts are removed. The fleet is also kept from being unloaded
-/// and rebuilt from its design, which would bring the plane back.
+/// and rebuilt from its design, which would bring the plane back, and the loss is noted so a record that is
+/// rebuilt anyway loses the plane again.
 ///
 /// # Safety
 /// Call on the game thread while `ship` is the carrier's live fleet record and `part` one of its plane parts.
 unsafe fn lose_plane(ship: usize, part: usize) {
     if !plausible(ship) || !plausible(part) || read::<i32>(part + OFF_STATE) == 0 {
         return;
-    }
-    let fleet = read::<usize>(ship + CREATURE_ESCADRA);
-    if plausible(fleet) && read::<u16>(fleet + NODE_CODE) == ESCADRA_CLASS {
-        // The stock opt-out for full designs: UpdateStrategicFleet would otherwise discard the assembled ship and
-        // rebuild it from the design name, which does not know about the lost plane.
-        (fleet as *mut u8)
-            .byte_add(ESCADRA_CAN_BE_UNLOADED)
-            .write_unaligned(0);
     }
     let health = part + offset_of!(Body, health);
     if !read::<f32>(health).is_finite() {
@@ -280,6 +356,9 @@ unsafe fn lose_plane(ship: usize, part: usize) {
         );
         return;
     }
+    let craft = craft_of(part);
+    let design = design_of(ship);
+    keep_record(ship);
     let vtable = read::<usize>(part);
     let kill: unsafe extern "win64" fn(usize) =
         std::mem::transmute(read::<usize>(vtable + KILL_SLOT));
@@ -288,10 +367,116 @@ unsafe fn lose_plane(ship: usize, part: usize) {
     let calculate_stats: unsafe extern "win64" fn(usize, u8, u8) =
         std::mem::transmute(CALCULATE_STATS);
     calculate_stats(ship, 1, 0);
+    note_loss(&design, &craft);
     log::info!(
-        "SUPPORT CARRIER: plane part {part:#x} of record {ship:#x} is lost for good (planes left {})",
+        "SUPPORT CARRIER: plane part {part:#x} ({craft}) of record {ship:#x} ({design}) is lost for good (planes left {})",
         wing_parts(ship).len()
     );
+}
+
+/// What a carrier design is expected to carry per craft, and how many of those the wing has lost.
+/// A fleet record can be rebuilt from its design between battles, which brings lost planes back, so the
+/// wing applies its losses to the record again at the start of the next battle.
+struct DesignLosses {
+    design: String,
+    craft: String,
+    /// Planes of this craft the design had when the wing first saw it.
+    baseline: u32,
+    lost: u32,
+}
+
+static LOSSES: Mutex<Vec<DesignLosses>> = Mutex::new(Vec::new());
+
+/// The craft of a plane part.
+unsafe fn craft_of(part: usize) -> String {
+    string_at(part + offset_of!(Body, oid)).unwrap_or_default()
+}
+
+/// The design name of a ship record.
+unsafe fn design_of(ship: usize) -> String {
+    string_at(ship + SHIP_DESIGN_NAME).unwrap_or_else(|| "<unnamed>".to_string())
+}
+
+/// The crafts a record's wing has planes of, in the order they appear.
+unsafe fn wing_crafts(ship: usize) -> Vec<String> {
+    let mut crafts: Vec<String> = Vec::new();
+    for part in wing_parts(ship) {
+        let craft = craft_of(part);
+        if !crafts.contains(&craft) {
+            crafts.push(craft);
+        }
+    }
+    crafts
+}
+
+/// Records a loss for the design, so a rebuilt record loses the plane again.
+fn note_loss(design: &str, craft: &str) {
+    if let Ok(mut losses) = LOSSES.lock() {
+        match losses
+            .iter_mut()
+            .find(|entry| entry.design == design && entry.craft == craft)
+        {
+            Some(entry) => entry.lost += 1,
+            None => losses.push(DesignLosses {
+                design: design.to_string(),
+                craft: craft.to_string(),
+                baseline: 0,
+                lost: 1,
+            }),
+        }
+    }
+}
+
+/// Makes the record match this session's losses: a design that carries more planes of a craft than it
+/// should has the extra parts killed again. A design that gained planes is taken as the new baseline.
+unsafe fn reapply_losses(ship: usize, design: &str) {
+    let mut victims: Vec<usize> = Vec::new();
+    {
+        let Ok(mut losses) = LOSSES.lock() else {
+            return;
+        };
+        for craft in wing_crafts(ship) {
+            let parts: Vec<usize> = wing_parts(ship)
+                .into_iter()
+                .filter(|&part| craft_of(part) == craft)
+                .collect();
+            let current = parts.len() as u32;
+            let Some(entry) = losses
+                .iter_mut()
+                .find(|entry| entry.design == design && entry.craft == craft)
+            else {
+                losses.push(DesignLosses {
+                    design: design.to_string(),
+                    craft,
+                    baseline: current,
+                    lost: 0,
+                });
+                continue;
+            };
+            if current > entry.baseline {
+                // the design gained planes (or was rebuilt with more): it is the new baseline
+                entry.baseline = current;
+                entry.lost = 0;
+                continue;
+            }
+            let expected = entry.baseline.saturating_sub(entry.lost);
+            if current <= expected {
+                continue;
+            }
+            for &part in parts.iter().skip(expected as usize) {
+                log::info!(
+                    "SUPPORT CARRIER: {design} carries {current} {craft} planes again, {expected} expected: losing {part:#x}"
+                );
+                victims.push(part);
+            }
+        }
+    }
+    for part in victims {
+        // a kill may have changed the record's lists: only touch a part that is still one of its planes
+        if wing_parts(ship).contains(&part) {
+            lose_plane(ship, part);
+        }
+    }
 }
 
 /// Where a launched plane appears: the arena edge on the side the player's ship is on, level with that ship.
@@ -319,6 +504,20 @@ unsafe fn heading_into_arena(x: f32) -> f32 {
         0.0
     } else {
         std::f32::consts::PI
+    }
+}
+
+/// Spreads the planes of a wing along the arena edge: slot 0 is level with the player's ship, the others step
+/// away from it in both directions.
+fn formation_offset(slot: usize) -> f32 {
+    if slot == 0 {
+        return 0.0;
+    }
+    let step = slot.div_ceil(2) as f32 * FORMATION_SPACING;
+    if slot % 2 == 0 {
+        -step
+    } else {
+        step
     }
 }
 
@@ -361,12 +560,13 @@ unsafe fn create_body(part: usize) -> usize {
 }
 
 /// Sends one plane of a carrier into the battle: creates its body on first use, re-arms it with the armament the
-/// pre-combat buttons chose (the arming hook charges the inventory), and puts it at the arena edge.
+/// pre-combat buttons chose (the arming hook charges the inventory), and puts it at the arena edge. `slot` is the
+/// plane's place in the wing, so the planes of a group do not all appear on one spot.
 ///
 /// # Safety
 /// Call on the game thread inside the battle, while `ship` is the carrier's live fleet record and `part` one of
 /// its plane parts.
-unsafe fn launch(ship: usize, part: usize, body: &mut usize) -> bool {
+unsafe fn launch(ship: usize, part: usize, body: &mut usize, slot: usize) -> bool {
     if *body == 0 {
         *body = create_body(part);
         if *body == 0 {
@@ -384,9 +584,13 @@ unsafe fn launch(ship: usize, part: usize, body: &mut usize) -> bool {
     }
     adopt(plane, ship);
 
-    let position = spawn_point();
-    let heading = heading_into_arena(position[0]);
     let [x_high, y_high, x_low, y_low] = BOUNDS.map(|address| read::<f32>(address));
+    let edge = spawn_point();
+    let position = [
+        edge[0],
+        (edge[1] + formation_offset(slot)).clamp(y_low + EDGE_MARGIN, y_high - EDGE_MARGIN),
+    ];
+    let heading = heading_into_arena(position[0]);
     let target = plane_loadouts::nearest_enemy_ship(position[0], position[1], PLAYER_SIDE);
     let arm: unsafe extern "win64" fn(usize, usize, usize, u64, f64, f32) =
         std::mem::transmute(ARM);
@@ -548,7 +752,7 @@ pub(crate) unsafe fn tick(now: f64) {
             continue;
         }
         let plane = &mut carrier.planes[index];
-        if !launch(carrier.ship, plane.part, &mut plane.body) {
+        if !launch(carrier.ship, plane.part, &mut plane.body, index) {
             // the body could not be created or armed: do not retry it every frame
             carrier.next_launch = now + STOCK_COOLDOWN_S;
             continue;

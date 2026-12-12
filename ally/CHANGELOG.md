@@ -1,5 +1,15 @@
 # hf_ally changelog (development history, newest first is NOT guaranteed; see git tags)
 
+## v1.5.2
+
+- A plane lost from a Support Carrier stays lost. The fleet that owns the carrier is
+  now found through the profile's fleets when the record has no Escadra link of its
+  own, and is kept from being rebuilt from its design name. Because a fleet record can
+  still come back with its full design, the wing also remembers what it lost per design
+  and craft and removes those planes again at the start of the next battle.
+- The planes of a launch group appear spread along the arena edge instead of on one spot.
+- The battle-start and loss lines name the carrier's design and the craft of a lost plane.
+
 ## v1.5.1
 
 - The Support Carrier role is a third state of the existing ally role button instead of
