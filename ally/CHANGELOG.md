@@ -1,12 +1,15 @@
 # hf_ally changelog (development history, newest first is NOT guaranteed; see git tags)
 
+## v1.5.1
+
+- The Support Carrier role is a third state of the existing ally role button instead of
+  a button of its own: the button cycles ORDER UNSET, the ammo icon (ally) and the plane
+  icon (Support Carrier). A ship without planes cycles between the first two only.
+
 ## v1.5.0 — Support Carrier role
 
-- New pre-combat role button `ALLY_CARRIER_n` under each ally toggle, shown only while
-  the card's ship carries planes and painted with the plane icon `sign_ammo_craft`
-  (Midground2). The chosen role is drawn as the text `CARRIER` under the button,
-  because that icon has no "_on" twin in the atlas. The role is session state per
-  pre-combat ship number.
+- New role state on the pre-combat ally role button, painted with the plane icon
+  `sign_ammo_craft` (Midground2). The role is session state per pre-combat ship number.
 - A ship with the Support Carrier role is not deployed into the battle. Its planes are
   flown in by the mod instead: a standalone plane body is created in the level, armed
   with no carrier, and sent in from the arena edge on the player's side.

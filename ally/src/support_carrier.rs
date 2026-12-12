@@ -21,9 +21,14 @@ pub(crate) fn role_mask() -> u32 {
     ROLE_MASK.load(Ordering::Relaxed)
 }
 
-/// Switches the role of ship number `slot` and returns the new role mask.
-pub(crate) fn toggle(slot: usize) -> u32 {
-    ROLE_MASK.fetch_xor(1 << slot, Ordering::Relaxed) ^ (1 << slot)
+/// Puts the role of ship number `slot` on or off.
+pub(crate) fn set_role(slot: usize, on: bool) {
+    let bit = 1 << slot;
+    if on {
+        ROLE_MASK.fetch_or(bit, Ordering::Relaxed);
+    } else {
+        ROLE_MASK.fetch_and(!bit, Ordering::Relaxed);
+    }
 }
 
 /// Whether ship number `slot` has the role in the running battle.

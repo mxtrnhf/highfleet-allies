@@ -5,15 +5,17 @@ Carrier** role stays out of the battle and sends its planes instead.
 
 ## Choosing the role
 
-On the pre-combat screen every ally card whose ship carries planes gets a second
-round button under the ally on/off toggle: the plane icon (`sign_ammo_craft` from
-`Midground2.png`). Clicking it switches the role on; the text `CARRIER` appears
-under the button. The role stays on for the rest of the game session, per ship
-number, and applies only while that ship still carries planes — if the fleet
-changes and the ship behind a number has no planes, it fights as a normal ship.
+The ally role button above each ship card (the round button next to the ship number)
+cycles through three states:
 
-The button needs the plane hooks, so it appears with the plane armament buttons
-(`plane_loadouts` in `ally.json`).
+1. **ORDER UNSET** — the ship stays out of the battle.
+2. **The ammo icon** — the ship fights as your ally.
+3. **The plane icon** (`sign_ammo_craft` from `Midground2.png`) — **Support Carrier**.
+
+A ship that carries no planes has no third state: its button only switches between
+ORDER UNSET and the ammo icon. The role stays on for the rest of the game session, per
+ship number, and applies only while that ship still carries planes — if the fleet
+changes and the ship behind a number has no planes, it fights as a normal ally.
 
 ## What happens in battle
 

@@ -267,22 +267,8 @@ const TOGGLE_NAMES: [&[u8]; 8] = [
 // the beta ORDER icons still exist in Midground2.res: "support" = a wingman, "unset" = a plain ship
 const SPRITE_ON: &[u8] = b"order_support_on\0";
 const SPRITE_OFF: &[u8] = b"order_unset\0";
-/// The Support Carrier role button of each ally card, under the ALLY toggle.
-const CARRIER_NAMES: [&[u8]; 8] = [
-    b"ALLY_CARRIER_2\0",
-    b"ALLY_CARRIER_3\0",
-    b"ALLY_CARRIER_4\0",
-    b"ALLY_CARRIER_5\0",
-    b"ALLY_CARRIER_6\0",
-    b"ALLY_CARRIER_7\0",
-    b"ALLY_CARRIER_8\0",
-    b"ALLY_CARRIER_9\0",
-];
-/// Midground2 `sign_ammo_craft` (rect 2970,4038, 53x53): the plane icon. The atlas has no "_on" twin of
-/// it, so the chosen state is shown by the text drawn under the button.
+/// Midground2 `sign_ammo_craft` (rect 2970,4038, 53x53): the plane icon of the Support Carrier role.
 const SPRITE_CARRIER: &[u8] = b"sign_ammo_craft\0";
-/// Text drawn under a role button while its role is chosen.
-const CARRIER_LABEL: &str = "CARRIER";
 /// Offset of a button from its ship card's position (GUI units, y down): above the card, under the number.
 const TOGGLE_DY: f32 = -122.0;
 /// Used when the cards report no usable positions: first card x, step, y.
@@ -347,15 +333,11 @@ struct PlaneLabel {
     slot: usize,
     position: [f32; 2],
     size: f32,
-    /// Draw the text centred under the button instead of to its right.
-    below: bool,
     /// Native text argument, including its terminating NUL.
     text: Vec<u8>,
 }
 
 static PLANE_LABELS: Mutex<Vec<PlaneLabel>> = Mutex::new(Vec::new());
-/// Text drawn under the Support Carrier role buttons that are switched on.
-static CARRIER_LABELS: Mutex<Vec<PlaneLabel>> = Mutex::new(Vec::new());
 /// One button per card and plane type (`plane_loadouts::MAX_CRAFTS` types): index = craft * 9 + (card slot - 1); the click handler splits the number again.
 const LOADOUT_NAMES: [&[u8]; 54] = [
     b"PLANE_ARM_1\0",
@@ -424,8 +406,6 @@ const LOADOUT_GAP: f32 = 3.0;
 const LABEL_FONT: &std::ffi::CStr = c"flash_large_shadow";
 static TOGGLE_GUIS: [std::sync::atomic::AtomicUsize; 8] =
     [const { std::sync::atomic::AtomicUsize::new(0) }; 8];
-static CARRIER_GUIS: [std::sync::atomic::AtomicUsize; 8] =
-    [const { std::sync::atomic::AtomicUsize::new(0) }; 8];
 /// Identifies each builder visit for diagnostics and resets the bounded health-repair budget.
 /// Scene teardown may destroy our elements; retained addresses are never lifetime guarantees.
 static GUI_BUILD_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -444,8 +424,6 @@ const CLICK_DEBOUNCE_MS: u64 = 120;
 static LAST_PLANE_CLICK_MS: [AtomicU64; 55] = [const { AtomicU64::new(0) }; 55];
 /// Last accepted click per `ALLY_TOGGLE_*` button, indexed by the slot in the name.
 static LAST_ALLY_CLICK_MS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
-/// Last accepted click per `ALLY_CARRIER_*` button, indexed by the slot in the name.
-static LAST_CARRIER_CLICK_MS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 
 static GUI_INSPECT: AtomicBool = AtomicBool::new(false);
 static INSPECT_DUMPS: AtomicU32 = AtomicU32::new(0);
@@ -481,10 +459,54 @@ fn toggle_line(message: String) {
     }
 }
 
-/// Swaps the sprite of a toggle to show its slot's choice.
+/// The role of a card's ship, as its button cycles it: 0 = ORDER UNSET (not an ally), 1 = the ally role
+/// (the ammo icon), 2 = Support Carrier (the plane icon). Only a ship that carries planes can reach 2.
+const ROLE_UNSET: u8 = 0;
+const ROLE_ALLY: u8 = 1;
+const ROLE_CARRIER: u8 = 2;
+
+fn slot_role(slot: usize) -> u8 {
+    if support_carrier::role_mask() & (1 << slot) != 0 {
+        ROLE_CARRIER
+    } else if SLOT_MASK.load(Ordering::Relaxed) & (1 << slot) != 0 {
+        ROLE_ALLY
+    } else {
+        ROLE_UNSET
+    }
+}
+
+/// Puts a card's ship into `role`; the ally mask and the carrier mask never hold the same ship number.
+fn set_slot_role(slot: usize, role: u8) {
+    let bit = 1 << slot;
+    let mut mask = SLOT_MASK.load(Ordering::Relaxed);
+    if role == ROLE_ALLY {
+        mask |= bit;
+    } else {
+        mask &= !bit;
+    }
+    SLOT_MASK.store(mask, Ordering::Relaxed);
+    support_carrier::set_role(slot, role == ROLE_CARRIER);
+}
+
+/// The next role when the button is clicked: unset -> ally -> carrier (a ship with planes) -> unset.
+fn next_role(current: u8, has_planes: bool) -> u8 {
+    match current {
+        ROLE_UNSET => ROLE_ALLY,
+        ROLE_ALLY if has_planes => ROLE_CARRIER,
+        _ => ROLE_UNSET,
+    }
+}
+
+/// Swaps the sprite of a toggle to show its slot's role.
 unsafe fn paint_toggle(gui: *mut u8, slot: usize) -> bool {
-    let on = SLOT_MASK.load(Ordering::Relaxed) & (1 << slot) != 0;
-    paint_button(gui as usize, if on { SPRITE_ON } else { SPRITE_OFF })
+    paint_button(
+        gui as usize,
+        match slot_role(slot) {
+            ROLE_ALLY => SPRITE_ON,
+            ROLE_CARRIER => SPRITE_CARRIER,
+            _ => SPRITE_OFF,
+        },
+    )
 }
 
 /// Walks the game's GUI element list to its sentinel, including inactive entries.
@@ -598,11 +620,7 @@ unsafe fn paint_button(gui: usize, name: &[u8]) -> bool {
 unsafe fn owned_sprite_summary(listed: &[usize]) -> (u32, u32, u32, u32, u32) {
     let root: usize = read(GUI_ROOT);
     let (mut active, mut unloaded, mut detached, mut invisible, mut abandoned) = (0, 0, 0, 0, 0);
-    for kept in TOGGLE_GUIS
-        .iter()
-        .chain(CARRIER_GUIS.iter())
-        .chain(LOADOUT_GUIS.iter())
-    {
+    for kept in TOGGLE_GUIS.iter().chain(LOADOUT_GUIS.iter()) {
         let gui = kept.load(Ordering::Relaxed);
         if gui == 0 {
             continue;
@@ -783,21 +801,7 @@ unsafe fn card_ships_from(listed: &[usize]) -> Vec<(f32, usize)> {
 
 /// Sets (or removes) the text beside the plane button of `slot`.
 fn set_plane_label(slot: usize, label: Option<(f32, f32, f32, String)>) {
-    set_label(&PLANE_LABELS, slot, label, false);
-}
-
-/// Sets (or removes) the text under the Support Carrier role button of `slot`.
-fn set_carrier_label(slot: usize, label: Option<(f32, f32, f32, String)>) {
-    set_label(&CARRIER_LABELS, slot, label, true);
-}
-
-fn set_label(
-    list: &Mutex<Vec<PlaneLabel>>,
-    slot: usize,
-    label: Option<(f32, f32, f32, String)>,
-    below: bool,
-) {
-    if let Ok(mut labels) = list.lock() {
+    if let Ok(mut labels) = PLANE_LABELS.lock() {
         labels.retain(|label| label.slot != slot);
         if let Some((x, y, size, text)) = label {
             let mut bytes: Vec<u8> = text.bytes().filter(|b| b.is_ascii() && *b != 0).collect();
@@ -806,7 +810,6 @@ fn set_label(
                 slot,
                 position: [x, y],
                 size,
-                below,
                 text: bytes,
             });
         }
@@ -815,16 +818,7 @@ fn set_label(
 
 /// Moves the text beside a plane button; the text itself is kept.
 fn move_plane_label(slot: usize, x: f32, y: f32, size: f32) {
-    move_label(&PLANE_LABELS, slot, x, y, size);
-}
-
-/// Moves the text under a Support Carrier role button; the text itself is kept.
-fn move_carrier_label(slot: usize, x: f32, y: f32, size: f32) {
-    move_label(&CARRIER_LABELS, slot, x, y, size);
-}
-
-fn move_label(list: &Mutex<Vec<PlaneLabel>>, slot: usize, x: f32, y: f32, size: f32) {
-    if let Ok(mut labels) = list.lock() {
+    if let Ok(mut labels) = PLANE_LABELS.lock() {
         if let Some(label) = labels.iter_mut().find(|label| label.slot == slot) {
             label.position = [x, y];
             label.size = size;
@@ -925,86 +919,6 @@ unsafe fn place_loadout(
     true
 }
 
-/// A card gets a Support Carrier role button while its ship carries planes.
-unsafe fn carrier_wanted(ship: Option<usize>) -> bool {
-    ship.is_some_and(|s| plane_loadouts::has_planes(s))
-}
-
-/// Where the Support Carrier role button of `slot` goes: under the ALLY toggle, left of the plane column.
-fn carrier_position(x: f32, dx: f32, size: f32) -> [f32; 2] {
-    [x + dx, GRID_Y + size + LOADOUT_GAP]
-}
-
-/// The current position and size of the role button of `slot`, read from the cards as they are laid out now.
-unsafe fn carrier_label_geometry(slot: usize) -> Option<([f32; 2], f32)> {
-    let scan = scan_cards(true);
-    if !scan.complete {
-        return None;
-    }
-    let cards = if cards_stacked(&scan.cards) {
-        grid_cards(&scan.cards)
-    } else {
-        scan.cards
-    };
-    let (x, dx, size) = slot_geometry(&cards, slot)?;
-    Some((carrier_position(x, dx, size), size))
-}
-
-/// Places, shows or hides the Support Carrier role button of card `slot` (2..=9); true when it is shown.
-unsafe fn place_carrier(
-    slot: usize,
-    ship: Option<usize>,
-    pos: [f32; 2],
-    size: f32,
-    listed: &[usize],
-    complete: bool,
-) -> bool {
-    let kept_slot = &CARRIER_GUIS[slot - 2];
-    let name = CARRIER_NAMES[slot - 2];
-    let on = support_carrier::role_mask() & (1 << slot) != 0;
-    if !carrier_wanted(ship) {
-        set_carrier_label(slot, None);
-        let kept = kept_slot.load(Ordering::Relaxed);
-        if listed_shown(listed, kept, name) {
-            set_gui_active(kept, false);
-        }
-        return false;
-    }
-    let previous = kept_slot.load(Ordering::Relaxed);
-    let Some((gui, created)) = get_or_make(name, kept_slot, listed, complete) else {
-        toggle_line(format!("CARRIER button {slot}: not created"));
-        return false;
-    };
-    let ptr = gui as *mut u8;
-    set_gui_active(gui, true);
-    if !paint_button(gui, SPRITE_CARRIER) {
-        set_gui_active(gui, false);
-        set_carrier_label(slot, None);
-        return false;
-    }
-    if created {
-        let reset: ResetFn = std::mem::transmute(GUI_RESET);
-        reset(ptr);
-    }
-    if created || gui != previous {
-        kept_slot.store(gui, Ordering::Relaxed);
-    }
-    move_gui(gui, pos, size);
-    load_gui(gui);
-    set_carrier_label(
-        slot,
-        on.then(|| (pos[0], pos[1], size, CARRIER_LABEL.to_string())),
-    );
-    toggle_line(format!(
-        "CARRIER button {slot}: ship {:#x} at ({:.0},{:.0}) size {size:.0}, role {}",
-        ship.unwrap_or(0),
-        pos[0],
-        pos[1],
-        if on { "ON" } else { "off" }
-    ));
-    true
-}
-
 /// FNV-1a parameters: the 64-bit offset basis and prime the layout signatures mix with.
 const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
 const FNV_PRIME: u64 = 0x100_0000_01b3;
@@ -1022,6 +936,7 @@ fn layout_signature(cards: &[(f32, f32, f32, f32)]) -> u64 {
 /// positions, so the ship links count too when the plane buttons (which belong to the ship) are shown.
 fn card_signature(cards: &[(f32, f32, f32, f32)], ships: &[(f32, usize)]) -> u64 {
     let mut signature = layout_signature(cards);
+    // the ships behind the cards decide which roles a button can show, so a changed ship re-places the buttons
     for (_, ship) in ships {
         signature = (signature ^ *ship as u64).wrapping_mul(FNV_PRIME);
     }
@@ -1117,11 +1032,6 @@ unsafe fn ensure_toggles() {
                 if listed_shown(&scan.elements, kept, TOGGLE_NAMES[slot - 2]) {
                     set_gui_active(kept, false);
                 }
-                let carrier = CARRIER_GUIS[slot - 2].load(Ordering::Relaxed);
-                if listed_shown(&scan.elements, carrier, CARRIER_NAMES[slot - 2]) {
-                    set_gui_active(carrier, false);
-                }
-                set_carrier_label(slot, None);
             }
             continue;
         };
@@ -1154,15 +1064,6 @@ unsafe fn ensure_toggles() {
         // Load after the move: reloads resources after a screen rebuild
         load_gui(gui);
         layout.push(format!("{slot}@{:.0}+{:.0}/{:.0}", x, dx, size));
-        let ship = ships.get(slot - 1).map(|s| s.1);
-        place_carrier(
-            slot,
-            ship,
-            carrier_position(x, dx, size),
-            size,
-            &scan.elements,
-            scan.complete,
-        );
     }
     if PLANE_BUTTONS.load(Ordering::Relaxed) {
         // Reuse still-live plane buttons without abandoning hidden elements. Scene teardown may also have
@@ -1310,15 +1211,6 @@ unsafe fn follow_toggles(
             continue;
         }
         move_gui(gui, [x + dx, GRID_Y], size);
-        let carrier = CARRIER_GUIS[slot - 2].load(Ordering::Relaxed);
-        if listed.contains(&carrier)
-            && gui_reusable(carrier, CARRIER_NAMES[slot - 2])
-            && read::<i32>(carrier + OFF_ACTIVE) == 2
-        {
-            let pos = carrier_position(x, dx, size);
-            move_gui(carrier, pos, size);
-            move_carrier_label(slot, pos[0], pos[1], size);
-        }
     }
     PLACED_LAYOUT_SIG.store(layout, Ordering::Relaxed);
     complete
@@ -1422,30 +1314,11 @@ unsafe fn gui_health(scan: &CardScan, cards: &[(f32, f32, f32, f32)]) -> Vec<Str
             issues.push(format!("ALLY_TOGGLE_{slot}: {why}"));
         }
     }
-    let ships = card_ships_from(&scan.elements);
-    for slot in 2..=expected_slots {
-        let carrier = CARRIER_GUIS[slot - 2].load(Ordering::Relaxed);
-        let wanted = carrier_wanted(ships.get(slot - 1).map(|s| s.1));
-        let problem = if wanted {
-            gui_problem(carrier, CARRIER_NAMES[slot - 2], &scan.elements)
-        } else if listed_shown(&scan.elements, carrier, CARRIER_NAMES[slot - 2]) {
-            Some("still visible without a plane")
-        } else {
-            None
-        };
-        if let Some(why) = problem {
-            issues.push(format!("ALLY_CARRIER_{slot}: {why}"));
-        }
-    }
     // kept buttons for slots that no longer have a card must not stay visible
     for slot in (expected_slots.max(1) + 1)..=9 {
         let gui = TOGGLE_GUIS[slot - 2].load(Ordering::Relaxed);
         if listed_shown(&scan.elements, gui, TOGGLE_NAMES[slot - 2]) {
             issues.push(format!("ALLY_TOGGLE_{slot}: still visible without a card"));
-        }
-        let carrier = CARRIER_GUIS[slot - 2].load(Ordering::Relaxed);
-        if listed_shown(&scan.elements, carrier, CARRIER_NAMES[slot - 2]) {
-            issues.push(format!("ALLY_CARRIER_{slot}: still visible without a card"));
         }
     }
     if PLANE_BUTTONS.load(Ordering::Relaxed) {
@@ -1645,22 +1518,17 @@ unsafe fn hud_font(name: &std::ffi::CStr) -> Option<*mut u8> {
     (!font.is_null()).then_some(font)
 }
 
-/// The plane buttons' labels and the chosen Support Carrier roles, drawn the same way as the slot-1 text and
-/// under the same gates.
+/// The plane buttons' labels, drawn the same way as the slot-1 text and under the same gates.
 unsafe fn draw_plane_labels() {
     let _hook = diag::scope("draw_plane_labels");
     // The input/battle ticks validate screen lifetime before rendering. Do not scan/repair GUI ownership here.
     if !PRECOMBAT_LIVE.load(Ordering::Relaxed) || esc_menu_open() || doors_closed() {
         return;
     }
-    let Ok(plane_labels) = PLANE_LABELS.try_lock().map(|l| l.clone()) else {
+    let Ok(labels) = PLANE_LABELS.try_lock().map(|l| l.clone()) else {
         return;
     };
-    let carrier_labels = CARRIER_LABELS
-        .try_lock()
-        .map(|l| l.clone())
-        .unwrap_or_default();
-    if plane_labels.is_empty() && carrier_labels.is_empty() {
+    if labels.is_empty() {
         return;
     }
     let Some(font) = hud_font(LABEL_FONT) else {
@@ -1675,34 +1543,24 @@ unsafe fn draw_plane_labels() {
     let style: StyleFn = std::mem::transmute(STYLE_FONT);
     style(LABEL_FONT.as_ptr(), 1.0, 2, LABEL_COLOR);
     let render: RenderTextFn = std::mem::transmute(FONT_RENDER);
-    for label in plane_labels.iter().chain(carrier_labels.iter()) {
+    for label in labels {
+        // right of the round button, vertically centred on it
         // whole pixels only: a bitmap font drawn between pixels is blurred
-        let (x, y, align) = if label.below {
-            // centred under the round button
-            (
-                (960.0 + label.position[0]).round(),
-                (540.0 + label.position[1] + label.size * 0.5 + 4.0).round(),
-                2,
-            )
-        } else {
-            // right of the round button, vertically centred on it
-            (
-                (960.0 + label.position[0] + label.size * 0.5 + 6.0).round(),
-                (540.0 + label.position[1] - 8.0).round(),
-                0,
-            )
-        };
+        let (x, y) = (
+            (960.0 + label.position[0] + label.size * 0.5 + 6.0).round(),
+            (540.0 + label.position[1] - 8.0).round(),
+        );
         render(
             font,
             x,
             y,
-            align,
+            0,
             label.text.as_ptr() as *const _,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             0,
             0.0,
-        ); // align 0 = left edge at x, 2 = centred on x
+        ); // align 0 = left edge at x
     }
     style(LABEL_FONT.as_ptr(), old_scale, old_blend, old_color);
 }
@@ -1815,9 +1673,6 @@ pub(super) unsafe fn hide(why: &str) {
     if let Ok(mut labels) = PLANE_LABELS.lock() {
         labels.clear();
     }
-    if let Ok(mut labels) = CARRIER_LABELS.lock() {
-        labels.clear();
-    }
     let scan = scan_gui_list();
     if !scan.complete {
         warn_incomplete_scan(scan.visited, scan.limit);
@@ -1827,13 +1682,6 @@ pub(super) unsafe fn hide(why: &str) {
     let mut hidden = 0;
     for (i, name) in TOGGLE_NAMES.iter().enumerate() {
         let gui = TOGGLE_GUIS[i].load(Ordering::Relaxed);
-        if listed_shown(&scan.elements, gui, name) {
-            set_gui_active(gui, false);
-            hidden += 1;
-        }
-    }
-    for (i, name) in CARRIER_NAMES.iter().enumerate() {
-        let gui = CARRIER_GUIS[i].load(Ordering::Relaxed);
         if listed_shown(&scan.elements, gui, name) {
             set_gui_active(gui, false);
             hidden += 1;
@@ -1973,52 +1821,32 @@ pub(crate) unsafe extern "C" fn on_click_pre(
         }
         return true;
     }
-    if let Some(slot) = name
-        .strip_prefix("ALLY_CARRIER_")
-        .and_then(|n| n.parse::<usize>().ok())
-    {
-        let now = now_ms();
-        if button as u32 == 1
-            && (2..=9).contains(&slot)
-            && accept_click(&LAST_CARRIER_CLICK_MS[slot], now)
-        {
-            let mask = support_carrier::toggle(slot);
-            let on = mask & (1 << slot) != 0;
-            match (on, carrier_label_geometry(slot)) {
-                (true, Some((pos, size))) => set_carrier_label(
-                    slot,
-                    Some((pos[0], pos[1], size, CARRIER_LABEL.to_string())),
-                ),
-                (false, _) => set_carrier_label(slot, None),
-                (true, None) => {}
-            }
-            sound::button("support carrier button");
-            toggle_line(format!(
-                "CARRIER button clicked: ship {slot} role {}",
-                if on { "ON" } else { "off" }
-            ));
-        }
-        return true;
-    }
     let Some(slot) = name
         .strip_prefix("ALLY_TOGGLE_")
         .and_then(|n| n.parse::<usize>().ok())
     else {
         return false;
     };
-    // the game delivers one click twice (press and release): one toggle per CLICK_DEBOUNCE_MS
+    // the game delivers one click twice (press and release): one step per CLICK_DEBOUNCE_MS
     let now = now_ms();
     if button as u32 == 1 && (2..=9).contains(&slot) && accept_click(&LAST_ALLY_CLICK_MS[slot], now)
     {
-        let mask = SLOT_MASK.fetch_xor(1 << slot, Ordering::Relaxed) ^ (1 << slot);
-        // the slot state changed: retarget the button's existing sprite and reload it
+        let ship = card_ship_list().get(slot - 1).map(|&(_, ship)| ship);
+        let has_planes = ship.is_some_and(|ship| plane_loadouts::has_planes(ship));
+        let role = next_role(slot_role(slot), has_planes);
+        set_slot_role(slot, role);
+        // the role changed: retarget the button's existing sprite and reload it
         if !paint_toggle(gui as *mut u8, slot) {
             set_gui_active(gui, false);
         }
-        sound::button("ally toggle button");
+        sound::button("ally role button");
         toggle_line(format!(
-            "ALLY toggle clicked: ship {slot} {}",
-            if mask & (1 << slot) != 0 { "ON" } else { "OFF" }
+            "ALLY role clicked: ship {slot} -> {}",
+            match role {
+                ROLE_ALLY => "ALLY",
+                ROLE_CARRIER => "SUPPORT CARRIER",
+                _ => "UNSET",
+            }
         ));
     }
     true

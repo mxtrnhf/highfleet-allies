@@ -1402,8 +1402,8 @@ unsafe extern "C" fn on_battle_tick() {
 
     // the next ship switched on that has not been brought yet; its place in the reserve is its number minus 2,
     // minus the lower-numbered ships already deployed. A Support Carrier stays in the reserve, so it is skipped
-    // here without changing the places of the higher numbers.
-    let mask = precombat::selected_mask();
+    // here without changing the places of the higher numbers; one whose ship has no planes fights as an ally.
+    let mask = precombat::selected_mask() | support_carrier::role_mask();
     let used = USED_MASK.load(Ordering::Relaxed);
     let candidate = (FIRST_ALLY_SHIP_NUMBER
         ..(FIRST_ALLY_SHIP_NUMBER + reserve + used.count_ones() as usize))
