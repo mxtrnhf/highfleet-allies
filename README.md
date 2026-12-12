@@ -40,7 +40,7 @@ Edit settings in `Modloader/config/` while the game is closed. Set
 `"enabled": false` in `ally.json` or `hf_ai.json`, or `"enable": false` in
 `aces.json` or `ccu.json`, to turn off that mod.
 
-- **Allies (`ally.dll`):** [Player manual V2 (PDF)](docs/Allies_Manual_V2.pdf) · [Settings reference](docs/ally-config.md) · [Ship switching](docs/ship-switching.md)
+- **Allies (`ally.dll`):** [Player manual V2 (PDF)](docs/Allies_Manual_V2.pdf) · [Settings reference](docs/ally-config.md) · [Ship switching](docs/ship-switching.md) · [Support Carrier role](docs/support-carrier.md)
 - **Combat AI:** [Tuning guide](docs/hf-ai-tuning-guide.md) · [Settings reference](docs/hf-ai-config-reference.md)
 - **ACES (`aces.dll`):** [Shipworks rosters and A.C.E.](docs/shipworks-test-allies.md)
 - **CCU (`ccu.dll`):** [Campaign shelling](docs/strategic-shelling.md)

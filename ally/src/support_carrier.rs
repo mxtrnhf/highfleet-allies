@@ -33,21 +33,26 @@ pub(crate) fn in_battle(slot: usize) -> bool {
 
 /// Rebuilds the per-battle role mask from the reserve ships in list order (front first), where
 /// entry `slot - 2` is ship number `slot`. A role bit whose ship carries no planes (the fleet
-/// changed since the role was set) is left out of this battle and logged.
+/// changed since the role was set) is left out of this battle and logged. Returns this battle's
+/// carriers as (ship number, ship record).
 ///
 /// # Safety
 /// Call on the game thread at battle start, while the native reserve list is this battle's.
 /// `reserve` holds creature pointers read from that list; they are only read for plane parts.
-pub(crate) unsafe fn begin_battle(reserve: &[usize]) {
+pub(crate) unsafe fn begin_battle(reserve: &[usize]) -> Vec<(usize, usize)> {
     let wanted = ROLE_MASK.load(Ordering::Relaxed);
     let mut effective = 0u32;
+    let mut carriers = Vec::new();
     let mut dropped = Vec::new();
     for slot in 2..=9usize {
         if wanted & (1 << slot) == 0 {
             continue;
         }
         match reserve.get(slot - 2) {
-            Some(&ship) if plane_loadouts::has_planes(ship) => effective |= 1 << slot,
+            Some(&ship) if plane_loadouts::has_planes(ship) => {
+                effective |= 1 << slot;
+                carriers.push((slot, ship));
+            }
             Some(&ship) => dropped.push((slot, ship)),
             None => dropped.push((slot, 0)),
         }
@@ -59,4 +64,5 @@ pub(crate) unsafe fn begin_battle(reserve: &[usize]) {
             "SUPPORT CARRIER: ship number {slot} (reserve ship {ship:#x}) has no planes: it fights as a normal ship in this battle"
         );
     }
+    carriers
 }

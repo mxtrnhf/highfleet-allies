@@ -30,6 +30,7 @@ mod battle_diagnostics;
 mod bomber;
 mod bomber_math;
 mod bootstrap;
+mod carrier_planes;
 mod config;
 mod debug_overlay;
 mod debug_state;

@@ -25,6 +25,7 @@ use crate::ally_ammo;
 use crate::ally_panels;
 use crate::battle_diagnostics;
 use crate::bomber;
+use crate::carrier_planes;
 use crate::diag;
 use crate::honor_share;
 use crate::lifecycle_log;
@@ -491,8 +492,14 @@ pub(crate) unsafe extern "C" fn on_spawn(template: usize, caller: usize) {
         PRIZE_LINES.store(0, Ordering::Relaxed);
         let armed = precombat::take_seen();
         ARMED.store(armed, Ordering::Relaxed);
-        // the Support Carrier role applies per ship number: check it against this battle's reserve
-        support_carrier::begin_battle(&reserve_ships());
+        // the Support Carrier role applies per ship number: check it against this battle's reserve. A battle the mod
+        // stays out of (no pre-combat screen) plays as vanilla, wing included.
+        let carriers = if armed {
+            support_carrier::begin_battle(&reserve_ships())
+        } else {
+            Vec::new()
+        };
+        carrier_planes::begin_battle(&carriers);
         log::info!(
             "ALLY battle start: scene selector {}, {}",
             read::<u32>(SCENE_SELECTOR),
@@ -1263,6 +1270,7 @@ unsafe extern "C" fn on_battle_tick() {
     diag::stage("planes");
     plane_loadouts::verify(read::<f64>(CLOCK));
     plane_loadouts::tick();
+    carrier_planes::tick(read::<f64>(CLOCK));
     diag::stage("precombat");
     precombat::tick(1);
     diag::stage("roster");
@@ -1301,6 +1309,7 @@ unsafe extern "C" fn on_battle_tick() {
     }
     if ships.is_empty() {
         // between battles: arm again
+        carrier_planes::end_battle();
         if ALLY_DONE.swap(false, Ordering::Relaxed) {
             log::info!("ALLY battle over, armed again");
             diag::flush_log();

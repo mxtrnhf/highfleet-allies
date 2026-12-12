@@ -1,5 +1,27 @@
 # hf_ally changelog (development history, newest first is NOT guaranteed; see git tags)
 
+## v1.5.0 — Support Carrier role
+
+- New pre-combat role button `ALLY_CARRIER_n` under each ally toggle, shown only while
+  the card's ship carries planes and painted with the plane icon `sign_ammo_craft`
+  (Midground2). The chosen role is drawn as the text `CARRIER` under the button,
+  because that icon has no "_on" twin in the atlas. The role is session state per
+  pre-combat ship number.
+- A ship with the Support Carrier role is not deployed into the battle. Its planes are
+  flown in by the mod instead: a standalone plane body is created in the level, armed
+  with no carrier, and sent in from the arena edge on the player's side.
+- Support Carrier planes use the existing plane armament buttons and are charged from
+  the inventory on every launch. They never carry the extra 37 mm gunpod, whatever
+  `extra_gunpod` says.
+- A plane that used up its payload leaves, parks off-screen and returns to its carrier:
+  it is re-armed and relaunched. Launch groups follow `plane_group_per_launch` and
+  `plane_group_launch_delay_seconds` from `Modloader/config/hf_ai.json`, then the stock
+  six-second cooldown. The game does not book returned planes itself, because that
+  bookkeeping needs a carrier in the level.
+- A Support Carrier plane destroyed in battle is lost from the carrier for good.
+- See `docs/support-carrier.md`. None of the carrier-wing behaviour has been seen in
+  play yet: it rests on Ghidra readings of the 1.163 image.
+
 ## v1.4.1
 
 - Log the assembled ship's full part health, design and native ID on spawn so

@@ -289,6 +289,11 @@ pub unsafe fn available_arms(ship: usize, craft: usize) -> Vec<usize> {
         .collect()
 }
 
+/// The plane parts of a carrier creature (a fleet ship record or a deployed ship).
+pub unsafe fn plane_parts(ship: usize) -> Vec<usize> {
+    planes_of(ship)
+}
+
 /// The ship carries at least one plane part.
 pub unsafe fn has_planes(ship: usize) -> bool {
     !planes_of(ship).is_empty()
@@ -436,14 +441,24 @@ pub unsafe extern "C" fn on_arm(plane: usize, owner: usize) {
     let Ok(choices) = CHOICE.try_lock() else {
         return;
     };
+    // A Support Carrier plane is armed with owner 0 (its carrier is not in the level), so its armament choice and
+    // everything this module keeps per plane are booked against the carrier's fleet ship record instead.
+    let carrier = crate::carrier_planes::carrier_of(plane);
+    let book_owner = if owner != 0 {
+        owner
+    } else {
+        carrier.unwrap_or(0)
+    };
     let craft_name = string_at(plane + OFF_CRAFT);
     let picked = choices
         .iter()
-        .find(|(s, c, _)| *s == owner && craft_name.as_deref() == Some(crafts()[*c].name.as_str()))
+        .find(|(s, c, _)| {
+            *s == book_owner && craft_name.as_deref() == Some(crafts()[*c].name.as_str())
+        })
         .map(|(_, _, a)| *a);
     if n < 40 || picked.is_some() {
         log::info!(
-            "PLANE arm #{n}: plane={plane:#x} owner={owner:#x} craft={:?} loadout now={:?} chosen={:?}",
+            "PLANE arm #{n}: plane={plane:#x} owner={owner:#x} carrier={carrier:?} craft={:?} loadout now={:?} chosen={:?}",
             string_at(plane + OFF_CRAFT),
             string_at(plane + OFF_LOADOUT),
             picked.map(|a| arms()[a].key.as_str())
@@ -453,8 +468,8 @@ pub unsafe extern "C" fn on_arm(plane: usize, owner: usize) {
         drop(choices);
         // no choice = "GUNS ONLY": the game would otherwise roll a loadout from the weights in `qol.json` (bombs, rockets, K-13)
         if crate::battle::armed()
-            && crate::native::plausible(owner)
-            && rd::<f32>(owner + OFF_SIDE) > 0.0
+            && crate::native::plausible(book_owner)
+            && rd::<f32>(book_owner + OFF_SIDE) > 0.0
             && rd::<usize>(plane + OFF_LOGIC) == 0
         {
             if let Some(c) = crafts()
@@ -536,13 +551,13 @@ pub unsafe extern "C" fn on_arm(plane: usize, owner: usize) {
         Kind::Aa => {
             if let Ok(mut a) = AA.try_lock() {
                 a.retain(|p| p.0 != plane);
-                a.push((plane, owner, now));
+                a.push((plane, book_owner, now));
             }
         }
         Kind::Gun => {
             if let Ok(mut g) = GUN_PLANES.try_lock() {
                 g.retain(|e| e.0 != plane);
-                g.push((plane, owner, now));
+                g.push((plane, book_owner, now));
             }
         }
         _ => {
@@ -550,8 +565,10 @@ pub unsafe extern "C" fn on_arm(plane: usize, owner: usize) {
                 w.retain(|entry| entry.plane != plane);
                 // `extra_gunpod` is for the two vanilla carrier planes only. Custom crafts (SB-15 etc.) keep their own
                 // loadout: if a custom plane was not given a gun in its loadout, it must not suddenly get one.
+                // A Support Carrier plane never gets one, whatever the config says.
                 let gunpod = matches!(arm.kind, Kind::Bombs | Kind::Rockets)
-                    && matches!(craft.as_str(), "CRAFT_T7" | "CRAFT_LA29");
+                    && matches!(craft.as_str(), "CRAFT_T7" | "CRAFT_LA29")
+                    && carrier.is_none();
                 w.push(WatchedPayload {
                     plane,
                     bombs: arm.kind == Kind::Bombs,
@@ -1051,6 +1068,16 @@ unsafe fn is_enemy_air(target: usize, own_side: f32) -> bool {
 
 unsafe fn is_enemy_target(target: usize, own_side: f32) -> bool {
     is_enemy_ship(target, own_side) || is_enemy_air(target, own_side)
+}
+
+/// The nearest living enemy ship to `(px, py)` for a plane of side `own_side`; 0 when there is none.
+pub unsafe fn nearest_enemy_ship(px: f32, py: f32, own_side: f32) -> usize {
+    find_enemy_ship(px, py, own_side)
+}
+
+/// Whether `target` is a living enemy ship or aircraft for a plane of side `own_side`.
+pub unsafe fn is_enemy(target: usize, own_side: f32) -> bool {
+    is_enemy_target(target, own_side)
 }
 
 unsafe fn find_enemy_ship(px: f32, py: f32, own_side: f32) -> usize {
