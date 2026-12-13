@@ -198,7 +198,7 @@ It defaults to `back`, and any other text is read as `back`.
 The depth is also the panel scale, so the art is drawn at its natural size and the pick box follows the panel.
 `shop_art` names the animation used as the shelf sprite.
 The name is checked with the game's media loader before the panel is built; an unknown name falls back to the shared crate `supplies_FAB-100`.
-An empty `shop_art` means a hover-only item: nothing is drawn, and only the hover tooltip and the purchase window appear.
+A missing or empty `shop_art` means a hover-only item: the panel is built with the shared crate art and then hidden, so only the hover tooltip and the purchase window remain. Media packs can redefine vanilla shelf animations, so the fallback is always hidden rather than left visible.
 A shelf item shows the same native tooltip as a vanilla crate and opens the same purchase window.
 The vanilla panels occupy roughly x -21..221 and y -36..59 in room units; keep custom items outside that area so they do not overlap.
 `shop_rarity` and `shop_ammount` are read when a city is generated, so an existing campaign needs a new city before it stocks a new record.

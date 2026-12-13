@@ -227,10 +227,13 @@ unsafe fn build(room: *mut Gui) {
                 let media = (state.media as *const usize).read();
                 // An empty `shop_art` means "hover target only": build with the
                 // shared crate, then hide its sprite and widen the pick box.
-                let invisible = placement
+                // A missing or empty `shop_art` means "hover target only". Media
+                // packs can redefine a vanilla shelf animation (for example
+                // `supplies_FAB-100`), so never leave the fallback art visible.
+                let mut invisible = placement
                     .art
                     .as_deref()
-                    .is_some_and(|art| art.trim().is_empty());
+                    .map_or(true, |art| art.trim().is_empty());
                 let art = if invisible {
                     DEFAULT_SHELF_ART
                 } else {
@@ -240,9 +243,10 @@ unsafe fn build(room: *mut Gui) {
                 let loaded = (state.load_media)(media as *mut c_void, art_c.as_ptr());
                 let art_c = if loaded.is_null() {
                     log::warn!(
-                        "Custom ammo {:?}: shelf art {art:?} is not a known animation, using {DEFAULT_SHELF_ART:?}",
+                        "Custom ammo {:?}: shelf art {art:?} is not a known animation; hiding the fallback {DEFAULT_SHELF_ART:?}",
                         entry.item,
                     );
+                    invisible = true;
                     CString::new(DEFAULT_SHELF_ART).unwrap_or_default()
                 } else {
                     art_c
