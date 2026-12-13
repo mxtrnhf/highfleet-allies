@@ -1,3 +1,20 @@
+# 0.3.73
+
+- Compatibility with ammo_extended's published release. That build replaces the game's global
+  ammo vector with a Rust `Vec` and leaves the capacity word pointing into the old vanilla
+  block. The game's `VectorAmmo_GrowInsert` (`0x14019a380`) then reads a raw allocation pointer
+  from `begin-8`, does not find one, and calls `_invalid_parameter_noinfo_noreturn` — a silent
+  fastfail with no log line, which is what the tester saw on entering supplies.
+- CCU now validates the ammo header before appending `ITEM_HGBB`: ordering, the 0x188 record
+  stride, the 32-byte big-block alignment and the MSVC allocator back-pointer at `begin-8`,
+  which is the same precondition the game's free path asserts. The check runs at every use,
+  because `DefineAmmos` can run after the mods load.
+- When the header is not native, CCU removes the profile's `ITEM_HGBB` entries so the vanilla
+  register — built before `SHOP_BUILD_SEAM` — cannot index past the table, logs the header once,
+  and skips the HGBB shop offer for that visit. The crates stay in the profile trigger map, so
+  shelling is unaffected and the shop returns once the table can be grown again. Updating
+  ammo_extended to a build with PR #24's CVec table restores the offer.
+
 # 0.3.72
 
 - Knob input is native now. Removed the whole `Input_PushEvent` detour, including the knob

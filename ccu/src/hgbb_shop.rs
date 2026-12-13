@@ -2,12 +2,13 @@
 
 use std::{
     ffi::CStr,
-    mem::offset_of,
+    mem::{offset_of, size_of},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use crate::{
     gui, hgbb_stock,
+    memory::{rd, vector_span},
     native::{plausible, read, GUI_ROOT, OFF_ACTIVE},
     native_layout::{Ammo, Body, Gui, Node},
     patchy::{PatchSession, ReturnType, Trampoline},
@@ -103,6 +104,17 @@ const CRATE_REFUSE: &CStr = c"BUY_REFUSE";
 // Native ammo table: `CVec<Ammo>` header (begin, end, capacity_end), 0x188-byte
 // records; index 0 is ITEM_UNDEF.
 const AMMO_LIST: usize = 0x1_43a1_3be0;
+const AMMO_RECORD_SIZE: usize = 0x188;
+/// Ceiling on records read from the global table; a live table has dozens.
+const AMMO_TABLE_LIMIT: usize = 512;
+/// MSVC `std::allocator` places blocks of at least 0x1000 bytes on a 32-byte
+/// boundary and stores the raw backend pointer just before them. The game's
+/// vector free path reads that pointer back and fastfails when it is missing,
+/// so a block that lacks it must never reach `VectorAmmo_GrowInsert`.
+/// Mirrors highfleet-rs `src/allocator.rs`.
+const BIG_ALLOCATION_THRESHOLD: usize = 0x1000;
+const BIG_ALLOCATION_ALIGNMENT: usize = 32;
+const NON_USER_SIZE: usize = size_of::<usize>() + BIG_ALLOCATION_ALIGNMENT - 1;
 const AMMO_CREATE_UNDEF: usize = 0x1_4028_9190;
 const AMMO_VECTOR_INSERT: usize = 0x1_4019_a380;
 const AMMO_DESTROY: usize = 0x1_401a_5ad0;
@@ -592,12 +604,121 @@ unsafe fn size_hit_box(gui: usize, width: f32, height: f32) {
     (gui as *mut f32).byte_add(0x21c).write_unaligned(height);
 }
 
+/// Whether the live ammo vector is a block the game's own grow/free can accept.
+///
+/// `VectorAmmo_GrowInsert` (`0x14019a380`) always reallocates and frees the old
+/// block. For a block of `BIG_ALLOCATION_THRESHOLD` bytes or more it reads the
+/// raw backend pointer from `begin - 8` and calls `_invalid_parameter_noinfo_noreturn`
+/// unless `begin - 8 - raw` is within `0..0x1f` (a back-shift of `8..=0x27`),
+/// which is a silent fastfail with no exception and no log line. A Rust `Vec`
+/// used as the table (the published ammo_extended release) has heap metadata
+/// there instead, so handing it to the grow kills the process the moment the
+/// supplies room opens.
+///
+/// The checks below mirror the game's own free-path precondition, plus the
+/// header shape `CVec` maintains. A block below the threshold carries no
+/// back-pointer and cannot be proved native, so it is refused as well; the live
+/// table is far larger than that.
+///
+/// # Safety
+/// Game thread; the header is read with page-checked scalar loads.
+unsafe fn ammo_table_is_native() -> bool {
+    let (Some(begin), Some(end), Some(capacity)) = (
+        rd::<usize>(AMMO_LIST),
+        rd::<usize>(AMMO_LIST + size_of::<usize>()),
+        rd::<usize>(AMMO_LIST + 2 * size_of::<usize>()),
+    ) else {
+        return false;
+    };
+    // An all-null header has not been populated yet; the grow handles a null
+    // begin by allocating a fresh block.
+    if begin == 0 && end == 0 && capacity == 0 {
+        return true;
+    }
+    let Some((begin, _count)) = vector_span(AMMO_LIST, AMMO_RECORD_SIZE, AMMO_TABLE_LIMIT) else {
+        return false;
+    };
+    let Some(capacity_bytes) = capacity.checked_sub(begin) else {
+        return false;
+    };
+    if !capacity_bytes.is_multiple_of(AMMO_RECORD_SIZE)
+        || capacity_bytes / AMMO_RECORD_SIZE > AMMO_TABLE_LIMIT
+        || capacity_bytes < BIG_ALLOCATION_THRESHOLD
+        || !begin.is_multiple_of(BIG_ALLOCATION_ALIGNMENT)
+    {
+        return false;
+    }
+    let Some(slot) = begin.checked_sub(size_of::<usize>()) else {
+        return false;
+    };
+    let Some(block) = rd::<usize>(slot) else {
+        return false;
+    };
+    block != 0 && (size_of::<usize>()..=NON_USER_SIZE).contains(&begin.wrapping_sub(block))
+}
+
+/// Remove the profile's `ITEM_HGBB` entries while the ammo table cannot take them.
+///
+/// `supplyRoom` builds the vanilla ammo register before `SHOP_BUILD_SEAM`, and the
+/// register resolves each profile item to a table index. A saved `ITEM_HGBB`
+/// without a matching record indexes past the vector, which is the
+/// `std::length_error` crash the room-entry hook exists to prevent. The crates
+/// themselves live in the profile trigger map (`hgbb_stock`), so
+/// `sync_owned_items` restores the item count on a later entry that can create
+/// the record; nothing is lost.
+///
+/// # Safety
+/// Game thread with a live campaign profile.
+unsafe fn withdraw_profile_item() {
+    let Some(profile) = hgbb_stock::profile() else {
+        return;
+    };
+    let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
+        std::mem::transmute(PROFILE_GET_ITEM_COUNT);
+    let held = count(profile, CRATE_CONTEXT.as_ptr().cast());
+    if held <= 0 {
+        return;
+    }
+    let remove: unsafe extern "C" fn(usize, *const u8, i32) -> i32 =
+        std::mem::transmute(PROFILE_REMOVE_ITEM);
+    remove(profile, CRATE_CONTEXT.as_ptr().cast(), held);
+    log::warn!(
+        "CCU: held {held} ITEM_HGBB profile entries, but the ammo table cannot be grown; \
+         removed them so the native register stays valid (the crates remain in the city stock)"
+    );
+}
+
+/// One-shot diagnostic for a foreign table.
+static FOREIGN_TABLE_LOGGED: AtomicBool = AtomicBool::new(false);
+
+/// Log the header once, so a report from a user with a conflicting mod is conclusive.
+///
+/// # Safety
+/// Game thread; header words are read with page-checked scalar loads.
+unsafe fn log_foreign_ammo_table() {
+    if FOREIGN_TABLE_LOGGED.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    log::warn!(
+        "CCU: ammo vector header begin={:#x} end={:#x} cap={:#x} is not a native block \
+         (this is what ammo_extended releases before its CVec change leave behind); \
+         the HGBB shop offer is disabled to avoid the game's grow fastfailing",
+        rd::<usize>(AMMO_LIST).unwrap_or(0),
+        rd::<usize>(AMMO_LIST + size_of::<usize>()).unwrap_or(0),
+        rd::<usize>(AMMO_LIST + 2 * size_of::<usize>()).unwrap_or(0),
+    );
+}
+
 /// Register `ITEM_HGBB` in the native ammo table if it is missing.
 ///
 /// The record only feeds `Gui_BuildBuyAmmoPanel` (display lines, icon cell,
 /// price); it carries no ballistics, so nothing selects it in combat. Returns
 /// the table index. Every game-owned allocation goes through the game's own
 /// create/insert/destroy calls, never Rust ownership.
+///
+/// If the table is not native, the insert is skipped and the profile item is
+/// withdrawn instead. The record is only needed for the shop panel; shelling
+/// keeps using the crates in the profile trigger map.
 ///
 /// # Safety
 /// Game thread with the ammo table already populated (`DefineAmmos`).
@@ -607,7 +728,12 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
     if existing > 0 {
         return Some(existing as usize);
     }
-    let mut temp = [0u8; 0x188];
+    if !ammo_table_is_native() {
+        withdraw_profile_item();
+        log_foreign_ammo_table();
+        return None;
+    }
+    let mut temp = [0u8; AMMO_RECORD_SIZE];
     let create: unsafe extern "C" fn(*mut u8) -> usize = std::mem::transmute(AMMO_CREATE_UNDEF);
     create(temp.as_mut_ptr());
     // The game's copy skips `+0x04`, `+0xcc` and `+0x184`, so if the insert has
@@ -654,13 +780,13 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
 unsafe fn saved_padding() -> Vec<(u32, u32, f32)> {
     let begin = read::<usize>(AMMO_LIST);
     let end = read::<usize>(AMMO_LIST + 8);
-    if begin == 0 || end < begin || end - begin > 0x188 * 512 {
+    if begin == 0 || end < begin || end - begin > AMMO_RECORD_SIZE * AMMO_TABLE_LIMIT {
         return Vec::new();
     }
-    let count = (end - begin) / 0x188;
+    let count = (end - begin) / AMMO_RECORD_SIZE;
     let mut saved = Vec::with_capacity(count);
     for index in 0..count {
-        let record = begin + index * 0x188;
+        let record = begin + index * AMMO_RECORD_SIZE;
         saved.push((
             read::<u32>(record + 0x04),
             read::<u32>(record + 0xcc),
@@ -680,9 +806,9 @@ unsafe fn restore_padding(saved: &[(u32, u32, f32)]) {
     if begin == 0 || end < begin {
         return;
     }
-    let count = ((end - begin) / 0x188).min(saved.len());
+    let count = ((end - begin) / AMMO_RECORD_SIZE).min(saved.len());
     for (index, (padding_4, padding_cch, strength)) in saved.iter().take(count).enumerate() {
-        let record = begin + index * 0x188;
+        let record = begin + index * AMMO_RECORD_SIZE;
         (record as *mut u32)
             .byte_add(0x04)
             .write_unaligned(*padding_4);
@@ -702,7 +828,7 @@ unsafe fn restore_padding(saved: &[(u32, u32, f32)]) {
 unsafe fn hgbb_record() -> Option<usize> {
     let find: unsafe extern "C" fn(*const u8) -> i32 = std::mem::transmute(FIND_AMMO_INDEX);
     let index = find(CRATE_CONTEXT.as_ptr().cast());
-    (index > 0).then(|| read::<usize>(AMMO_LIST) + index as usize * 0x188)
+    (index > 0).then(|| read::<usize>(AMMO_LIST) + index as usize * AMMO_RECORD_SIZE)
 }
 
 /// Set the record's calibre while the purchase window is built, so its board
