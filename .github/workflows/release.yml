@@ -31,6 +31,8 @@ jobs:
             library: ccu.dll
           - crate: qol
             library: highfleet_qol.dll
+          - crate: ammo_extended
+            library: ammo_extended.dll
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -73,6 +75,10 @@ jobs:
         with:
           name: windows-qol
           path: qol/target/x86_64-pc-windows-msvc/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-ammo_extended
+          path: ammo_extended/target/x86_64-pc-windows-msvc/release
       - name: Package only the GitHub-built DLLs with tracked player presets
         env:
           PACK_VERSION: ${{ inputs.version }}

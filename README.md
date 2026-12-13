@@ -1,7 +1,8 @@
 # HighFleet Allies
 
-Four independently loadable mods: campaign wingmen and ship switching, tactical
-combat AI for both sides, Shipworks custom encounters, and campaign shelling.
+Five independently loadable mods: campaign wingmen and ship switching, tactical
+combat AI for both sides, Shipworks custom encounters, campaign shelling, and the
+bundled Ammo Extended build that defines and sells the HGBB shell.
 
 **HighFleet Steam 1.163 only · Split builds require [Modloader v4.2.0-preview.1](https://github.com/logdot/Highfleet-Modloader/releases/tag/v4.2.0-preview.1)**
 
@@ -19,7 +20,8 @@ combat AI for both sides, Shipworks custom encounters, and campaign shelling.
 3. Download the **`hf_release_pack_*.zip`** asset (not the GitHub source archives)
    and extract it into the folder containing `Highfleet.exe`.
 4. Check `Modloader/mods/`: keep only one version of each mod you want to play.
-   Remove the pre-split `hf_ally` DLL before enabling ACES or CCU.
+   Remove the pre-split `hf_ally` DLL before enabling ACES or CCU, and remove any
+   upstream `ammo_extended.dll` because this pack bundles its own build and config.
 5. If upgrading, merge your custom settings into the new `ally.json`,
    `hf_ai.json`, and `qol.json` presets. Move `crash_button` from `ally.json` to
    `aces.json` if you use it. CCU is enabled by its own config; set `"enable": false`
@@ -70,7 +72,8 @@ campaign data.
 
 Built on logdot's [Highfleet-Modloader](https://github.com/logdot/Highfleet-Modloader),
 [patchy-rs](https://github.com/logdot/patchy-rs), [highfleet-rs](https://github.com/logdot/highfleet-rs),
-and [highfleet-qol](https://github.com/logdot/highfleet-qol). Combat ship switching
+[highfleet-qol](https://github.com/logdot/highfleet-qol), and
+[ammo-extended](https://github.com/logdot/ammo-extended). Combat ship switching
 was inspired by **greatf1y** on Discord. Parts of the code and notes were developed
 with Claude Code.
 

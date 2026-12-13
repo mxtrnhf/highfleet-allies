@@ -30,7 +30,7 @@ def digest(path):
 def component_versions():
     return {
         crate: tomllib.loads((REPO / crate / "Cargo.toml").read_text())["package"]["version"]
-        for crate in ("ally", "ai", "aces", "ccu", "qol")
+        for crate in ("ally", "ai", "aces", "ccu", "qol", "ammo_extended")
     }
 
 
@@ -52,6 +52,7 @@ def populate(stage, version, versions, commit, validation):
         "ACES_VERSION": versions["aces"],
         "CCU_VERSION": versions["ccu"],
         "QOL_VERSION": versions["qol"],
+        "AMMO_EXTENDED_VERSION": versions["ammo_extended"],
     }
     for name in ("README.txt", "NOTES.md"):
         destination = stage / name
@@ -74,6 +75,7 @@ def populate(stage, version, versions, commit, validation):
         ("aces", "aces.dll", f'hf_aces_v{versions["aces"]}.dll'),
         ("ccu", "ccu.dll", f'hf_ccu_v{versions["ccu"]}.dll'),
         ("qol", "highfleet_qol.dll", f'hf_qol_v{versions["qol"]}.dll'),
+        ("ammo_extended", "ammo_extended.dll", f'hf_ammo_extended_v{versions["ammo_extended"]}.dll'),
     ):
         source = REPO / crate / "target" / TARGET / "release" / library
         if source.read_bytes()[:2] != b"MZ":
@@ -83,7 +85,7 @@ def populate(stage, version, versions, commit, validation):
     media.mkdir(parents=True, exist_ok=True)
     for name in ("HGBB_ICON.png", "HGBB.res"):
         shutil.copy2(REPO / "ccu" / "media" / name, media / name)
-    for crate, name in (("ally", "ally.json"), ("ai", "hf_ai.json"), ("aces", "aces.json"), ("ccu", "ccu.json")):
+    for crate, name in (("ally", "ally.json"), ("ai", "hf_ai.json"), ("aces", "aces.json"), ("ccu", "ccu.json"), ("ammo_extended", "ammo_extended.json")):
         preset = REPO / crate / "config" / name
         json.loads(preset.read_bytes())
         destination = configs / name

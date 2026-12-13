@@ -1,0 +1,22 @@
+[package]
+name = "ammo_extended"
+version = "3.0.1-allies.1"
+edition = "2021"
+license = "MIT"
+description = "HighFleet Allies build of logdot/ammo-extended for Steam 1.163."
+
+[lib]
+crate-type = ["cdylib"]
+
+[features]
+1_151 = []
+1_163 = []
+
+[dependencies]
+highfleet = { git = "https://github.com/logdot/highfleet-rs.git", rev = "107507266836b77f08540cae52a78a21dab9e5b9" }
+highfleet-mod-api = { git = "https://github.com/logdot/Highfleet-Modloader.git", rev = "5547834da9543827f3023619ae6c4cb2474bf949" }
+serde = { version = "1.0.175", features = ["derive"] }
+serde_json = "1.0.103"
+log = "0.4.*"
+
+patchy = { package = "highfleet-patchy-client", git = "https://github.com/logdot/Highfleet-Modloader.git", rev = "5547834da9543827f3023619ae6c4cb2474bf949" }
