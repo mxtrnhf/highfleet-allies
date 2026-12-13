@@ -12,7 +12,7 @@ use hf_mod_support::{
     time,
 };
 
-mod hgbb_shop;
+mod hgbb_media;
 mod hgbb_stock;
 mod map_overlay;
 mod objective_text;
@@ -58,9 +58,9 @@ unsafe fn install() -> Result<(), String> {
     }
 
     sound::configure_shelling(native_sound::verify());
-    hgbb_shop::install_media();
+    hgbb_media::install_media();
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
-    hgbb_shop::install(&mut session)?;
+    hgbb_stock::install(&mut session)?;
     map_overlay::install(&mut session)?;
     shelling::install(&mut session)?;
     // SAFETY: Modloader serializes init and keeps this DLL alive for the process.
@@ -85,7 +85,5 @@ unsafe extern "C" fn tick() {
 
 unsafe extern "C" fn click(_: usize, element: usize, button: usize, _: usize) -> bool {
     let name = gui::cstr(element + gui::GUI_NAME);
-    hgbb_shop::on_click(&name, element, button)
-        || shelling::on_click(&name, element, button)
-        || map_overlay::on_click(&name, element, button)
+    shelling::on_click(&name, element, button) || map_overlay::on_click(&name, element, button)
 }

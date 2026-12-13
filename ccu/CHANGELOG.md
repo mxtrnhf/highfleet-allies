@@ -1,3 +1,23 @@
+# 0.4.0
+
+- CCU now relies on ammo_extended for the HGBB ammo record. The record is defined once in
+  `Modloader/config/ammo_extended.json` (`ITEM_HGBB`, calibre 250, 5 gold per shell) and is
+  present from process start; CCU no longer creates, grows or rebuilds the ammo table. The
+  whole runtime table-append/rebuild path, its native-block emulation and its crash surface
+  are gone.
+- HGBB stock is the native profile item count: one `ITEM_HGBB` item is one shell. The native
+  ammo shop opened by ammo_extended's shelf panel buys and sells exactly what shelling spends,
+  so CCU no longer owns an ammo window, slider interception, price swap or trigger-map pool.
+- CCU still stocks a city's first visit (12,500 shells, i.e. 50 crates of 250) in the city's
+  native item list, before ammo_extended builds its shop, and keeps a name-keyed "already
+  stocked" marker so a sold-out city is not refilled. The ammo_extended shop shows the panel
+  through `shop_position` / `shop_depth` / `shop_art` from the vendored PR #22.
+- If `ITEM_HGBB` is missing from the table (ammo_extended not installed or an old config), CCU
+  logs an error, withdraws the profile items to keep the native register valid, and disables
+  the offer instead of crashing.
+- The HGBB crate shelf, purchase window, register rebuild and profile mirror are gone; the
+  native supplies register and ammo_extended's shop are the only sellers.
+
 # 0.3.74
 
 - Full compatibility with ammo_extended's published release (the Rust `Vec` table). Instead of
