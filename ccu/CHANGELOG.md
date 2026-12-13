@@ -1,3 +1,20 @@
+# 0.3.74
+
+- Full compatibility with ammo_extended's published release (the Rust `Vec` table). Instead of
+  skipping the HGBB record on a foreign header, CCU rebuilds the table into a block in the MSVC
+  `std::allocator` layout the game's vector code expects: `New` with the 0x1000-byte, 32-byte
+  big-block back-pointer, the game's own `CopyAmmoWithClear` to re-create every record with
+  game-owned strings, and the mod padding (`+0x04`, `+0xcc`, `+0x184`) restored. `ITEM_HGBB` is
+  appended in the same block, the header is published, and the old foreign block is leaked once
+  because it is not a block the game can free.
+- The native insert path is unchanged when the table is already native. The rebuild only runs when
+  the header fails the game's own free-path precondition; the profile item is withdrawn and the
+  offer skipped only if the rebuild itself cannot run (unreadable header or no records).
+- The rebuild moves the records into the new block, so ammo_extended's shrapnel settings, which it
+  keys by record address, stop applying in that session. That only matters when `shrapnel_*` keys
+  are present; ballistics, the custom-ammo shop grid, rocket speed and rocket sounds are
+  unaffected.
+
 # 0.3.73
 
 - Compatibility with ammo_extended's published release. That build replaces the game's global

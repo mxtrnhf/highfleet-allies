@@ -8,7 +8,7 @@ use std::{
 
 use crate::{
     gui, hgbb_stock,
-    memory::{rd, vector_span},
+    memory::{rd, readable_span, vector_span},
     native::{plausible, read, GUI_ROOT, OFF_ACTIVE},
     native_layout::{Ammo, Body, Gui, Node},
     patchy::{PatchSession, ReturnType, Trampoline},
@@ -118,6 +118,13 @@ const NON_USER_SIZE: usize = size_of::<usize>() + BIG_ALLOCATION_ALIGNMENT - 1;
 const AMMO_CREATE_UNDEF: usize = 0x1_4028_9190;
 const AMMO_VECTOR_INSERT: usize = 0x1_4019_a380;
 const AMMO_DESTROY: usize = 0x1_401a_5ad0;
+/// `CopyAmmoWithClear(dst, src)`: the game's copy-constructor for one ammo record.
+const COPY_AMMO: usize = 0x1_4028_9080;
+/// `New(size)`: the game's `operator new` over the CRT heap.
+const NEW: usize = 0x1_4033_4094;
+/// Smallest capacity whose block crosses `BIG_ALLOCATION_THRESHOLD`
+/// (`ceil(0x1000 / 0x188)`); smaller tables carry no allocator back-pointer.
+const MIN_NATIVE_CAPACITY: usize = BIG_ALLOCATION_THRESHOLD.div_ceil(AMMO_RECORD_SIZE);
 const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
 const BUILD_BUY_AMMO_PANEL: usize = 0x1_401c_c2a0;
 const GUI_LAYOUT_TEXT: usize = 0x1_4016_36d0;
@@ -657,15 +664,136 @@ unsafe fn ammo_table_is_native() -> bool {
     block != 0 && (size_of::<usize>()..=NON_USER_SIZE).contains(&begin.wrapping_sub(block))
 }
 
-/// Remove the profile's `ITEM_HGBB` entries while the ammo table cannot take them.
+/// Allocate one vector block in the layout MSVC's `std::allocator` uses.
+///
+/// Blocks of `BIG_ALLOCATION_THRESHOLD` bytes or more sit on a 32-byte boundary
+/// with the raw `New` pointer stored just before them. `VectorAmmo_GrowInsert`
+/// reads that pointer back before freeing, so a table built in this layout can
+/// be grown and freed by the game exactly like the vanilla one.
+///
+/// # Safety
+/// Call on the game thread; the returned block is handed to game-owned records.
+unsafe fn allocate_native_block(bytes: usize) -> Option<*mut u8> {
+    debug_assert!(bytes >= BIG_ALLOCATION_THRESHOLD);
+    let new: unsafe extern "C" fn(usize) -> usize = std::mem::transmute(NEW);
+    let size = bytes.checked_add(NON_USER_SIZE)?;
+    let block = new(size);
+    if block == 0 {
+        return None;
+    }
+    let user = (block + NON_USER_SIZE) & !(BIG_ALLOCATION_ALIGNMENT - 1);
+    (user as *mut usize).sub(1).write_unaligned(block);
+    Some(user as *mut u8)
+}
+
+/// Fill the mod-owned fields of a freshly copied `ITEM_HGBB` record.
+///
+/// The game's copy-constructor skips `+0x04`, `+0xcc` and `+0x184`, so these
+/// must be written after the copy. `+0xcc` is the behaviour ammo_extended reads;
+/// zero means "special, never fired", which is right for a record that only
+/// feeds the shop.
+///
+/// # Safety
+/// `record` is an initialized native ammo record on the game thread.
+unsafe fn initialise_hgbb_record(record: usize) {
+    set_native_string(record, offset_of!(Ammo, item_name), CRATE_CONTEXT);
+    set_native_string(record, offset_of!(Ammo, display_name), c"HGBB");
+    set_native_string(record, offset_of!(Ammo, display_name2), c"HGBB");
+    // Shown as 180mm, but never loadable: the calibre at rest is one no weapon
+    // uses, so the rounds show in the register and not in any ammo selector.
+    set_native_string(record, offset_of!(Ammo, milimeterage), c"180mm");
+    (record as *mut i32)
+        .byte_add(offset_of!(Ammo, caliber))
+        .write_unaligned(HGBB_CALIBER_UNDEPLOYABLE);
+    set_native_string(record, offset_of!(Ammo, sign_ammo), c"HGBB_ICON");
+    (record as *mut u32)
+        .byte_add(offset_of!(Ammo, shop_price))
+        .write_unaligned(hgbb_stock::CRATE_PRICE as u32);
+    (record as *mut u32)
+        .byte_add(offset_of!(Ammo, padding_cch))
+        .write_unaligned(0);
+    (record as *mut f32)
+        .byte_add(offset_of!(Ammo, aircraft_strength_contribution))
+        .write_unaligned(0.0);
+}
+
+/// Copy a foreign ammo table into a game-native block and append `ITEM_HGBB`.
+///
+/// The published ammo_extended release leaves a Rust `Vec` buffer in the global
+/// header, whose capacity word still points into the old vanilla block. Its
+/// records are valid, so they are re-created with the game's own
+/// copy-constructor (which allocates fresh game-owned strings) and the block is
+/// published in the MSVC layout. The old block is intentionally leaked: its
+/// owner forgot it, and neither its block header nor its allocator can be handed
+/// to the game. After this the header is native, so every later grow or free is
+/// safe and the shop keeps working.
+///
+/// Returns the new `ITEM_HGBB` index, or `None` when the header cannot be read.
+///
+/// # Safety
+/// Game thread with the ammo table populated and its records readable.
+unsafe fn rebuild_ammo_table() -> Option<usize> {
+    let begin = read::<usize>(AMMO_LIST);
+    let end = read::<usize>(AMMO_LIST + 8);
+    if begin == 0 || end < begin {
+        return None;
+    }
+    let span = end - begin;
+    if !span.is_multiple_of(AMMO_RECORD_SIZE) {
+        return None;
+    }
+    let count = span / AMMO_RECORD_SIZE;
+    if count > AMMO_TABLE_LIMIT || !readable_span(begin, span) {
+        return None;
+    }
+    // Keep the block over the big-allocation threshold so it carries the
+    // back-pointer the game's free path expects.
+    let capacity = (count + 1).max(MIN_NATIVE_CAPACITY);
+    let bytes = capacity.checked_mul(AMMO_RECORD_SIZE)?;
+    let block = allocate_native_block(bytes)?;
+    let saved = saved_padding();
+
+    let copy: unsafe extern "C" fn(usize, usize) -> usize = std::mem::transmute(COPY_AMMO);
+    for index in 0..count {
+        copy(
+            block as usize + index * AMMO_RECORD_SIZE,
+            begin + index * AMMO_RECORD_SIZE,
+        );
+    }
+    let mut temp = [0u8; AMMO_RECORD_SIZE];
+    let create: unsafe extern "C" fn(*mut u8) -> usize = std::mem::transmute(AMMO_CREATE_UNDEF);
+    create(temp.as_mut_ptr());
+    copy(
+        block as usize + count * AMMO_RECORD_SIZE,
+        temp.as_ptr() as usize,
+    );
+    let destroy: unsafe extern "C" fn(*mut u8) = std::mem::transmute(AMMO_DESTROY);
+    destroy(temp.as_mut_ptr());
+
+    // Publish the block before restoring the padding: `restore_padding` reads
+    // the live header, and the copy-constructor dropped those three fields.
+    (AMMO_LIST as *mut usize).write_unaligned(block as usize);
+    ((AMMO_LIST + size_of::<usize>()) as *mut usize)
+        .write_unaligned(block as usize + (count + 1) * AMMO_RECORD_SIZE);
+    ((AMMO_LIST + 2 * size_of::<usize>()) as *mut usize).write_unaligned(block as usize + bytes);
+    restore_padding(&saved);
+    initialise_hgbb_record(block as usize + count * AMMO_RECORD_SIZE);
+
+    log::warn!(
+        "CCU: rebuilt the ammo table from a foreign block ({count} records) into a {capacity}-record \
+         native block and appended ITEM_HGBB; the old block is left leaked because the game cannot free it"
+    );
+    (count > 0).then_some(count)
+}
+
+/// Remove the profile's `ITEM_HGBB` entries when the table cannot be rebuilt.
 ///
 /// `supplyRoom` builds the vanilla ammo register before `SHOP_BUILD_SEAM`, and the
 /// register resolves each profile item to a table index. A saved `ITEM_HGBB`
 /// without a matching record indexes past the vector, which is the
 /// `std::length_error` crash the room-entry hook exists to prevent. The crates
 /// themselves live in the profile trigger map (`hgbb_stock`), so
-/// `sync_owned_items` restores the item count on a later entry that can create
-/// the record; nothing is lost.
+/// `sync_owned_items` restores the item count on a later entry; nothing is lost.
 ///
 /// # Safety
 /// Game thread with a live campaign profile.
@@ -683,7 +811,7 @@ unsafe fn withdraw_profile_item() {
         std::mem::transmute(PROFILE_REMOVE_ITEM);
     remove(profile, CRATE_CONTEXT.as_ptr().cast(), held);
     log::warn!(
-        "CCU: held {held} ITEM_HGBB profile entries, but the ammo table cannot be grown; \
+        "CCU: held {held} ITEM_HGBB profile entries, but the ammo table cannot be rebuilt; \
          removed them so the native register stays valid (the crates remain in the city stock)"
     );
 }
@@ -716,9 +844,9 @@ unsafe fn log_foreign_ammo_table() {
 /// the table index. Every game-owned allocation goes through the game's own
 /// create/insert/destroy calls, never Rust ownership.
 ///
-/// If the table is not native, the insert is skipped and the profile item is
-/// withdrawn instead. The record is only needed for the shop panel; shelling
-/// keeps using the crates in the profile trigger map.
+/// A foreign table (ammo_extended's Rust `Vec` release) is first rebuilt into a
+/// native block; only if that fails is the profile item withdrawn and the shop
+/// offer skipped.
 ///
 /// # Safety
 /// Game thread with the ammo table already populated (`DefineAmmos`).
@@ -729,6 +857,9 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
         return Some(existing as usize);
     }
     if !ammo_table_is_native() {
+        if let Some(index) = rebuild_ammo_table() {
+            return Some(index);
+        }
         withdraw_profile_item();
         log_foreign_ammo_table();
         return None;
@@ -750,24 +881,7 @@ unsafe fn ensure_ammo_record() -> Option<usize> {
         return None;
     }
     restore_padding(&saved);
-    set_native_string(record, offset_of!(Ammo, item_name), CRATE_CONTEXT);
-    set_native_string(record, offset_of!(Ammo, display_name), c"HGBB");
-    set_native_string(record, offset_of!(Ammo, display_name2), c"HGBB");
-    // Shown as 180mm, but never loadable: the calibre at rest is one no weapon
-    // uses, so the rounds show in the register and not in any ammo selector.
-    set_native_string(record, offset_of!(Ammo, milimeterage), c"180mm");
-    (record as *mut i32)
-        .byte_add(offset_of!(Ammo, caliber))
-        .write_unaligned(HGBB_CALIBER_UNDEPLOYABLE);
-    set_native_string(record, offset_of!(Ammo, sign_ammo), c"HGBB_ICON");
-    (record as *mut u32)
-        .byte_add(offset_of!(Ammo, shop_price))
-        .write_unaligned(hgbb_stock::CRATE_PRICE as u32);
-    // The template leaves a few fields uninitialised; zero the ones a consumer
-    // could read so no stack residue reaches the game.
-    (record as *mut f32)
-        .byte_add(offset_of!(Ammo, aircraft_strength_contribution))
-        .write_unaligned(0.0);
+    initialise_hgbb_record(record);
     log::info!("CCU: appended ITEM_HGBB to the native ammo table");
     let index = find(CRATE_CONTEXT.as_ptr().cast());
     (index > 0).then_some(index as usize)
