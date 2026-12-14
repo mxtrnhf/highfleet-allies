@@ -1,12 +1,16 @@
-//! HGBB shop art installed next to the game's extra textures.
+//! Shop and map-lamp art installed next to the game's extra textures.
 //!
 //! The ammo record itself now comes from ammo_extended's configuration, so this
-//! module only carries the two images and their `Animation` blocks:
+//! module carries the extra images and their `Animation` blocks:
 //!
 //! * `HGBB_ICON` is the record's `sign_ammo`, drawn by the native ammo tooltip.
 //! * `HGBB_BLANK` is kept for installs that still reference it as a shelf art;
 //!   the current config uses an empty `shop_art`, where ammo_extended hides the
 //!   shared crate sprite instead.
+//! * `CCU_LAMP_GLOW` is the orange glow cropped from `Mapmode2.png`'s
+//!   `ecm_alarm` art (sheet rect 2526,3970,123,93; 32x32 crop around the lamp at
+//!   2587,4016 with a circular alpha fade) and reused over the map-fleet
+//!   contact lamp at sheet (3857, 3860).
 //!
 //! `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan), and
 //! `Extra.res` is already included from `media.res` line 1.
@@ -20,6 +24,10 @@ const HGBB_BLANK_RES: &[u8] = include_bytes!("../media/HGBB_BLANK.res");
 const HGBB_BLANK_PNG: &[u8] = include_bytes!("../media/HGBB_BLANK.png");
 const HGBB_BLANK_PNG_PATH: &str = "Media/Tex_Extra/HGBB_BLANK.png";
 const HGBB_BLANK_MARKER: &[u8] = b"Animation HGBB_BLANK";
+const LAMP_GLOW_RES: &[u8] = include_bytes!("../media/CCU_LAMP_GLOW.res");
+const LAMP_GLOW_PNG: &[u8] = include_bytes!("../media/CCU_LAMP_GLOW.png");
+const LAMP_GLOW_PNG_PATH: &str = "Media/Tex_Extra/CCU_LAMP_GLOW.png";
+const LAMP_GLOW_MARKER: &[u8] = b"Animation CCU_LAMP_GLOW";
 
 /// Install the shop art.
 ///
@@ -29,8 +37,10 @@ const HGBB_BLANK_MARKER: &[u8] = b"Animation HGBB_BLANK";
 pub(crate) fn install_media() {
     install_png(HGBB_ICON_PNG_PATH, HGBB_ICON_PNG);
     install_png(HGBB_BLANK_PNG_PATH, HGBB_BLANK_PNG);
+    install_png(LAMP_GLOW_PNG_PATH, LAMP_GLOW_PNG);
     install_res_block(HGBB_ICON_MARKER, HGBB_ICON_RES, "HGBB_ICON");
     install_res_block(HGBB_BLANK_MARKER, HGBB_BLANK_RES, "HGBB_BLANK");
+    install_res_block(LAMP_GLOW_MARKER, LAMP_GLOW_RES, "CCU_LAMP_GLOW");
 }
 
 /// Write one PNG next to the game's extra textures if it is missing.

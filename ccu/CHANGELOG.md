@@ -1,3 +1,15 @@
+# 0.4.1
+
+- Light the LED/contact lamp added to `Mapmode2.png` (sheet 3857,3860) on the
+  `MAPMODE_FLEET` panel. It glows with an orange glow cropped from the same
+  `Mapmode2.png` (`ecm_alarm`) only while the selected preview city is within
+  the 100 km shelling range and is scanned by the firing fleet's ground-mode
+  FCR. Radar off, air mode, a pure radio set, outside the sector, or a target
+  beyond 100 km keeps the lamp dark.
+- Install the glow asset as `Media/Tex_Extra/CCU_LAMP_GLOW.png` and append its
+  `CCU_LAMP_GLOW` animation block to `Extra.res`; the map overlay builds the
+  lamp as a native `MAPMODE_FLEET` child.
+
 # 0.4.0
 
 - CCU now relies on ammo_extended for the HGBB ammo record. The record is defined once in

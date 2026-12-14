@@ -73,6 +73,17 @@ const COUNTER_ICON_OFFSET: [f32; 2] = [67.25, -1.5];
 const COUNTER_ICON_SCALE: f32 = 0.5;
 /// `0xFFC2B7A5` as the sprite's RGBA multiplier: the white shell takes the panel's beige.
 const COUNTER_ICON_TINT: [f32; 4] = [0.760_784_3, 0.717_647_1, 0.647_058_8, 1.0];
+/// `Animation CCU_LAMP_GLOW` from `Media/Tex_Extra/Extra.res`: the orange glow cropped from
+/// `Mapmode2.png`'s `ecm_alarm` art, drawn over the contact lamp when the ground FCR sees the
+/// selected target city within shelling range.
+const LAMP_GLOW: &CStr = c"CCU_LAMP_GLOW";
+const LAMP_GUID: &CStr = c"CCU_LAMP";
+/// Lamp centre in the top-left-origin virtual 1920x1080 frame. The lamp is sheet (3857, 3860)
+/// in `fleet_panel_04` (rect 3445,3411,461,660, hotspot 230,330), whose sprite sits at
+/// (-187, -410) on `MAPMODE_FLEET` (centre 1505.5, 540): (3857-3445-230-187+1505.5,
+/// 3860-3411-330-410+540) = (1500.5, 249.0).
+const LAMP_CENTER: [f32; 2] = [1500.5, 249.0];
+const LAMP_SIZE: [f32; 2] = [32.0, 32.0];
 const DEFAULT_FONT: &CStr = c"flash_large_shadow";
 /// The global `Link` `Gui_ShowCursorTooltip` points at the cursor body.
 const CURSOR_LINK: usize = 0x1_403c_0d38;
@@ -465,6 +476,31 @@ unsafe fn build_controls() -> Result<(), String> {
             );
         }
     }
+
+    if find_active(LAMP_GUID) == 0 {
+        let x = LAMP_CENTER[0] - half_x - base_x;
+        let y = LAMP_CENTER[1] - half_y - base_y;
+        let child = create_control(
+            panel,
+            LAMP_GUID,
+            x,
+            y,
+            LAMP_SIZE[0],
+            LAMP_SIZE[1],
+            empty,
+            DEFAULT_FONT,
+        )?;
+        let glow = add_sprite(child, LAMP_GLOW);
+        load_and_reset(child);
+        if plausible(glow) {
+            write_f32(glow + SPRITE_POS_X, 0.0);
+            write_f32(glow + SPRITE_POS_Y, 0.0);
+            write_f32(glow + SPRITE_SCALE_X, 1.0);
+            write_f32(glow + SPRITE_SCALE_Y, 1.0);
+        }
+        set_flags(child, 2, 0, 0, 0);
+        write_f32(child + ELEMENT_OPACITY, 0.0);
+    }
     Ok(())
 }
 
@@ -845,6 +881,7 @@ pub(crate) unsafe fn tick() {
     let shake = panel_shake();
     apply_knob_angles();
     update_counter_text();
+    update_lamp();
     if let Some(button) = Some(find_active(CCU_BTN)).filter(|&e| e != 0) {
         let flash = BUTTON_FLASH.load(Relaxed);
         let hover = pointer().is_some_and(|point| {
@@ -934,6 +971,19 @@ unsafe fn apply_knob_angles() {
                 write_f32(sprite + SPRITE_ROTATION, angle);
             }
         }
+    }
+}
+
+/// Shows the orange contact-lamp glow only while the selected target city is within 100 km and
+/// scanned by the selected fleet's ground-mode FCR.
+unsafe fn update_lamp() {
+    let child = find_active(LAMP_GUID);
+    if child == 0 {
+        return;
+    }
+    let opacity = if crate::shelling::lamp_on() { 1.0 } else { 0.0 };
+    if rd::<f32>(child + ELEMENT_OPACITY) != Some(opacity) {
+        write_f32(child + ELEMENT_OPACITY, opacity);
     }
 }
 

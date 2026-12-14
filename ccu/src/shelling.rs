@@ -145,6 +145,9 @@ const ROUND_BUTTON_Y: f32 = BUTTON_Y - BUTTON_HEIGHT - BUTTON_GAP;
 const COCKPIT_CONTROL_STAGE: i32 = 67;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Whether the map-fleet contact lamp should glow: the preview target is within shelling range
+/// (100 km) and is inside the selected fleet's ground-mode FCR picture.
+static LAMP_ON: AtomicBool = AtomicBool::new(false);
 static BUTTON_GUI: AtomicUsize = AtomicUsize::new(0);
 static FIRE_GUI: AtomicUsize = AtomicUsize::new(0);
 static CANCEL_GUI: AtomicUsize = AtomicUsize::new(0);
@@ -181,35 +184,45 @@ struct Radar {
 }
 
 impl Radar {
-    /// The fire-control multiplier for a target. A town must be inside the fleet's ground-mode
-    /// FCR picture: radar on, ground mode set, FCR tracking range present, and inside the selected
-    /// sector when sector mode is active.
-    fn hit_multiplier(&self, origin: [f32; 2], target: [f32; 2]) -> f64 {
+    /// Whether the fleet's ground-mode FCR scans `target`: radar on, ground mode set, FCR
+    /// tracking range present, and inside the selected sector when sector mode is active.
+    fn ground_fcr_scans(&self, origin: [f32; 2], target: [f32; 2]) -> bool {
         if !self.on || !self.ground_on {
-            return 1.0;
+            return false;
         }
         // `teleRadar` is the scope/detection radius and `teleTracking` the FCR radius. Both are
         // kilometres on the strategic map; FCR parts carry equal radar and tracking, but a modded
         // part may differ, so the smaller of the two still bounds the picture.
         let range = self.fcr_range_km.min(self.detection_range_km).max(0.0);
         if range <= 0.0 {
-            return 1.0;
+            return false;
         }
         let dx = target[0] - origin[0];
         let dy = target[1] - origin[1];
         let distance = dx.hypot(dy);
         if !distance.is_finite() || distance > range {
-            return 1.0;
+            return false;
         }
         if self.sector_on {
             // Mirror Escadra_UpdateRadarContacts: it compares `radarSector - -atan2(-dx, -dy)`
             // against the half-width, so the pass test is `abs(radarSector + bearing) <= 0.5`.
             let bearing = (-dx).atan2(-dy);
             if (self.sector_angle + bearing).abs() > RADAR_SECTOR_HALF_ANGLE {
-                return 1.0;
+                return false;
             }
         }
-        estimate::RADAR_HIT_MULTIPLIER
+        true
+    }
+
+    /// The fire-control multiplier for a target. A town must be inside the fleet's ground-mode
+    /// FCR picture: radar on, ground mode set, FCR tracking range present, and inside the selected
+    /// sector when sector mode is active.
+    fn hit_multiplier(&self, origin: [f32; 2], target: [f32; 2]) -> f64 {
+        if self.ground_fcr_scans(origin, target) {
+            estimate::RADAR_HIT_MULTIPLIER
+        } else {
+            1.0
+        }
     }
 }
 
@@ -380,6 +393,26 @@ impl Menu {
 
 pub(crate) fn configure(enabled: bool) {
     ENABLED.store(enabled, Relaxed);
+    if !enabled {
+        LAMP_ON.store(false, Relaxed);
+    }
+}
+
+/// Whether the map-fleet contact lamp should glow.
+pub(crate) fn lamp_on() -> bool {
+    ENABLED.load(Relaxed) && LAMP_ON.load(Relaxed)
+}
+
+/// The lamp predicate for one preview snapshot: the target city is within the 100 km shelling
+/// range and inside the firing fleet's ground-mode FCR picture.
+fn lamp_contact(fleet: &Fleet, planned: (usize, i64), city: [f32; 2]) -> bool {
+    if fleet.identity != planned {
+        return false;
+    }
+    let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
+    distance.is_finite()
+        && distance <= estimate::range_km()
+        && fleet.radar.ground_fcr_scans(fleet.position, city)
 }
 
 /// Shipworks uses the same distance-only balance model as the campaign map.
@@ -909,10 +942,12 @@ unsafe fn battery_stats(ship: usize) -> Option<Battery> {
 /// Called by the existing game-thread GUI input callback, before rendering.
 pub(crate) unsafe fn tick() {
     if !ENABLED.load(Relaxed) {
+        LAMP_ON.store(false, Relaxed);
         return;
     }
     // Leaving the campaign map discards the untracked preview and barrage state.
     if read::<u8>(CAMPAIGN_MAP) == 0 {
+        LAMP_ON.store(false, Relaxed);
         visual::clear();
         if let Ok(mut menu) = MENU.try_lock() {
             menu.phase = Phase::Closed;
@@ -936,6 +971,7 @@ pub(crate) unsafe fn tick() {
         menu.barrage = None;
         menu.phase = Phase::Closed;
         menu.last_refresh = None;
+        LAMP_ON.store(false, Relaxed);
         visual::clear();
     }
     if let Some(barrage) = menu.barrage.as_mut() {
@@ -950,6 +986,7 @@ pub(crate) unsafe fn tick() {
             menu.barrage = None;
             menu.phase = Phase::Closed;
             menu.notice(wall_now, "HGBB STOCK UNAVAILABLE");
+            LAMP_ON.store(false, Relaxed);
             visual::clear();
             return;
         }
@@ -971,6 +1008,7 @@ pub(crate) unsafe fn tick() {
                 };
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
+                LAMP_ON.store(false, Relaxed);
                 drop(menu);
                 // The raid resolves the real shell count from the defenders' own hull sizes, so a
                 // preview with no expected hit still opens the scene.
@@ -993,6 +1031,7 @@ pub(crate) unsafe fn tick() {
             None if barrage.start_clock.is_some() => {
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
+                LAMP_ON.store(false, Relaxed);
                 visual::clear();
                 menu.notice(wall_now, "BARRAGE LOST");
             }
@@ -1061,6 +1100,17 @@ pub(crate) unsafe fn tick() {
     }
     let fleet = if active { selected_fleet() } else { None };
     menu.check_fleet(fleet.as_ref());
+    let lamp = match (fleet.as_ref(), &menu.phase) {
+        (
+            Some(fleet),
+            Phase::Preview {
+                fleet: planned,
+                city,
+            },
+        ) => lamp_contact(fleet, *planned, *city),
+        _ => false,
+    };
+    LAMP_ON.store(lamp, Relaxed);
     let selected_barrage = menu.barrage.as_ref().filter(|barrage| {
         fleet
             .as_ref()
