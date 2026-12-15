@@ -217,11 +217,16 @@ part counts and HP; a template can lose parts and still show 100% HP.
   terminal card beside the selected city. The target card is visible only at the two closest
   strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`): a white border-only empty rectangle
   (160 x 60 px, placed 28 px from the city centre) grows from its centre in five discrete
-  terminal-like steps over 0.325 s, then types `EST.HITS:<decimal>` and `CIV.DMG:` with one or
+  terminal-like steps over 0.325 s, then types `EST.HIT:<decimal>` and `CIV.DMG:` with one or
   two random `Midground2` `sign_angry` sad-face icons, one character cell every 55 ms in
-  `vcr_14`. The estimate is one-decimal expected hits for the planned rounds and live firing
-  solution; when it changes only the numeric field is rebuilt, so the border does not regrow,
-  the static labels do not retype, and the face count stays fixed for that target selection.
+  `vcr_14`. The card's animation clock only advances while the two closest zoom levels are
+  active, so selecting a city while zoomed out starts the build only once the player zooms in.
+  The estimate is one-decimal expected hits for the planned rounds and live firing solution;
+  its displayed value is held while the shell count is being adjusted and for 1.5 s after the
+  last wheel/button adjustment, then updates only when the new estimate differs from the shown
+  value by a fresh random 1.1–2.4-hit deadband. When it changes only the numeric field is
+  rebuilt, so the border does not regrow, the static labels do not retype, and the face count
+  stays fixed for that target selection.
   Each visible shell is one filled disc — a dot — drawn as two
   concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
   the strokes close into a small disc; a single wide stroke over the primitive's

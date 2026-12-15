@@ -1,3 +1,8 @@
+# 0.4.12
+
+- Gate the strategic-map target card's grow/typewriter clock to the two closest zoom levels: selecting a city while zoomed out no longer starts the border build until the player zooms in, and zooming out pauses it.
+- Rename the card line to `EST.HIT:<decimal>`. Hold the value while the player is adjusting the shell count, wait 1.5 s after the last wheel/button adjustment, and only update the displayed value when the new estimate differs by a fresh random 1.1–2.4-hit deadband.
+
 # 0.4.11
 
 - Rework the strategic-map artillery target card: the first line now reads `EST.HITS:<decimal>` with the estimated hits for the planned rounds and live firing solution instead of a percentage; grow the white border in five discrete terminal-style steps instead of a smooth ease; type the lines more slowly; draw the `CIV.DMG` icons with the `Midground2` `sign_angry` sad-face animation; and move the card 10 px farther from the city centre.

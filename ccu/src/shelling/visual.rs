@@ -116,8 +116,9 @@ const SCREEN_WIDTH: f32 = 1920.0;
 const SCREEN_HEIGHT: f32 = 1080.0;
 /// Target-city terminal card: sized like half a desktop context menu, anchored beside the
 /// selected city on the strategic map. It is a border-only white rectangle that grows in
-/// discrete terminal-like steps, then reveals the `EST.HITS` / `CIV.DMG` lines one character
-/// at a time.
+/// discrete terminal-like steps, then reveals the `EST.HIT` / `CIV.DMG` lines one character
+/// at a time. Its animation clock only advances while the card is visible (the two closest
+/// map zoom levels), so selecting a city while zoomed out does not start the build early.
 const TARGET_CARD_WIDTH: f32 = 160.0;
 const TARGET_CARD_HEIGHT: f32 = 60.0;
 const TARGET_CARD_GAP: f32 = 28.0;
@@ -135,7 +136,7 @@ const TARGET_CARD_COLOR: u32 = 0xffff_ffff;
 /// `Media/Fnt/fonts.res` VCR face: the terminal/CRT look for the target card. ASCII glyphs
 /// cover both lines; render with left alignment at whole-pixel coordinates.
 const TARGET_CARD_FONT: &CStr = c"vcr_14";
-const TARGET_CARD_HIT_PREFIX: &[u8] = b"EST.HITS:";
+const TARGET_CARD_HIT_PREFIX: &[u8] = b"EST.HIT:";
 const TARGET_CARD_CIV_PREFIX: &[u8] = b"CIV.DMG: ";
 /// The sad-face animation from `Media/Tex/Midground2.res` (rect 4056,2545, 28x28,
 /// hotspot 14,14); `sign_angry` is the white terminal-style face shown as the damage icon.
@@ -507,6 +508,27 @@ impl State {
 static STATE: Mutex<State> = Mutex::new(State::new());
 static DRAW_LOGGED: AtomicBool = AtomicBool::new(false);
 
+/// Visible-time clock for the selected target's card. Time only accumulates while the two
+/// closest map zoom levels are active, so a click made while zoomed out begins growing on
+/// the first visible frame after zooming in. A new selection token resets the clock.
+struct TargetCardClock {
+    token: Option<Instant>,
+    elapsed: f32,
+    last_tick: Option<Instant>,
+}
+
+impl TargetCardClock {
+    const fn new() -> Self {
+        Self {
+            token: None,
+            elapsed: 0.0,
+            last_tick: None,
+        }
+    }
+}
+
+static TARGET_CARD_CLOCK: Mutex<TargetCardClock> = Mutex::new(TargetCardClock::new());
+
 pub(crate) fn begin(
     origin: [f32; 2],
     target: [f32; 2],
@@ -826,12 +848,12 @@ fn expected_hits_digits(tenths: u32, buffer: &mut [u8; 8]) -> &[u8] {
 ///
 /// The card is only shown on the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` 1 and
 /// 2). It grows in five discrete terminal-like steps from an empty border to its final size,
-/// then types `EST.HITS:<decimal>` and `CIV.DMG: <sad faces>` one cell at a time. The animation
-/// clock is the selection instant, so a later change to the estimate only changes the numeric
-/// field: the border does not regrow, the static labels do not retype, and the random face count
-/// stays fixed for the selection. Because this is the immediate-mode map seam, all visible
-/// primitives are resubmitted each frame, but only the estimate string is rebuilt from the live
-/// firing solution.
+/// then types `EST.HIT:<decimal>` and `CIV.DMG: <sad faces>` one cell at a time. The animation
+/// clock only advances while the card is visible; a later change to the estimate only changes
+/// the numeric field: the border does not regrow, the static labels do not retype, and the
+/// random face count stays fixed for the selection. Because this is the immediate-mode map
+/// seam, all visible primitives are resubmitted each frame, but only the estimate string is
+/// rebuilt from the live firing solution.
 ///
 /// # Safety
 /// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
@@ -842,16 +864,33 @@ pub(super) unsafe fn draw_target_card(
     estimated_hits_tenths: u32,
     skulls: u8,
 ) {
-    if !matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2) {
+    let visible = matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2);
+    if !visible {
+        if let Ok(mut clock) = TARGET_CARD_CLOCK.try_lock() {
+            clock.last_tick = None;
+        }
         return;
     }
     let screen = project(city);
     if !screen.iter().all(|value| value.is_finite()) {
         return;
     }
-    let elapsed = Instant::now()
-        .saturating_duration_since(selected_at)
-        .as_secs_f32();
+    let now = Instant::now();
+    let elapsed = {
+        let Ok(mut clock) = TARGET_CARD_CLOCK.try_lock() else {
+            return;
+        };
+        if clock.token != Some(selected_at) {
+            clock.token = Some(selected_at);
+            clock.elapsed = 0.0;
+            clock.last_tick = None;
+        }
+        if let Some(last) = clock.last_tick {
+            clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+        }
+        clock.last_tick = Some(now);
+        clock.elapsed
+    };
     if !elapsed.is_finite() || elapsed < 0.0 {
         return;
     }

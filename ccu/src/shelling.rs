@@ -123,6 +123,12 @@ const _: () = {
 };
 const MAP_MARKER: &str = "MAP_LOCATION";
 const PREVIEW_REFRESH_MS: u64 = 200;
+/// After the player touches a shell-count control, leave the target card's `EST.HIT` number
+/// unchanged for this long, then check whether the new estimate differs enough to re-render.
+const TARGET_ESTIMATE_SETTLE: WallDuration = WallDuration::from_millis(1_500);
+/// Random deadband for `EST.HIT` updates, in tenths of a hit: 11..=24 = 1.1..=2.4 hits.
+const TARGET_ESTIMATE_MIN_TENTHS: u32 = 11;
+const TARGET_ESTIMATE_THRESHOLD_CHOICES: usize = 14;
 /// How often the contact lamp rescans the map cities; independent of the shelling menu.
 const LAMP_REFRESH_MS: u64 = 100;
 const CLICK_DEBOUNCE_MS: u64 = 120;
@@ -174,6 +180,9 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     last_control_click: None,
     target_selected_at: None,
     target_skulls: 1,
+    target_estimate_tenths: 0,
+    target_estimate_threshold_tenths: TARGET_ESTIMATE_MIN_TENTHS,
+    target_adjust_at: None,
 });
 
 struct Fleet {
@@ -378,6 +387,17 @@ struct Menu {
     target_selected_at: Option<Instant>,
     /// Random 1 or 2 skull icons chosen once per city selection for the `CIV.DMG` row.
     target_skulls: u8,
+    /// Last rendered `EST.HIT` value in tenths of a hit.
+    target_estimate_tenths: u32,
+    /// Random deadband (1.1..=2.4 hits, in tenths) required before `EST.HIT` updates again.
+    target_estimate_threshold_tenths: u32,
+    /// Wall-clock instant of the most recent shell-count adjustment; `EST.HIT` holds until
+    /// [`TARGET_ESTIMATE_SETTLE`] has passed without another touch.
+    target_adjust_at: Option<Instant>,
+}
+
+fn random_estimate_threshold_tenths() -> u32 {
+    TARGET_ESTIMATE_MIN_TENTHS + pick(TARGET_ESTIMATE_THRESHOLD_CHOICES) as u32
 }
 
 impl Menu {
@@ -393,6 +413,7 @@ impl Menu {
         self.planned = (current + delta).clamp(0, i64::from(limit)) as u32;
         self.notice = None;
         self.last_refresh = None;
+        self.target_adjust_at = Some(Instant::now());
     }
 
     fn check_fleet(&mut self, current: Option<&Fleet>) {
@@ -694,9 +715,17 @@ unsafe extern "C" fn on_map_frame() {
             _ => None,
         };
         let target_card = match menu.phase {
-            Phase::Preview { city, .. } => menu
-                .target_selected_at
-                .map(|selected_at| (city, selected_at, menu.target_skulls, menu.planned)),
+            Phase::Preview { city, .. } => menu.target_selected_at.map(|selected_at| {
+                (
+                    city,
+                    selected_at,
+                    menu.target_skulls,
+                    menu.planned,
+                    menu.target_estimate_tenths,
+                    menu.target_estimate_threshold_tenths,
+                    menu.target_adjust_at,
+                )
+            }),
             _ => None,
         };
         (
@@ -749,12 +778,39 @@ unsafe extern "C" fn on_map_frame() {
         }
     }
     // Terminal card next to the selected artillery target. Its grow/typewriter state follows
-    // the selection instant; LATER changes to the live estimate only change the numeric
-    // field, never the border growth, typed labels, or random damage-face count.
-    if let (Some(fleet), Some((city, selected_at, skulls, planned))) = (selected_fleet, target_card)
+    // the selection instant and only advances at the two closest zoom levels. The estimate
+    // holds while the player is adjusting shell count, then updates only when it differs from
+    // the shown value by a fresh random 1.1..=2.4-hit deadband; the border and labels never
+    // regrow or retype, and the random damage-face count stays fixed for the selection.
+    if let (
+        Some(fleet),
+        Some((
+            city,
+            selected_at,
+            skulls,
+            planned,
+            mut displayed_tenths,
+            threshold_tenths,
+            adjusted_at,
+        )),
+    ) = (selected_fleet, target_card)
     {
-        let estimated_hits = target_estimated_hits_tenths(fleet, city, planned);
-        visual::draw_target_card(city, selected_at, estimated_hits, skulls);
+        let candidate = target_estimated_hits_tenths(fleet, city, planned);
+        let now = Instant::now();
+        let settled = adjusted_at
+            .is_none_or(|at| now.saturating_duration_since(at) >= TARGET_ESTIMATE_SETTLE);
+        if settled && candidate.abs_diff(displayed_tenths) >= threshold_tenths {
+            if let Ok(mut menu) = MENU.try_lock() {
+                if matches!(menu.phase, Phase::Preview { city: current, .. } if current == city)
+                    && menu.target_selected_at == Some(selected_at)
+                {
+                    menu.target_estimate_tenths = candidate;
+                    menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();
+                    displayed_tenths = candidate;
+                }
+            }
+        }
+        visual::draw_target_card(city, selected_at, displayed_tenths, skulls);
     }
     // The barrage visualization continues even when a different fleet is selected.
     if let Some(fleet) = firing_fleet {
@@ -978,20 +1034,10 @@ unsafe fn fleet_radar_snapshot(fleet: usize) -> Option<([f32; 2], Radar)> {
     Some((position, radar))
 }
 
-/// The `EST.HITS` value shown on the target card, in tenths so the card can format one
-/// decimal without float drift: expected hits for the planned rounds at the current firing
-/// distance and fire-control multiplier. Zero rounds, an out-of-range target or an invalid
-/// solution display `0.0`.
-///
-/// # Safety
-/// Call on the live map seam with `fleet` a live escadra revalidated in this callback.
-unsafe fn target_estimated_hits_tenths(fleet: usize, city: [f32; 2], rounds: u32) -> u32 {
+fn estimate_hits_tenths(position: [f32; 2], radar: &Radar, city: [f32; 2], rounds: u32) -> u32 {
     if rounds == 0 {
         return 0;
     }
-    let Some((position, radar)) = fleet_radar_snapshot(fleet) else {
-        return 0;
-    };
     let distance = (position[0] - city[0]).hypot(position[1] - city[1]);
     let hit_multiplier = radar.hit_multiplier(position, city);
     match estimate(distance, rounds, hit_multiplier) {
@@ -1000,6 +1046,20 @@ unsafe fn target_estimated_hits_tenths(fleet: usize, city: [f32; 2], rounds: u32
         }
         _ => 0,
     }
+}
+
+/// The `EST.HIT` value shown on the target card, in tenths so the card can format one
+/// decimal without float drift: expected hits for the planned rounds at the current firing
+/// distance and fire-control multiplier. Zero rounds, an out-of-range target or an invalid
+/// solution display `0.0`.
+///
+/// # Safety
+/// Call on the live map seam with `fleet` a live escadra revalidated in this callback.
+unsafe fn target_estimated_hits_tenths(fleet: usize, city: [f32; 2], rounds: u32) -> u32 {
+    let Some((position, radar)) = fleet_radar_snapshot(fleet) else {
+        return 0;
+    };
+    estimate_hits_tenths(position, &radar, city, rounds)
 }
 
 /// Snapshot the active friendly fleet and the rounds its working 180 mm mounts can fire.
@@ -1867,6 +1927,10 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.speed_warning = None;
             menu.target_selected_at = Some(now);
             menu.target_skulls = 1 + pick(2) as u8;
+            menu.target_estimate_tenths =
+                estimate_hits_tenths(fleet.position, &fleet.radar, city, menu.planned);
+            menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();
+            menu.target_adjust_at = None;
         }
     }
     true
