@@ -1102,7 +1102,7 @@ pub(crate) unsafe fn tick() {
         if !charge_launched(barrage, clock) {
             menu.barrage = None;
             menu.phase = Phase::Closed;
-            menu.notice(wall_now, "HGBB STOCK UNAVAILABLE");
+            menu.notice(wall_now, "BASE BLEED STOCK UNAVAILABLE");
             visual::clear();
             return;
         }
@@ -1271,7 +1271,7 @@ pub(crate) unsafe fn tick() {
                 Display::PickCity => "SELECT A CITY ON THE MAP".into(),
                 Display::Preview { city, rounds } => {
                     if stock == 0 {
-                        return "NO HGBB | BUY CRATES IN SUPPLIES".into();
+                        return "NO BASE BLEED | BUY CRATES IN SUPPLIES".into();
                     }
                     let rounds = rounds.min(fleet.battery.round_limit(stock));
                     if rounds == 0 {
@@ -1302,7 +1302,7 @@ pub(crate) unsafe fn tick() {
                             };
                             let fire_control = if hit_multiplier > 1.0 { " | FCR" } else { "" };
                             format!(
-                                "{} HGBB | ETA {:.1}M | {:.1} HITS ON {reference:.0}M SHIP{}{}",
+                                "{} BASE BLEED | ETA {:.1}M | {:.1} HITS ON {reference:.0}M SHIP{}{}",
                                 rounds,
                                 first_impact_minutes,
                                 expected_hits,
@@ -1625,7 +1625,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 let clock = read(CAMPAIGN_HOUR_CLOCK);
                 let _ = charge_launched(barrage, clock);
                 log::info!(
-                    "CCU: barrage aborted after spending {} HGBB",
+                    "CCU: barrage aborted after spending {} BASE BLEED",
                     barrage.spent_rounds
                 );
             }
@@ -1668,7 +1668,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.notice(
                 now,
                 if stock == 0 {
-                    "NO HGBB IN STOCK"
+                    "NO BASE BLEED IN STOCK"
                 } else {
                     "SELECT A ROUND COUNT"
                 },
@@ -1701,7 +1701,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             return true;
         }
         let Some(profile) = hgbb_stock::profile() else {
-            menu.notice(now, "HGBB STOCK UNAVAILABLE");
+            menu.notice(now, "BASE BLEED STOCK UNAVAILABLE");
             return true;
         };
         let firing_seconds = fleet.battery.firing_seconds(rounds);

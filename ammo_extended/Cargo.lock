@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ammo_extended"
-version = "3.0.1-allies.2"
+version = "3.0.1-allies.3"
 dependencies = [
  "highfleet",
  "highfleet-mod-api",

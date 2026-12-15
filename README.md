@@ -2,7 +2,7 @@
 
 Five independently loadable mods: campaign wingmen and ship switching, tactical
 combat AI for both sides, Shipworks custom encounters, campaign shelling, and the
-bundled Ammo Extended build that defines and sells the HGBB shell.
+bundled Ammo Extended build that defines and sells the BASE BLEED shell.
 
 **HighFleet Steam 1.163 only · Split builds require [Modloader v4.2.0-preview.1](https://github.com/logdot/Highfleet-Modloader/releases/tag/v4.2.0-preview.1)**
 

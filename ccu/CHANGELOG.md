@@ -1,3 +1,7 @@
+# 0.4.5
+
+- Rename the player-facing shell name from HGBB to **BASE BLEED**: the shelling preview, stock notices and the Ammo Extended preset display names now use BASE BLEED (`ITEM_HGBB` remains the internal item id, so existing saves and stock remain valid).
+
 # 0.4.4
 
 - Add a 100 km/h firing speed limit. Target selection, round selection and FIRE stay available while moving, but a FIRE attempt at 100 km/h or faster is refused without starting a barrage. The map speed comes from `Mark::velocity` (`+0x158`, metres per second; km/h is x 3.6). While the fleet remains at or above the limit, the strategic map shows `СЛИШКОМ БЫСТРО ДЛЯ ОБСТРЕЛА` above the target city using the game's `vcr_16` CP1251 font; the panel also reports `TOO FAST TO SHELL`.

@@ -1,5 +1,5 @@
 > **This is the HighFleet Allies build of [logdot/ammo-extended](https://github.com/logdot/ammo-extended)** (MIT, (c) Timoteo Rider, see `LICENSE`), synced through upstream `6e2b3e0` with pull requests [#21](https://github.com/logdot/ammo-extended/pull/21) (native hover tooltip on custom ammo buttons) and [#22](https://github.com/logdot/ammo-extended/pull/22) (optional shelf placement and depth) applied as patches. [#24](https://github.com/logdot/ammo-extended/pull/24) is upstream and included.
-> It also ships the HighFleet Allies HGBB record through the player pack's `ammo_extended.json`.
+> It also ships the HighFleet Allies BASE BLEED record (`ITEM_HGBB`) through the player pack's `ammo_extended.json`.
 > Upstream changes are rebased onto this copy; keep the patch list short so it can be dropped when the pull requests land.
 
 # Ammo Extended

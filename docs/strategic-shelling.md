@@ -1,15 +1,15 @@
 # Strategic shelling
 
-CCU requires the bundled **Ammo Extended**. HGBB is defined as a normal custom
+CCU requires the bundled **Ammo Extended**. BASE BLEED is defined as a normal custom
 ammo in `Modloader/config/ammo_extended.json` (`ITEM_HGBB`, calibre 250), so the
 record exists from startup and CCU never creates or moves ammo-table records.
 Leave `"enable": true` in `Modloader/config/ccu.json` before starting the game.
 
-In any city supplies room, hover the painted HGBB crate (Ammo Extended places
+In any city supplies room, hover the painted BASE BLEED crate (Ammo Extended places
 the shelf panel there) and click it, choose the number of shells with the
 slider, then click **BUY**. Each shell costs **5 gold**. The first visit to a
 city stocks 12,500 shells; the city keeps the remainder across visits and saves,
-and the owned shells live in the profile item list. HGBB carries calibre 250, so
+and the owned shells live in the profile item list. BASE BLEED carries calibre 250, so
 it never appears in tactical ammunition selectors or gun reserves.
 
 With ACES also installed, standalone Shipworks exposes **A.C.E. → SHELLING**.
@@ -399,9 +399,9 @@ cities alone.
   preview control should appear. Select a different fleet with 180 mm guns
   and check that it appears.
 - Buy several shells with the slider. Check that each shell costs 5 gold, adds
-  to the owned HGBB count, and removes the same amount from the city's initial
+  to the owned BASE BLEED count, and removes the same amount from the city's initial
   12,500. Cancel should make no changes. After a save and reload, check both
-  counts and confirm HGBB stays out of tactical selectors.
+  counts and confirm BASE BLEED stays out of tactical selectors.
 - Left-click a city in preview mode and adjust the round count. Expected hits
   should increase with rounds while ETA stays the same and matches the first map burst.
   The label must say the count is for the 120 m reference hull. Change the
