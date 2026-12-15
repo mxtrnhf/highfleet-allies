@@ -863,6 +863,7 @@ pub(super) unsafe fn draw_target_card(
     city: [f32; 2],
     selected_at: Instant,
     estimated_hits_tenths: u32,
+    estimate_retyped_at: Option<Instant>,
     skulls: u8,
 ) {
     let visible = matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2);
@@ -970,7 +971,25 @@ pub(super) unsafe fn draw_target_card(
                 TARGET_CARD_HIT_PREFIX,
                 Some(&mut prefix_width),
             );
-            let digits_shown = (shown - TARGET_CARD_HIT_PREFIX.len()).min(digits.len());
+            let line1_complete = reveal >= line1_len;
+            let digits_shown = if line1_complete {
+                match estimate_retyped_at {
+                    Some(retyped_at) => {
+                        let elapsed = Instant::now()
+                            .saturating_duration_since(retyped_at)
+                            .as_secs_f32();
+                        if elapsed.is_finite() && elapsed >= 0.0 {
+                            ((elapsed / TARGET_CARD_TYPE_INTERVAL).floor() as usize)
+                                .min(digits.len())
+                        } else {
+                            digits.len()
+                        }
+                    }
+                    None => digits.len(),
+                }
+            } else {
+                (shown - TARGET_CARD_HIT_PREFIX.len()).min(digits.len())
+            };
             if digits_shown > 0 {
                 render_ascii(
                     font,

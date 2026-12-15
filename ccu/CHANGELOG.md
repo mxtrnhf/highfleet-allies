@@ -1,3 +1,7 @@
+# 0.4.15
+
+- Replace the tenths-stepping `EST.HIT` animation with a full numeric re-render: when a new estimate is accepted, the old value is erased in one frame and the new digits type in one character at a time at the card's original typewriter pace.
+
 # 0.4.14
 
 - Shorten the `EST.HIT` shell-adjustment settle delay from 1.5 s to 0.9 s.

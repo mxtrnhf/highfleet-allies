@@ -224,10 +224,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   The estimate is one-decimal expected hits for the planned rounds and live firing solution;
   its displayed value is held while the shell count is being adjusted and for 0.9 s after the
   last wheel/button adjustment, then updates only when the new estimate differs from the shown
-  value by a fresh random 1.1–2.4-hit deadband. Accepted updates step the displayed tenths
-  toward the new estimate in discrete 40 ms ticks (up to 16 steps) rather than jumping. Only
-  the numeric field is rebuilt, so the border does not regrow, the static labels do not retype,
-  and the face count stays fixed for that target selection.
+  value by a fresh random 1.1–2.4-hit deadband. Accepted updates erase the old number in one
+  frame and type the new digits in one character at a time at the card's 55 ms typewriter pace.
+  Only the numeric field is rebuilt, so the border does not regrow, the static labels do not
+  retype, and the face count stays fixed for that target selection.
   Each visible shell is one filled disc — a dot — drawn as two
   concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
   the strokes close into a small disc; a single wide stroke over the primitive's

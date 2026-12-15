@@ -129,10 +129,6 @@ const TARGET_ESTIMATE_SETTLE: WallDuration = WallDuration::from_millis(900);
 /// Random deadband for `EST.HIT` updates, in tenths of a hit: 11..=24 = 1.1..=2.4 hits.
 const TARGET_ESTIMATE_MIN_TENTHS: u32 = 11;
 const TARGET_ESTIMATE_THRESHOLD_CHOICES: usize = 14;
-/// Gradual text re-render: after an update is accepted, step the displayed `EST.HIT` toward
-/// the new estimate in discrete tenths over roughly this many steps.
-const TARGET_ESTIMATE_STEP_INTERVAL: WallDuration = WallDuration::from_millis(40);
-const TARGET_ESTIMATE_MAX_STEPS: u32 = 16;
 /// How often the contact lamp rescans the map cities; independent of the shelling menu.
 const LAMP_REFRESH_MS: u64 = 100;
 const CLICK_DEBOUNCE_MS: u64 = 120;
@@ -185,9 +181,8 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     target_selected_at: None,
     target_skulls: 1,
     target_estimate_tenths: 0,
-    target_estimate_target_tenths: 0,
     target_estimate_threshold_tenths: TARGET_ESTIMATE_MIN_TENTHS,
-    target_estimate_step_at: None,
+    target_estimate_retyped_at: None,
     target_adjust_at: None,
 });
 
@@ -395,12 +390,11 @@ struct Menu {
     target_skulls: u8,
     /// Last rendered `EST.HIT` value in tenths of a hit.
     target_estimate_tenths: u32,
-    /// Goal value of the current gradual `EST.HIT` re-render, in tenths of a hit.
-    target_estimate_target_tenths: u32,
     /// Random deadband (1.1..=2.4 hits, in tenths) required before `EST.HIT` updates again.
     target_estimate_threshold_tenths: u32,
-    /// Next wall-clock tick for the gradual `EST.HIT` step.
-    target_estimate_step_at: Option<Instant>,
+    /// Instant the current numeric value started retyping from scratch after an accepted
+    /// update; the old value is erased in one frame and the new digits appear one by one.
+    target_estimate_retyped_at: Option<Instant>,
     /// Wall-clock instant of the most recent shell-count adjustment; `EST.HIT` holds until
     /// [`TARGET_ESTIMATE_SETTLE`] has passed without another touch.
     target_adjust_at: Option<Instant>,
@@ -423,10 +417,8 @@ impl Menu {
         self.planned = (current + delta).clamp(0, i64::from(limit)) as u32;
         self.notice = None;
         self.last_refresh = None;
-        // Hold the current number: cancel any in-flight gradual re-render until the player
-        // leaves the shell-count control alone for the settle interval.
-        self.target_estimate_target_tenths = self.target_estimate_tenths;
-        self.target_estimate_step_at = None;
+        // Hold the current number until the player leaves the shell-count control alone
+        // for the settle interval.
         self.target_adjust_at = Some(Instant::now());
     }
 
@@ -736,9 +728,8 @@ unsafe extern "C" fn on_map_frame() {
                     menu.target_skulls,
                     menu.planned,
                     menu.target_estimate_tenths,
-                    menu.target_estimate_target_tenths,
                     menu.target_estimate_threshold_tenths,
-                    menu.target_estimate_step_at,
+                    menu.target_estimate_retyped_at,
                     menu.target_adjust_at,
                 )
             }),
@@ -806,9 +797,8 @@ unsafe extern "C" fn on_map_frame() {
             skulls,
             planned,
             mut displayed_tenths,
-            mut target_tenths,
-            mut threshold_tenths,
-            mut step_at,
+            threshold_tenths,
+            retyped_at,
             adjusted_at,
         )),
     ) = (selected_fleet, target_card)
@@ -817,39 +807,21 @@ unsafe extern "C" fn on_map_frame() {
         let now = Instant::now();
         let settled = adjusted_at
             .is_none_or(|at| now.saturating_duration_since(at) >= TARGET_ESTIMATE_SETTLE);
-        if settled {
-            if displayed_tenths == target_tenths {
-                if candidate.abs_diff(displayed_tenths) >= threshold_tenths {
-                    target_tenths = candidate;
-                    threshold_tenths = random_estimate_threshold_tenths();
-                    step_at = Some(now);
+        let mut retyped_at = retyped_at;
+        if settled && candidate.abs_diff(displayed_tenths) >= threshold_tenths {
+            if let Ok(mut menu) = MENU.try_lock() {
+                if matches!(menu.phase, Phase::Preview { city: current, .. } if current == city)
+                    && menu.target_selected_at == Some(selected_at)
+                {
+                    menu.target_estimate_tenths = candidate;
+                    menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();
+                    menu.target_estimate_retyped_at = Some(now);
+                    displayed_tenths = candidate;
+                    retyped_at = Some(now);
                 }
-            } else if step_at
-                .is_none_or(|at| now.saturating_duration_since(at) >= TARGET_ESTIMATE_STEP_INTERVAL)
-            {
-                let remaining = displayed_tenths.abs_diff(target_tenths);
-                let step = remaining
-                    .div_ceil(TARGET_ESTIMATE_MAX_STEPS)
-                    .clamp(1, remaining);
-                displayed_tenths = if displayed_tenths < target_tenths {
-                    displayed_tenths + step
-                } else {
-                    displayed_tenths - step
-                };
-                step_at = Some(now);
             }
         }
-        if let Ok(mut menu) = MENU.try_lock() {
-            if matches!(menu.phase, Phase::Preview { city: current, .. } if current == city)
-                && menu.target_selected_at == Some(selected_at)
-            {
-                menu.target_estimate_tenths = displayed_tenths;
-                menu.target_estimate_target_tenths = target_tenths;
-                menu.target_estimate_threshold_tenths = threshold_tenths;
-                menu.target_estimate_step_at = step_at;
-            }
-        }
-        visual::draw_target_card(city, selected_at, displayed_tenths, skulls);
+        visual::draw_target_card(city, selected_at, displayed_tenths, retyped_at, skulls);
     }
     // The barrage visualization continues even when a different fleet is selected.
     if let Some(fleet) = firing_fleet {
@@ -1969,9 +1941,8 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             let initial_tenths =
                 estimate_hits_tenths(fleet.position, &fleet.radar, city, menu.planned);
             menu.target_estimate_tenths = initial_tenths;
-            menu.target_estimate_target_tenths = initial_tenths;
             menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();
-            menu.target_estimate_step_at = None;
+            menu.target_estimate_retyped_at = None;
             menu.target_adjust_at = None;
         }
     }
