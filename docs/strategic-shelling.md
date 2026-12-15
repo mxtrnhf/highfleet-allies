@@ -207,11 +207,11 @@ part counts and HP; a template can lose parts and still show 100% HP.
   renderer's flush (`0x14030d935`) immediately before the bloom and
   `ShaderMapPostProcessing` CRT pass (`0x14030d9b0`), so the range ring, targeting
   arrow, speed-limit warning and shell/impact visuals receive the same CRT
-  post-process as the map. The range ring and targeting-arrow origin use the
-  game's native `Player_GetAimPoint` (`0x1400f4fd0`) screen position: in high zoom
-  that is the lead per-ship map body's cached screen position including the
-  `Gfx_WorldToScreenShaken` pan parallax offset, otherwise the projected logical
-  fleet position. The only text is the speed-limit warning above the target city. Each
+  post-process as the map. The range ring and targeting-arrow origin mirror the
+  native `displayLables` range circles: the escadra's logical map anchor
+  (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the current zoom
+  divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius projected
+  by the same divisor. The only text is the speed-limit warning above the target city. Each
   visible shell is one filled disc — a dot — drawn as two
   concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
   the strokes close into a small disc; a single wide stroke over the primitive's

@@ -68,11 +68,6 @@ const RING_IN_RANGE: u32 = 0xffff_ffff;
 const CLIP_MIN: f32 = f32::from_bits(0xff7f_ffff);
 const CLIP_MAX: f32 = f32::from_bits(0x7f7f_ffff);
 const WORLD_TO_SCREEN: usize = 0x1_401a_dfc0;
-/// `Player_GetAimPoint(fleet, out)` (`0x1400f4fd0`): the screen-space centre the native strategic
-/// missile range ring uses. Zoomed out it projects `fleet + 0x150`; in high zoom it returns the
-/// lead `(0, 0)` `MapShipBody`'s cached screen position at `+0xa40`, written by
-/// `Hud_MarkerRenderLayerTimeFade` after the high-zoom `Gfx_WorldToScreenShaken` parallax offset.
-const PLAYER_AIM_POINT: usize = 0x1_400f_4fd0;
 const MAP_ZOOM_MODE: usize = 0x1_403c_11cc;
 const CURSOR_BODY: usize = 0x1_403c_0d40;
 const VIEW_CENTER: usize = 0x1_4801_fd10;
@@ -573,9 +568,10 @@ pub(super) unsafe fn draw_range_ring(centre: [f32; 2], radius: f32, in_range: bo
     if !radius.is_finite() || radius <= 0.0 {
         return;
     }
+    let divisor = projection_divisor();
     screen_circle(
         centre,
-        radius,
+        radius / divisor,
         if in_range {
             RING_IN_RANGE
         } else {
@@ -595,13 +591,22 @@ unsafe fn project(point: [f32; 2]) -> [f32; 2] {
     let mut point = point;
     let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
         std::mem::transmute(WORLD_TO_SCREEN);
-    let scale = if read::<i32>(MAP_ZOOM_MODE) == 1 {
+    project(&mut point, false, projection_divisor());
+    point
+}
+
+/// The projection divisor `Vec2_WorldToScreen` receives for the current map zoom: `1.3` in high
+/// zoom (`MAP_ZOOM_MODE == 1`), `1.0` otherwise. The native strategy-map circles in `displayLables`
+/// use the same divisor for both the centre and a projected test point at `anchor + (range, 0)`.
+///
+/// # Safety
+/// Call on the game thread; reads a fixed 1.163 global.
+unsafe fn projection_divisor() -> f32 {
+    if read::<i32>(MAP_ZOOM_MODE) == 1 {
         1.3
     } else {
         1.0
-    };
-    project(&mut point, false, scale);
-    point
+    }
 }
 
 /// Draws the Russian "too fast to shell" warning above the target city on the strategic map.
@@ -726,26 +731,17 @@ pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
     rd::<[f32; 2]>(fleet + FLEET_POSITION).filter(|pos| pos.iter().all(|value| value.is_finite()))
 }
 
-/// The screen point the white fleet marker is drawn at, shared by the shelling ring and the
-/// targeting arrow origin.
+/// The screen point the native range circles and white fleet marker are centred on, shared by the
+/// shelling ring and the targeting arrow origin.
 ///
-/// Uses the game's native `Player_GetAimPoint` (`0x1400f4fd0`): in high zoom that is the lead
-/// `(0, 0)` map body's cached screen position at `+0xa40`, which includes the pan-dependent
-/// `Gfx_WorldToScreenShaken` (`0x140216bb0`) parallax offset applied by
-/// `Hud_MarkerRenderLayerTimeFade`; when there is no map body, fall back to projecting the logical
-/// fleet position, which has no parallax offset.
+/// Mirrors `displayLables` (`0x14010a980`): it projects the escadra's logical map anchor
+/// (`fleet + 0x150`) with `Vec2_WorldToScreen` and the current zoom divisor, with no per-ship map
+/// body or `Gfx_WorldToScreenShaken` parallax offset.
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
 /// this callback.
 pub(super) unsafe fn marker_screen_position(fleet: usize) -> Option<[f32; 2]> {
-    let mut centre = [0.0f32; 2];
-    let aim: unsafe extern "win64" fn(usize, *mut [f32; 2]) -> *mut [f32; 2] =
-        std::mem::transmute(PLAYER_AIM_POINT);
-    aim(fleet, &mut centre);
-    if centre.iter().all(|value| value.is_finite()) && (centre[0] != 0.0 || centre[1] != 0.0) {
-        return Some(centre);
-    }
     let world = rd::<[f32; 2]>(fleet + FLEET_POSITION)
         .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
     let point = project(world);
@@ -758,7 +754,7 @@ pub(super) unsafe fn marker_screen_position(fleet: usize) -> Option<[f32; 2]> {
 /// # Safety
 /// Call on the game thread; the zoom multiplier is a fixed 1.163 global.
 pub(super) unsafe fn ring_contains(centre: [f32; 2], radius: f32, point: [f32; 2]) -> bool {
-    let scale: f32 = read(MAP_ZOOM_SCALE);
+    let scale = read::<f32>(MAP_ZOOM_SCALE) / projection_divisor();
     if !scale.is_finite() || !radius.is_finite() || scale <= 0.0 {
         return false;
     }

@@ -1,3 +1,7 @@
+# 0.4.8
+
+- Center the artillery range ring and targeting-arrow origin the way the native range circles in `displayLables` are centered: project the escadra's logical map anchor (`fleet + 0x150`) with `Vec2_WorldToScreen` and the current zoom divisor (`1.3` in high zoom, `1.0` otherwise), without the per-ship map body cache or `Gfx_WorldToScreenShaken` parallax offset. Also project the ring radius with the same divisor so its screen size matches the native projected range circles.
+
 # 0.4.7
 
 - Anchor the artillery range ring and targeting-arrow origin to the game's native `Player_GetAimPoint` screen position. In high zoom this uses the lead per-ship body's cached marker screen position, including the pan-dependent `Gfx_WorldToScreenShaken` parallax offset; outside high zoom it uses the projected logical fleet position. This removes the ring/arrow drift when panning the strategic map.
