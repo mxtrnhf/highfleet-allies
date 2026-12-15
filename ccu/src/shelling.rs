@@ -1307,6 +1307,35 @@ pub(crate) unsafe fn tick() {
         lanyard::reset();
         visual::clear();
     }
+    // A barrage aborts as soon as the firing fleet exceeds the 100 km/h firing limit. After
+    // the abort the normal tick continues (normal map movement/encounters, UI refresh).
+    let speed_abort = if active {
+        menu.barrage.as_ref().and_then(|barrage| {
+            let fleet = live_fleet(barrage.fleet)?;
+            let speed_mps: f32 = read(fleet + MAP_SPEED);
+            (speed_mps.is_finite() && too_fast(speed_mps)).then_some(speed_mps)
+        })
+    } else {
+        None
+    };
+    if let Some(speed_mps) = speed_abort {
+        if let Some(barrage) = menu.barrage.as_mut() {
+            let clock_now: f64 = read(CAMPAIGN_HOUR_CLOCK);
+            let _ = charge_launched(barrage, clock_now);
+            log::info!(
+                "CCU: barrage aborted: firing fleet speed {:.1} km/h exceeds the {:.0} km/h limit after spending {} BASE BLEED",
+                speed_mps * 3.6,
+                MAX_FIRING_SPEED_KMH,
+                barrage.spent_rounds
+            );
+        }
+        menu.barrage = None;
+        menu.phase = Phase::Closed;
+        menu.speed_warning = None;
+        menu.target_selected_at = None;
+        visual::clear();
+        menu.notice(wall_now, "BARRAGE ABORTED");
+    }
     if let Some(barrage) = menu.barrage.as_mut() {
         if barrage.start_clock.is_none()
             && active
@@ -2091,7 +2120,25 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         }
         return true;
     }
-    if firing_here {
+    // Pressing АРТ.УДАР again while its barrage is under way aborts the barrage, then the
+    // click runs through the normal button handling below (closing the shelling menu or
+    // reopening selection if it was already closed).
+    let mut aborted_by_button = false;
+    if firing_here && main {
+        if let Some(barrage) = menu.barrage.as_mut() {
+            let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
+            let _ = charge_launched(barrage, clock);
+            log::info!(
+                "CCU: barrage aborted by АРТ.УДАР after spending {} BASE BLEED",
+                barrage.spent_rounds
+            );
+        }
+        menu.barrage = None;
+        menu.target_selected_at = None;
+        visual::clear();
+        aborted_by_button = true;
+    }
+    if firing_here && !main {
         return true;
     }
     if let Some((_, _, delta)) = adjustment {
@@ -2110,14 +2157,18 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 fleet: fleet.identity,
             };
         } else {
-            // Pressing the button again cancels the selection. A barrage already under way for this
-            // fleet returned above, so this never aborts one; that stays on ABORT.
+            // Pressing the button again cancels the selection and any active barrage.
             menu.phase = Phase::Closed;
             menu.speed_warning = None;
             menu.target_selected_at = None;
             menu.planned = 0;
             menu.notice = None;
             menu.last_refresh = None;
+        }
+        if aborted_by_button {
+            drop(menu);
+            // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
+            sound::shelling_radio_abort();
         }
         return true;
     }

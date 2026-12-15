@@ -1,3 +1,8 @@
+# 0.4.36
+
+- Abort an active barrage as soon as the firing fleet's map speed reaches the 100 km/h limit, then continue the normal map tick/flow (normal movement and encounters still execute).
+- Pressing **АРТ.УДАР** again while its barrage is under way now aborts the barrage and lets the click run through normal button handling, closing the shelling menu (while audible abort cue plays).
+
 # 0.4.35
 
 - Match the native missile-impact/nuclear-strike feel on lanyard pull: initial random `FAST_SHAKE` impulse now uses the native strategic-missile-launch range (550-800 instead of 200), plus a directional `SLOW_SHAKE` source (0x148075d00/d04) pushed from the target city toward the view center with native decay/0.99 integration and 100-unit clamp, and a shorter stronger 0.45 s rumble burst. Panel displacement now combines the fast native panel-shake vector with the directional slow shove, both scaled by the per-panel native factor.
