@@ -1,3 +1,9 @@
+# 0.4.28
+
+- Simulate the lanyard rope as a real jointed chain: 12 point-mass rope joints solved with position-based distance constraints, with the handle block as the heavy end mass. The handle now hangs from the last segment direction and the rope visibly bends/sags with the chain physics.
+- Cut 40% off the rope length: rest anchor-to-handle-centre distance is now 132 px (visible rope ~108 px instead of ~181 px), keeping the same handle block.
+- Make the rope settle into its calm hanging state faster with stronger velocity damping.
+
 # 0.4.27
 
 - Keep the lanyard handle grabbable at all times while a target is selected; it always looks ready. When any firing condition is not met (range, speed, rounds or stock), pulling it down past the trigger does nothing (no notice, no firing; release returns the handle normally) instead of locking the handle.

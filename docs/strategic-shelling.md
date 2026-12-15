@@ -22,15 +22,16 @@ On the campaign map, select a player fleet with at least one working 180 mm
 gun, click **SHELLING**, then left-click a visible city marker. Set the round
 count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 100
 rounds or the available stock, whichever is lower. Selecting a city drops a
-lanyard handle on a rope from under the fleet/artillery panel; the handle hangs
-as a dotted primitive block-on-rope pendulum and swings when the map camera
-pans. To fire, grab the handle with the left mouse button and pull it down past
+lanyard handle on a rope from under the fleet/artillery panel. The rope is a
+real jointed chain of point-mass segments solved with position-based distance
+constraints, with the handle block as the heavy end mass; it is 40% shorter
+than the first version and swings when the map camera pans, settling quickly
+back to its calm hanging state. To fire, grab the handle with the left mouse button and pull it down past
 the trigger distance (a plain click does nothing). The handle is grabbable at
 all times while a target is selected; when the target is out of range, the
 fleet's map speed is at or above **100 km/h**, or no valid round plan exists,
-pulling does nothing at all—no firing, notice or retract—and releasing returns the handle normally. The rope is drawn as short alternating
-woven segments and reels back up under the panel when the selection is
-cancelled or the barrage starts. While the
+pulling does nothing at all—no firing, notice or retract—and releasing returns the handle normally. The rope's joints are drawn as short alternating segments and the chain reels
+back up under the panel when the selection is cancelled or the barrage starts. While the
 previewed fleet is at or above the limit, the strategic map shows a blinking
 red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's `vcr_16`
 CP1251 font, even before firing. Target and round selection still work while
