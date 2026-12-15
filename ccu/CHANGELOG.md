@@ -1,3 +1,7 @@
+# 0.4.11
+
+- Rework the strategic-map artillery target card: the first line now reads `EST.HITS:<decimal>` with the estimated hits for the planned rounds and live firing solution instead of a percentage; grow the white border in five discrete terminal-style steps instead of a smooth ease; type the lines more slowly; draw the `CIV.DMG` icons with the `Midground2` `sign_angry` sad-face animation; and move the card 10 px farther from the city centre.
+
 # 0.4.10
 
 - Add a terminal-style target card beside the selected artillery city on the strategic map. It is shown only at the two closest map zoom levels (`MAP_ZOOM_MODE` 1 and 2), starts as a white border-only empty rectangle that grows from its centre, then reveals `HIT%: N` and `CIV.DMG: <1-2 random skull icons>` one cell at a time in the `vcr_16` terminal font. The `HIT%` number is the rounded any-hit percentage for the planned rounds and live firing solution; a change updates only the numeric field, without regrowing the box, retyping the labels, or rerolling the skulls.

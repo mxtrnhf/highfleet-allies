@@ -749,12 +749,12 @@ unsafe extern "C" fn on_map_frame() {
         }
     }
     // Terminal card next to the selected artillery target. Its grow/typewriter state follows
-    // the selection instant; LATER changes to the live any-hit estimate only change the `N`
-    // field, never the border growth, typed labels, or random skull count.
+    // the selection instant; LATER changes to the live estimate only change the numeric
+    // field, never the border growth, typed labels, or random damage-face count.
     if let (Some(fleet), Some((city, selected_at, skulls, planned))) = (selected_fleet, target_card)
     {
-        let hit_percent = target_hit_percent(fleet, city, planned);
-        visual::draw_target_card(city, selected_at, hit_percent, skulls);
+        let estimated_hits = target_estimated_hits_tenths(fleet, city, planned);
+        visual::draw_target_card(city, selected_at, estimated_hits, skulls);
     }
     // The barrage visualization continues even when a different fleet is selected.
     if let Some(fleet) = firing_fleet {
@@ -978,13 +978,14 @@ unsafe fn fleet_radar_snapshot(fleet: usize) -> Option<([f32; 2], Radar)> {
     Some((position, radar))
 }
 
-/// The `HIT%` number shown on the target card: rounded any-hit percentage for the planned
-/// rounds at the current firing distance and fire-control multiplier. Zero rounds, an
-/// out-of-range target or an invalid solution display `0`.
+/// The `EST.HITS` value shown on the target card, in tenths so the card can format one
+/// decimal without float drift: expected hits for the planned rounds at the current firing
+/// distance and fire-control multiplier. Zero rounds, an out-of-range target or an invalid
+/// solution display `0.0`.
 ///
 /// # Safety
 /// Call on the live map seam with `fleet` a live escadra revalidated in this callback.
-unsafe fn target_hit_percent(fleet: usize, city: [f32; 2], rounds: u32) -> u32 {
+unsafe fn target_estimated_hits_tenths(fleet: usize, city: [f32; 2], rounds: u32) -> u32 {
     if rounds == 0 {
         return 0;
     }
@@ -994,9 +995,9 @@ unsafe fn target_hit_percent(fleet: usize, city: [f32; 2], rounds: u32) -> u32 {
     let distance = (position[0] - city[0]).hypot(position[1] - city[1]);
     let hit_multiplier = radar.hit_multiplier(position, city);
     match estimate(distance, rounds, hit_multiplier) {
-        Some(Estimate::InRange {
-            any_hit_percent, ..
-        }) if any_hit_percent.is_finite() => any_hit_percent.round().clamp(0.0, 100.0) as u32,
+        Some(Estimate::InRange { expected_hits, .. }) if expected_hits.is_finite() => {
+            (expected_hits.clamp(0.0, 99_999.9) * 10.0).round() as u32
+        }
         _ => 0,
     }
 }

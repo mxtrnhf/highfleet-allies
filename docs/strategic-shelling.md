@@ -216,12 +216,13 @@ part counts and HP; a template can lose parts and still show 100% HP.
   by the same divisor. Text is the speed-limit warning above the target city plus the target
   terminal card beside the selected city. The target card is visible only at the two closest
   strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`): a white border-only empty rectangle
-  (128 x 64 px, about half a desktop context menu) grows from its centre over 0.32 s, then
-  types `HIT%: N` and `CIV.DMG:` with one or two random skull line icons, one character cell
-  every 35 ms in `vcr_16`. `N` is the rounded any-hit percentage for the planned rounds and
-  live firing solution; when it changes only the numeric field is rebuilt, so the border does
-  not regrow, the static labels do not retype, and the skull count stays fixed for that target
-  selection. Each visible shell is one filled disc — a dot — drawn as two
+  (160 x 60 px, placed 28 px from the city centre) grows from its centre in five discrete
+  terminal-like steps over 0.325 s, then types `EST.HITS:<decimal>` and `CIV.DMG:` with one or
+  two random `Midground2` `sign_angry` sad-face icons, one character cell every 55 ms in
+  `vcr_14`. The estimate is one-decimal expected hits for the planned rounds and live firing
+  solution; when it changes only the numeric field is rebuilt, so the border does not regrow,
+  the static labels do not retype, and the face count stays fixed for that target selection.
+  Each visible shell is one filled disc — a dot — drawn as two
   concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
   the strokes close into a small disc; a single wide stroke over the primitive's
   six-segment ring draws radial spokes. Dots keep travelling

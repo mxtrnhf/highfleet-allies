@@ -115,28 +115,47 @@ const SPEED_WARNING_HALF_WIDTH: f32 = 160.0;
 const SCREEN_WIDTH: f32 = 1920.0;
 const SCREEN_HEIGHT: f32 = 1080.0;
 /// Target-city terminal card: sized like half a desktop context menu, anchored beside the
-/// selected city on the strategic map. It is a border-only white rectangle that grows from its
-/// centre, then reveals the `HIT%` / `CIV.DMG` terminal lines one character at a time.
-const TARGET_CARD_WIDTH: f32 = 128.0;
-const TARGET_CARD_HEIGHT: f32 = 64.0;
-const TARGET_CARD_GAP: f32 = 18.0;
+/// selected city on the strategic map. It is a border-only white rectangle that grows in
+/// discrete terminal-like steps, then reveals the `EST.HITS` / `CIV.DMG` lines one character
+/// at a time.
+const TARGET_CARD_WIDTH: f32 = 160.0;
+const TARGET_CARD_HEIGHT: f32 = 60.0;
+const TARGET_CARD_GAP: f32 = 28.0;
 const TARGET_CARD_MARGIN: f32 = 8.0;
-const TARGET_CARD_GROW_SECONDS: f32 = 0.32;
-const TARGET_CARD_TYPE_INTERVAL: f32 = 0.035;
+/// Old-terminal growth: the rectangle holds five discrete size levels rather than easing
+/// continuously through every intermediate pixel width/height.
+const TARGET_CARD_GROW_STEPS: u32 = 5;
+const TARGET_CARD_GROW_STEP_SECONDS: f32 = 0.065;
+const TARGET_CARD_TYPE_INTERVAL: f32 = 0.055;
 const TARGET_CARD_BORDER_WIDTH: f32 = 2.0;
-const TARGET_CARD_PADDING_X: f32 = 10.0;
-const TARGET_CARD_PADDING_Y: f32 = 10.0;
-const TARGET_CARD_LINE_HEIGHT: f32 = 22.0;
+const TARGET_CARD_PADDING_X: f32 = 12.0;
+const TARGET_CARD_PADDING_Y: f32 = 13.0;
+const TARGET_CARD_LINE_HEIGHT: f32 = 20.0;
 const TARGET_CARD_COLOR: u32 = 0xffff_ffff;
 /// `Media/Fnt/fonts.res` VCR face: the terminal/CRT look for the target card. ASCII glyphs
 /// cover both lines; render with left alignment at whole-pixel coordinates.
-const TARGET_CARD_FONT: &CStr = c"vcr_16";
-const TARGET_CARD_HIT_PREFIX: &[u8] = b"HIT%: ";
+const TARGET_CARD_FONT: &CStr = c"vcr_14";
+const TARGET_CARD_HIT_PREFIX: &[u8] = b"EST.HITS:";
 const TARGET_CARD_CIV_PREFIX: &[u8] = b"CIV.DMG: ";
-/// One skull icon unit of the typewriter sequence; its drawn width is about 7-8 px.
-const TARGET_CARD_SKULL_ADVANCE: f32 = 14.0;
+/// The sad-face animation from `Media/Tex/Midground2.res` (rect 4056,2545, 28x28,
+/// hotspot 14,14); `sign_angry` is the white terminal-style face shown as the damage icon.
+const TARGET_CARD_FACE: &CStr = c"sign_angry";
+const TARGET_CARD_FACE_SCALE: f32 = 0.5;
+/// One sad-face icon cell of the typewriter sequence (14 px icon plus a 2 px gap).
+const TARGET_CARD_SKULL_ADVANCE: f32 = 16.0;
+/// Resource getter and sprite helpers: `GetAnimation(manager, name)` (`0x140170230`),
+/// `SetColor(sprite, ARGB, index)` (`0x140172ae0`), `RenderEx(sprite, x, y, rot, sx, sy)`
+/// (`0x140172aa0`). Sprites are shared objects: save and restore the tint and blend byte.
+const GET_ANIMATION: usize = 0x1_4017_0230;
+const SET_SPRITE_COLOR: usize = 0x1_4017_2ae0;
+const RENDER_SPRITE_EX: usize = 0x1_4017_2aa0;
+const SPRITE_VERTEX_COLOR: usize = 0x18;
+const SPRITE_BLEND: usize = 0x168;
 
 type GetFontFn = unsafe extern "win64" fn(*mut u8, *const c_char) -> *mut u8;
+type GetAnimationFn = unsafe extern "win64" fn(*mut u8, *const c_char) -> *mut u8;
+type SetSpriteColorFn = unsafe extern "win64" fn(usize, u32, i32);
+type RenderSpriteExFn = unsafe extern "win64" fn(usize, f32, f32, f32, f32, f32);
 type StyleFontFn = unsafe extern "win64" fn(*const c_char, f32, i32, u32) -> *mut u8;
 type RenderTextFn = unsafe extern "win64" fn(
     *mut u8,
@@ -744,56 +763,59 @@ unsafe fn render_ascii(font: *mut u8, x: f32, y: f32, bytes: &[u8], width_out: O
     );
 }
 
-/// Miniature line-art skull icon for the `CIV.DMG` row. Head ring, eye sockets, jaw and teeth
-/// are drawn with the native line/circle primitives so the icon follows the map CRT treatment.
-unsafe fn draw_skull(cx: f32, cy: f32, zoom_scale: f32) {
-    if !zoom_scale.is_finite() || zoom_scale <= 0.0 {
+/// Draws the `Midground2` `sign_angry` sad-face animation at the given screen positions.
+/// The animation is a shared object, so its tint and blend byte are restored afterward.
+unsafe fn draw_sad_faces(manager: *mut u8, centres: &[[f32; 2]]) {
+    if centres.is_empty() {
         return;
     }
-    screen_circle([cx, cy - 0.8], 3.6 / zoom_scale, TARGET_CARD_COLOR, 1);
-    for dx in [-1.5, 1.1] {
-        screen_line(
-            [cx + dx, cy - 1.2],
-            [cx + dx + 0.4, cy - 1.2],
-            1.5,
-            TARGET_CARD_COLOR,
+    let get_animation: GetAnimationFn = std::mem::transmute(GET_ANIMATION);
+    let sprite = get_animation(manager, TARGET_CARD_FACE.as_ptr());
+    if sprite.is_null() || !plausible(sprite as usize) {
+        return;
+    }
+    let base = sprite as usize;
+    let (Some(old_color), Some(old_blend)) = (
+        rd::<u32>(base + SPRITE_VERTEX_COLOR),
+        rd::<u32>(base + SPRITE_BLEND),
+    ) else {
+        return;
+    };
+    let set_color: SetSpriteColorFn = std::mem::transmute(SET_SPRITE_COLOR);
+    set_color(base, TARGET_CARD_COLOR, -1);
+    (base as *mut u32).byte_add(SPRITE_BLEND).write_unaligned(0);
+    let render_ex: RenderSpriteExFn = std::mem::transmute(RENDER_SPRITE_EX);
+    for &[cx, cy] in centres {
+        render_ex(
+            base,
+            cx.round(),
+            cy.round(),
+            0.0,
+            TARGET_CARD_FACE_SCALE,
+            TARGET_CARD_FACE_SCALE,
         );
     }
-    screen_line(
-        [cx - 2.2, cy + 2.3],
-        [cx - 2.2, cy + 4.6],
-        1.0,
-        TARGET_CARD_COLOR,
-    );
-    screen_line(
-        [cx + 2.2, cy + 2.3],
-        [cx + 2.2, cy + 4.6],
-        1.0,
-        TARGET_CARD_COLOR,
-    );
-    screen_line(
-        [cx - 2.2, cy + 4.6],
-        [cx + 2.2, cy + 4.6],
-        1.0,
-        TARGET_CARD_COLOR,
-    );
-    for dx in [-1.1, 0.0, 1.1] {
-        screen_line(
-            [cx + dx, cy + 2.8],
-            [cx + dx, cy + 4.6],
-            1.0,
-            TARGET_CARD_COLOR,
-        );
-    }
+    set_color(base, old_color, -1);
+    (base as *mut u32)
+        .byte_add(SPRITE_BLEND)
+        .write_unaligned(old_blend);
 }
 
-fn decimal_digits(mut value: u32, buffer: &mut [u8; 4]) -> &[u8] {
+/// Formats expected hits in tenths as a decimal string (`24` -> `"2.4"`).
+fn expected_hits_digits(tenths: u32, buffer: &mut [u8; 8]) -> &[u8] {
+    let value = tenths.min(999_999);
+    let mut whole = value / 10;
+    let fraction = (value % 10) as u8;
     let mut start = buffer.len();
+    start -= 1;
+    buffer[start] = b'0' + fraction;
+    start -= 1;
+    buffer[start] = b'.';
     loop {
         start -= 1;
-        buffer[start] = b'0' + (value % 10) as u8;
-        value /= 10;
-        if value == 0 {
+        buffer[start] = b'0' + (whole % 10) as u8;
+        whole /= 10;
+        if whole == 0 {
             break;
         }
     }
@@ -803,12 +825,13 @@ fn decimal_digits(mut value: u32, buffer: &mut [u8; 4]) -> &[u8] {
 /// Draws the selected artillery target's terminal card beside its city on the strategic map.
 ///
 /// The card is only shown on the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` 1 and
-/// 2). It grows from an empty border to its final size, then types `HIT%: N` and
-/// `CIV.DMG: <skulls>` one cell at a time. The animation clock is the selection instant, so a
-/// later change to N only changes the numeric field: the border does not regrow, the static
-/// prefix and CIV.DMG row do not retype, and the random skull count stays fixed for the
-/// selection. Because this is the immediate-mode map seam, all visible primitives are
-/// resubmitted each frame, but only the `N` string is rebuilt from the live estimate.
+/// 2). It grows in five discrete terminal-like steps from an empty border to its final size,
+/// then types `EST.HITS:<decimal>` and `CIV.DMG: <sad faces>` one cell at a time. The animation
+/// clock is the selection instant, so a later change to the estimate only changes the numeric
+/// field: the border does not regrow, the static labels do not retype, and the random face count
+/// stays fixed for the selection. Because this is the immediate-mode map seam, all visible
+/// primitives are resubmitted each frame, but only the estimate string is rebuilt from the live
+/// firing solution.
 ///
 /// # Safety
 /// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
@@ -816,7 +839,7 @@ fn decimal_digits(mut value: u32, buffer: &mut [u8; 4]) -> &[u8] {
 pub(super) unsafe fn draw_target_card(
     city: [f32; 2],
     selected_at: Instant,
-    hit_percent: u32,
+    estimated_hits_tenths: u32,
     skulls: u8,
 ) {
     if !matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2) {
@@ -842,11 +865,15 @@ pub(super) unsafe fn draw_target_card(
     let top = (screen[1] - TARGET_CARD_HEIGHT * 0.5)
         .clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
 
-    let grow = (elapsed / TARGET_CARD_GROW_SECONDS).clamp(0.0, 1.0);
-    let ease = 1.0 - (1.0 - grow).powi(3);
-    if grow < 1.0 {
-        let width = TARGET_CARD_WIDTH * ease;
-        let height = TARGET_CARD_HEIGHT * ease;
+    let grow_step =
+        ((elapsed / TARGET_CARD_GROW_STEP_SECONDS).floor() as u32).min(TARGET_CARD_GROW_STEPS);
+    if grow_step == 0 {
+        return;
+    }
+    if grow_step < TARGET_CARD_GROW_STEPS {
+        let step = grow_step as f32 / TARGET_CARD_GROW_STEPS as f32;
+        let width = (TARGET_CARD_WIDTH * step).round();
+        let height = (TARGET_CARD_HEIGHT * step).round();
         let left = left + (TARGET_CARD_WIDTH - width) * 0.5;
         let top = top + (TARGET_CARD_HEIGHT - height) * 0.5;
         draw_border(left, top, width, height);
@@ -854,8 +881,8 @@ pub(super) unsafe fn draw_target_card(
     }
     draw_border(left, top, TARGET_CARD_WIDTH, TARGET_CARD_HEIGHT);
 
-    let reveal =
-        ((elapsed - TARGET_CARD_GROW_SECONDS) / TARGET_CARD_TYPE_INTERVAL).floor() as usize;
+    let grow_seconds = TARGET_CARD_GROW_STEPS as f32 * TARGET_CARD_GROW_STEP_SECONDS;
+    let reveal = ((elapsed - grow_seconds) / TARGET_CARD_TYPE_INTERVAL).floor() as usize;
     if reveal == 0 {
         return;
     }
@@ -879,8 +906,8 @@ pub(super) unsafe fn draw_target_card(
     let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
     style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, TARGET_CARD_COLOR);
 
-    let mut digits_buffer = [0u8; 4];
-    let digits = decimal_digits(hit_percent.min(100), &mut digits_buffer);
+    let mut digits_buffer = [0u8; 8];
+    let digits = expected_hits_digits(estimated_hits_tenths, &mut digits_buffer);
     let text_x = left + TARGET_CARD_PADDING_X;
     let line1_y = top + TARGET_CARD_PADDING_Y;
     let line1_len = TARGET_CARD_HIT_PREFIX.len() + digits.len();
@@ -935,16 +962,15 @@ pub(super) unsafe fn draw_target_card(
                 TARGET_CARD_CIV_PREFIX,
                 Some(&mut prefix_width),
             );
-            let skulls_shown = (reveal2 - TARGET_CARD_CIV_PREFIX.len()).min(usize::from(skulls));
-            let zoom_scale: f32 = read(MAP_ZOOM_SCALE);
-            if zoom_scale.is_finite() && zoom_scale > 0.0 {
-                for index in 0..skulls_shown {
-                    let cx =
-                        text_x + prefix_width + TARGET_CARD_SKULL_ADVANCE * (index as f32 + 0.5);
-                    let cy = line2_y + TARGET_CARD_LINE_HEIGHT * 0.5;
-                    draw_skull(cx, cy, zoom_scale);
-                }
+            let skulls_shown =
+                (reveal2 - TARGET_CARD_CIV_PREFIX.len()).min(usize::from(skulls).min(2));
+            let mut centres = [[0.0f32; 2]; 2];
+            for (index, centre) in centres[..skulls_shown].iter_mut().enumerate() {
+                let cx = text_x + prefix_width + TARGET_CARD_SKULL_ADVANCE * (index as f32 + 0.5);
+                let cy = line2_y + TARGET_CARD_LINE_HEIGHT * 0.5;
+                *centre = [cx, cy];
             }
+            draw_sad_faces(manager as *mut u8, &centres[..skulls_shown]);
         }
     }
     style(TARGET_CARD_FONT.as_ptr(), old_scale, old_blend, old_color);
