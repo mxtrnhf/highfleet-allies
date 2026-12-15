@@ -73,17 +73,18 @@ const COUNTER_ICON_OFFSET: [f32; 2] = [67.25, -1.5];
 const COUNTER_ICON_SCALE: f32 = 0.5;
 /// `0xFFC2B7A5` as the sprite's RGBA multiplier: the white shell takes the panel's beige.
 const COUNTER_ICON_TINT: [f32; 4] = [0.760_784_3, 0.717_647_1, 0.647_058_8, 1.0];
-/// `Animation CCU_LAMP_GLOW` from `Media/Tex_Extra/Extra.res`: the bold orange glow cropped
-/// from `Mapmode2.png`'s `ecm_alarm` art, drawn over the contact lamp when any city is within
-/// 100 km and scanned by the selected fleet's ground-mode FCR.
-const LAMP_GLOW: &CStr = c"CCU_LAMP_GLOW";
+/// The lamp child itself; it carries no sprite. Its lamp glow comes from the native
+/// `Gui_DrawFlashOverlay` (`vtable+0x2d0`): `alarm` arms the additive `radar_dot` quad, tinted
+/// by `alarmColor`, at the child's `screenPos + alarmPos`, exactly like `MAPMODE_MISSILE_SW`.
 const LAMP_GUID: &CStr = c"CCU_LAMP";
 /// Lamp centre in the top-left-origin virtual 1920x1080 frame. The lamp is sheet (3857, 3860)
 /// in `fleet_panel_04` (rect 3445,3411,461,660, hotspot 230,330), whose sprite sits at
 /// (-187, -410) on `MAPMODE_FLEET` (centre 1505.5, 540): (3857-3445-230-187+1505.5,
 /// 3860-3411-330-410+540) = (1500.5, 249.0).
 const LAMP_CENTER: [f32; 2] = [1500.5, 249.0];
-const LAMP_SIZE: [f32; 2] = [32.0, 32.0];
+const LAMP_SIZE: [f32; 2] = [19.0, 19.0];
+/// The orange lamp colour missile switches use (`MAPMODE_MISSILE_SW` idle, `0xffff9900`).
+const LAMP_ALARM_COLOR: u32 = 0xffff_9900;
 const DEFAULT_FONT: &CStr = c"flash_large_shadow";
 /// The global `Link` `Gui_ShowCursorTooltip` points at the cursor body.
 const CURSOR_LINK: usize = 0x1_403c_0d38;
@@ -152,6 +153,15 @@ const ELEMENT_FONTNAME: usize = 0xd88;
 const ELEMENT_TEXT: usize = 0xca8;
 const ELEMENT_ALIGN: usize = 0xdb4;
 const ELEMENT_FONTBLEND: usize = 0xdac;
+/// `Gui::alarm` / `alarmPosX` / `alarmPosY` / `alarmSpeed` / `alarmColor` / `alarmScale`
+/// (`Gui_DrawFlashOverlay` `0x1401680f0`): additive `radar_dot` quad; `alarmSpeed = 0` keeps
+/// it on without the flash-timer decay, as `selectMissileType` does for the four switches.
+const ELEMENT_ALARM: usize = 0xe08;
+const ELEMENT_ALARM_POS_X: usize = 0xe0c;
+const ELEMENT_ALARM_POS_Y: usize = 0xe10;
+const ELEMENT_ALARM_SPEED: usize = 0xe40;
+const ELEMENT_ALARM_COLOR: usize = 0xe50;
+const ELEMENT_ALARM_SCALE: usize = 0xe54;
 const SPRITE_POS_X: usize = 0x58;
 const SPRITE_POS_Y: usize = 0x5c;
 const SPRITE_ROTATION: usize = 0x60;
@@ -490,16 +500,17 @@ unsafe fn build_controls() -> Result<(), String> {
             empty,
             DEFAULT_FONT,
         )?;
-        let glow = add_sprite(child, LAMP_GLOW);
+        // No sprite: the type-1 marker still calls Gui_Draw on this body, which reaches
+        // Gui_DrawFlashOverlay and submits the game's radar_dot lamp quad. Match the missile
+        // switch field set: orange, zero offset, zero alarm speed (no decay), unit scale.
         load_and_reset(child);
-        if plausible(glow) {
-            write_f32(glow + SPRITE_POS_X, 0.0);
-            write_f32(glow + SPRITE_POS_Y, 0.0);
-            write_f32(glow + SPRITE_SCALE_X, 1.0);
-            write_f32(glow + SPRITE_SCALE_Y, 1.0);
-        }
         set_flags(child, 2, 0, 0, 0);
-        write_f32(child + ELEMENT_OPACITY, 0.0);
+        write_f32(child + ELEMENT_ALARM_POS_X, 0.0);
+        write_f32(child + ELEMENT_ALARM_POS_Y, 0.0);
+        write_f32(child + ELEMENT_ALARM_SPEED, 0.0);
+        write_u32(child + ELEMENT_ALARM_COLOR, LAMP_ALARM_COLOR);
+        write_f32(child + ELEMENT_ALARM_SCALE, 1.0);
+        write_f32(child + ELEMENT_ALARM, 0.0);
     }
     Ok(())
 }
@@ -974,16 +985,16 @@ unsafe fn apply_knob_angles() {
     }
 }
 
-/// Shows the orange contact-lamp glow while any city is within 100 km and scanned by the
+/// Arms the native alarm-lamp overlay while any city is within 100 km and scanned by the
 /// selected fleet's ground-mode FCR, independent of the shelling selection.
 unsafe fn update_lamp() {
     let child = find_active(LAMP_GUID);
     if child == 0 {
         return;
     }
-    let opacity = if crate::shelling::lamp_on() { 1.0 } else { 0.0 };
-    if rd::<f32>(child + ELEMENT_OPACITY) != Some(opacity) {
-        write_f32(child + ELEMENT_OPACITY, opacity);
+    let alarm = if crate::shelling::lamp_on() { 1.0 } else { 0.0 };
+    if rd::<f32>(child + ELEMENT_ALARM) != Some(alarm) {
+        write_f32(child + ELEMENT_ALARM, alarm);
     }
 }
 

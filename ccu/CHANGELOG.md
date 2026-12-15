@@ -1,3 +1,12 @@
+# 0.4.3
+
+- Reuse the game's native alarm-lamp overlay for the КОНТАКТ lamp instead of the
+  custom `CCU_LAMP_GLOW` art. The `CCU_LAMP` child now matches `MAPMODE_MISSILE_SW`:
+  `alarm` toggled on the ground-FCR contact predicate, `alarmColor` orange
+  (`0xffff9900`), zero offset, `alarmSpeed = 0` (steady, no decay) and scale 1.0.
+  `Gui_DrawFlashOverlay` draws the game's additive `radar_dot` quad exactly like the
+  missile-selection lamps. Removed the custom glow PNG/`Extra.res` block.
+
 # 0.4.2
 
 - The map-fleet contact lamp now scans the campaign's city locations every

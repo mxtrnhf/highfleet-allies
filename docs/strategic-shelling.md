@@ -63,11 +63,12 @@ the visible shell count matches the preview. This is a flat balance value, not a
 measured radar improvement.
 
 The contact LED on the right map panel (`Mapmode2.png` sheet 3857,3860) lights
-with a bright orange glow whenever any campaign city is within the 100 km
-shelling range of the selected fleet and passes that fleet's ground-mode FCR
-scan, even when no city is selected for an artillery strike. It stays dark for
-air-mode radar, pure radio sets, a city outside the selected sector, or cities
-beyond 100 km.
+through the game's native GUI alarm overlay whenever any campaign city is within
+the 100 km shelling range of the selected fleet and passes that fleet's
+ground-mode FCR scan, even when no city is selected for an artillery strike. It
+uses the same additive orange `radar_dot` lamp effect as the strategic missile
+selection switches. It stays dark for air-mode radar, pure radio sets, a city
+outside the selected sector, or cities beyond 100 km.
 
 The map preview is a **generic estimate**: it assumes the 120 m reference hull
 and says so in the label. The real count is resolved once the raid has loaded
