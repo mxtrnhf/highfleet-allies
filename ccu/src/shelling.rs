@@ -1955,6 +1955,10 @@ unsafe fn fire_from_lanyard() -> bool {
         return false;
     };
     menu.check_fleet(Some(&fleet));
+    let preview_city = match menu.phase {
+        Phase::Preview { city, .. } => Some(city),
+        _ => None,
+    };
     let now = Instant::now();
     let Some(weight) = start_preview_barrage(&mut menu, &fleet, now) else {
         return false;
@@ -1962,8 +1966,23 @@ unsafe fn fire_from_lanyard() -> bool {
     menu.last_refresh = None;
     lanyard::set_armed(false);
     drop(menu);
-    // Shake immediately on the pull that starts the barrage, not on the later sound report.
-    crate::map_overlay::add_cockpit_shake(200.0);
+    // Shake immediately on the pull that starts the barrage, with the flash of a heavy impact:
+    // random FAST_SHAKE impulse in the native missile-launch/nuclear-strike range plus a slow
+    // directional shockwave pushed from the target city towards the view center.
+    let slow_direction = preview_city
+        .and_then(|city| visual::native_arrow_projection(city))
+        .map(|screen| [960.0 - screen[0], 540.0 - screen[1]])
+        .filter(|delta| delta[0].hypot(delta[1]) > 1.0)
+        .map(|delta| {
+            let length = delta[0].hypot(delta[1]);
+            [delta[0] / length, delta[1] / length]
+        })
+        .unwrap_or_else(|| {
+            let angle = pick(360) as f32 * (std::f32::consts::TAU / 360.0);
+            [angle.cos(), angle.sin()]
+        });
+    let impulse = 550.0 + pick(251) as f32;
+    crate::map_overlay::add_cockpit_shake(impulse, slow_direction);
     // SAFETY: game-thread callback outside MENU lock; GUI root is live.
     sound::shelling_ranging_shot(weight);
     sound::shelling_windup();

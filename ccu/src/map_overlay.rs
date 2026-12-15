@@ -890,6 +890,8 @@ unsafe fn panel_shake() -> [f32; 2] {
 /// map-mode panel motion by `Gui_ApplyMapModePanelShake`.
 const FAST_SHAKE_X: usize = 0x1_4807_5cf0;
 const FAST_SHAKE_Y: usize = 0x1_4807_5cf4;
+const SLOW_SHAKE_SOURCE_X: usize = 0x1_4807_5d00;
+const SLOW_SHAKE_SOURCE_Y: usize = 0x1_4807_5d04;
 const TARGET_SCREEN_X: usize = 0x1_4807_5ce8;
 const TARGET_SCREEN_Y: usize = 0x1_4807_5cec;
 const MAP_ZOOM_LEVEL: usize = 0x1_403c_11c4;
@@ -905,8 +907,12 @@ const SHAKEN_PANELS: [(&[u8], f32); 9] = [
     (b"MAPMODE_RADIO_HANDSET", 1.0),
 ];
 static NATIVE_FLEET_PANEL_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-const NATIVE_SHAKE_BURST_SECONDS: f32 = 0.65;
-const NATIVE_SHAKE_BURST_SCALE: f32 = 0.22;
+const NATIVE_SHAKE_BURST_SECONDS: f32 = 0.45;
+const NATIVE_SHAKE_BURST_SCALE: f32 = 0.18;
+const SLOW_SHAKE_SOURCE_GAIN: f32 = 1.5;
+const SLOW_SHAKE_SOURCE_DECAY: f32 = 0.95;
+const SLOW_SHAKE_DECAY: f32 = 0.99;
+const SLOW_SHAKE_MAX: f32 = 100.0;
 
 #[derive(Clone, Copy)]
 struct NativeShakeBurst {
@@ -925,6 +931,8 @@ struct PanelShakeSim {
     cached: Option<[f32; 2]>,
     burst: Option<NativeShakeBurst>,
     pending: [f32; 2],
+    slow_source: [f32; 2],
+    slow: [f32; 2],
     last_log: Option<Instant>,
 }
 
@@ -935,6 +943,8 @@ impl PanelShakeSim {
             cached: None,
             burst: None,
             pending: [0.0; 2],
+            slow_source: [0.0; 2],
+            slow: [0.0; 2],
             last_log: None,
         }
     }
@@ -962,24 +972,44 @@ unsafe fn inject_fast_shake(impulse: [f32; 2]) {
     }
 }
 
-/// Adds one native-style fast-shake impulse of `strength` in a random direction, both to the
-/// game's `FAST_SHAKE_X/Y` globals and to the render-seam panel-shake simulation, and starts a
-/// short decaying random-impulse rumble burst like native takeoff/exhaust shake.
+/// Adds a native explosion-style shake: a strong random-direction `FAST_SHAKE` impulse plus a
+/// decaying directional slow-shake source (like `Body_Explode`/missile impact) and a short
+/// random rumble burst. `slow_direction` is the screen-space direction the shock pushes the view.
 ///
 /// # Safety
-/// Call on the game thread during the live campaign map; writes only the two fixed 1.163
-/// `FAST_SHAKE` globals after page-checked reads.
-pub(crate) unsafe fn add_cockpit_shake(strength: f32) {
+/// Call on the game thread during the live campaign map; writes only the fixed 1.163 shake
+/// globals after page-checked reads.
+pub(crate) unsafe fn add_cockpit_shake(strength: f32, slow_direction: [f32; 2]) {
     if !strength.is_finite() || strength <= 0.0 {
         return;
     }
     let angle = crate::time::pick(360) as f32 * (std::f32::consts::TAU / 360.0);
     let impulse = [angle.cos() * strength, angle.sin() * strength];
     inject_fast_shake(impulse);
+    let slow_source = if slow_direction.iter().all(|value| value.is_finite()) {
+        [
+            slow_direction[0] * SLOW_SHAKE_SOURCE_GAIN,
+            slow_direction[1] * SLOW_SHAKE_SOURCE_GAIN,
+        ]
+    } else {
+        [0.0, 0.0]
+    };
+    if let Some(x) = rd::<f32>(SLOW_SHAKE_SOURCE_X) {
+        if x.is_finite() {
+            write_f32(SLOW_SHAKE_SOURCE_X, x + slow_source[0]);
+        }
+    }
+    if let Some(y) = rd::<f32>(SLOW_SHAKE_SOURCE_Y) {
+        if y.is_finite() {
+            write_f32(SLOW_SHAKE_SOURCE_Y, y + slow_source[1]);
+        }
+    }
     let now = Instant::now();
     if let Ok(mut sim) = PANEL_SHAKE_SIM.try_lock() {
         sim.pending[0] += impulse[0];
         sim.pending[1] += impulse[1];
+        sim.slow_source[0] += slow_source[0];
+        sim.slow_source[1] += slow_source[1];
         sim.burst = Some(NativeShakeBurst {
             start: now,
             duration: NATIVE_SHAKE_BURST_SECONDS,
@@ -991,10 +1021,12 @@ pub(crate) unsafe fn add_cockpit_shake(strength: f32) {
         rd::<f32>(FAST_SHAKE_Y).unwrap_or(f32::NAN),
     );
     log::info!(
-        "CCU: native FAST_SHAKE impulse {:.0} -> ({:.1}, {:.1}), burst amplitude {:.1} for {:.2}s",
+        "CCU: native impact shake impulse {:.0} -> ({:.1}, {:.1}), slow source=({:.2},{:.2}), burst {:.1} for {:.2}s",
         strength,
         after.0,
         after.1,
+        slow_source[0],
+        slow_source[1],
         strength * NATIVE_SHAKE_BURST_SCALE,
         NATIVE_SHAKE_BURST_SECONDS
     );
@@ -1020,6 +1052,8 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
             sim.cached = None;
             sim.burst = None;
             sim.pending = [0.0; 2];
+            sim.slow_source = [0.0; 2];
+            sim.slow = [0.0; 2];
         }
         NATIVE_FLEET_PANEL_SHAKE[0].store(0, Relaxed);
         NATIVE_FLEET_PANEL_SHAKE[1].store(0, Relaxed);
@@ -1047,6 +1081,18 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
         sim.fast[0] = (sim.fast[0] + sim.pending[0]) * -0.2;
         sim.fast[1] = (sim.fast[1] + sim.pending[1]) * -0.2;
         sim.pending = [0.0; 2];
+        // Native UpdateZoom slow shake: source *= 0.95; slow = (slow + source) * 0.99,
+        // clamped to length 100.
+        sim.slow_source[0] *= SLOW_SHAKE_SOURCE_DECAY;
+        sim.slow_source[1] *= SLOW_SHAKE_SOURCE_DECAY;
+        sim.slow[0] = (sim.slow[0] + sim.slow_source[0]) * SLOW_SHAKE_DECAY;
+        sim.slow[1] = (sim.slow[1] + sim.slow_source[1]) * SLOW_SHAKE_DECAY;
+        let slow_len = (sim.slow[0] * sim.slow[0] + sim.slow[1] * sim.slow[1]).sqrt();
+        if slow_len.is_finite() && slow_len > SLOW_SHAKE_MAX {
+            let scale = SLOW_SHAKE_MAX / slow_len;
+            sim.slow[0] *= scale;
+            sim.slow[1] *= scale;
+        }
         let zoom = rd::<f32>(MAP_ZOOM_LEVEL).unwrap_or(1.0);
         let target_x = rd::<f32>(TARGET_SCREEN_X).unwrap_or(0.0);
         let target_y = rd::<f32>(TARGET_SCREEN_Y).unwrap_or(0.0);
@@ -1074,27 +1120,30 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
         } else {
             [0.0; 2]
         };
-        let log = if length > 0.5
+        let combined = [shake[0] + sim.slow[0], shake[1] + sim.slow[1]];
+        let log = if (length > 0.5 || sim.slow_source.iter().any(|v| v.abs() > 0.01))
             && sim
                 .last_log
                 .is_none_or(|last| now.duration_since(last).as_millis() >= 200)
         {
             sim.last_log = Some(now);
-            Some((sim.fast, delta, shake))
+            Some((sim.fast, delta, combined, sim.slow))
         } else {
             None
         };
-        (shake, log)
+        (combined, log)
     };
-    if let Some((fast, delta, shake)) = log {
+    if let Some((fast, delta, shake, slow)) = log {
         log::info!(
-            "CCU: panel shake fast=({:.1},{:.1}) delta=({:.1},{:.1}) vector=({:.1},{:.1})",
+            "CCU: panel shake fast=({:.1},{:.1}) delta=({:.1},{:.1}) vector=({:.1},{:.1}) slow=({:.1},{:.1})",
             fast[0],
             fast[1],
             delta[0],
             delta[1],
             shake[0],
-            shake[1]
+            shake[1],
+            slow[0],
+            slow[1]
         );
     }
     let Some(head) = rd::<usize>(gui::GUI_LIST) else {

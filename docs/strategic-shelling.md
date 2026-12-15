@@ -41,12 +41,14 @@ CP1251 font, even before firing. Target and round selection still work while
 moving. The lanyard press and release are swallowed at `Input_PushEvent`
 (`0x140173910`) so they never start a map click or drag underneath. Pulling the
 lanyard fires the barrage immediately; pulling the lanyard immediately injects a
-native-style random-direction `FAST_SHAKE_X/Y` impulse (200 units, like native
-craft takeoff) plus a 0.65 s decaying random direction burst (starting at 22%
-of that amplitude) because `SomethingInputTask` runs two `UpdateZoom` decays
-per frame. That burst matches the native takeoff/ground rumble; `UpdateZoom`
-and `Gui_ApplyMapModePanelShake` convert it into the smoothed map/cockpit panel
-shake the game uses for takeoff and explosions. **CANCEL** leaves
+heavy-impact shake modelled on native missile/nuke strikes: a random-direction
+`FAST_SHAKE_X/Y` impulse of 550-800 units (native strategic missile launch uses
+500-800) plus a `SLOW_SHAKE` directional source (`0x148075d00/d04`, from the
+target city toward the view centre), native slow decay `source *= 0.95`,
+`SLOW_SHAKE = (SLOW_SHAKE + source) * 0.99` clamped to 100, and a 0.45 s
+decaying random rumble burst at 18% scale. Panels receive the native smoothed
+`FAST_SHAKE` panel offset plus the directional slow shove (scaled by the
+per-panel native factor). **CANCEL** leaves
 the preview. During a barrage **ABORT** leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
