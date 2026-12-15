@@ -45,9 +45,11 @@ const HANDLE_HIT_MARGIN: f32 = 8.0;
 const PULL_TRIGGER_PX: f32 = 64.0;
 const PULL_MIN_EXTENSION_PX: f32 = 32.0;
 /// A slow dangle or lazy drag must not trip the lanyard: the pull has to carry real downward
-/// speed or acceleration at the moment it passes the travel threshold.
-const PULL_TRIGGER_SPEED_PX_S: f32 = 450.0;
-const PULL_TRIGGER_ACCEL_PX_S2: f32 = 6500.0;
+/// speed over a short time window when it passes the travel threshold.
+const PULL_TRIGGER_SPEED_PX_S: f32 = 600.0;
+const PULL_SPEED_WINDOW_SECONDS: f32 = 0.03;
+const PULL_MIN_WINDOW_SECONDS: f32 = 0.012;
+const PULL_HISTORY_LEN: usize = 8;
 /// The handle cannot be pulled further than this below the rest rope length while grabbed.
 const PULL_MAX_PX: f32 = 96.0;
 /// Screen-space gravity for the chain, in px/s^2.
@@ -105,8 +107,9 @@ struct Lanyard {
     last_pan_target: Option<[f32; 2]>,
     grab_pointer_y: f32,
     grab_offset: [f32; 2],
-    grab_last_pointer: Option<[f32; 2]>,
-    pull_velocity_y: f32,
+    pull_history: [[f32; 2]; PULL_HISTORY_LEN],
+    pull_history_len: usize,
+    pull_clock: f32,
     last_tick: Option<Instant>,
     last_lmb_down: bool,
 }
@@ -129,8 +132,9 @@ impl Lanyard {
             last_pan_target: None,
             grab_pointer_y: 0.0,
             grab_offset: [0.0; 2],
-            grab_last_pointer: None,
-            pull_velocity_y: 0.0,
+            pull_history: [[0.0; 2]; PULL_HISTORY_LEN],
+            pull_history_len: 0,
+            pull_clock: 0.0,
             last_tick: None,
             last_lmb_down: false,
         }
@@ -189,8 +193,8 @@ impl Lanyard {
         self.anchor_vel = [0.0; 2];
         self.last_pan_target = None;
         self.last_lmb_down = false;
-        self.grab_last_pointer = None;
-        self.pull_velocity_y = 0.0;
+        self.pull_history_len = 0;
+        self.pull_clock = 0.0;
         self.anchor = ANCHOR;
         self.place_vertical(REST_LENGTH);
     }
@@ -558,8 +562,8 @@ pub(super) unsafe fn update(visible: bool) -> bool {
                 state.clear_velocities();
                 state.grab_pointer_y = point[1];
                 state.grab_offset = [bob[0] - point[0], bob[1] - point[1]];
-                state.grab_last_pointer = Some(point);
-                state.pull_velocity_y = 0.0;
+                state.pull_history_len = 0;
+                state.pull_clock = 0.0;
                 log::info!(
                     "CCU: lanyard grabbed at ({:.0},{:.0}), handle ({:.0},{:.0})",
                     point[0],
@@ -669,19 +673,34 @@ pub(super) unsafe fn update(visible: bool) -> bool {
                 state.points[0].pos = state.anchor;
                 let down = point[1] - state.grab_pointer_y;
                 let extension = clamped - REST_LENGTH;
-                let down_velocity = match state.grab_last_pointer {
-                    Some(last) if dt > 0.0 => ((point[1] - last[1]) / dt).clamp(-20000.0, 20000.0),
-                    _ => 0.0,
-                };
-                let down_accel = if dt > 0.0 {
-                    ((down_velocity - state.pull_velocity_y) / dt).clamp(-200000.0, 200000.0)
-                } else {
-                    0.0
-                };
-                state.grab_last_pointer = Some(point);
-                state.pull_velocity_y = down_velocity;
-                let real_pull = down_velocity >= PULL_TRIGGER_SPEED_PX_S
-                    || down_accel >= PULL_TRIGGER_ACCEL_PX_S2;
+                if dt > 0.0 {
+                    state.pull_clock += dt;
+                    let sample = [state.pull_clock, point[1]];
+                    let len = state.pull_history_len;
+                    if len < PULL_HISTORY_LEN {
+                        state.pull_history[len] = sample;
+                        state.pull_history_len = len + 1;
+                    } else {
+                        state.pull_history.copy_within(1..PULL_HISTORY_LEN, 0);
+                        state.pull_history[PULL_HISTORY_LEN - 1] = sample;
+                    }
+                }
+                let mut down_speed = 0.0;
+                if state.pull_history_len >= 2 {
+                    let newest = state.pull_history[state.pull_history_len - 1];
+                    let mut reference = 0;
+                    for index in (0..state.pull_history_len - 1).rev() {
+                        reference = index;
+                        if newest[0] - state.pull_history[index][0] >= PULL_SPEED_WINDOW_SECONDS {
+                            break;
+                        }
+                    }
+                    let span = newest[0] - state.pull_history[reference][0];
+                    if span >= PULL_MIN_WINDOW_SECONDS {
+                        down_speed = (newest[1] - state.pull_history[reference][1]) / span;
+                    }
+                }
+                let real_pull = down_speed >= PULL_TRIGGER_SPEED_PX_S;
                 if state.armed
                     && down >= PULL_TRIGGER_PX
                     && extension >= PULL_MIN_EXTENSION_PX
@@ -689,7 +708,7 @@ pub(super) unsafe fn update(visible: bool) -> bool {
                 {
                     state.mode = Mode::Retracting;
                     state.armed = false;
-                    state.grab_last_pointer = None;
+                    state.pull_history_len = 0;
                     fired = true;
                 }
             }

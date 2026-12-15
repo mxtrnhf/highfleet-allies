@@ -28,8 +28,8 @@ constraints, with the handle block as the heavy end mass; it is 40% shorter
 than the first version and swings when the map camera pans, settling quickly
 back to its calm hanging state. To fire, grab the handle with the left mouse button and pull it down past
 the trigger distance with a real pull motion: at the travel threshold the pointer
-must still carry downward speed of at least 450 px/s or downward acceleration
-of at least 6500 px/s². Simply dangling the handle or slowly dragging it down
+must still carry downward speed of at least 600 px/s measured over a ~30 ms
+window. Simply dangling the handle or slowly dragging it down
 never trips the lanyard (a plain click does nothing). The handle is grabbable at
 all times while a target is selected; when the target is out of range, the
 fleet's map speed is at or above **100 km/h**, or no valid round plan exists,
@@ -40,10 +40,12 @@ red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's
 CP1251 font, even before firing. Target and round selection still work while
 moving. The lanyard press and release are swallowed at `Input_PushEvent`
 (`0x140173910`) so they never start a map click or drag underneath. Pulling the
-lanyard fires the barrage immediately; the first loud barrage shot injects one
-native-style random-direction `FAST_SHAKE_X/Y` impulse (200 units, the same
-magnitude as native craft takeoff), which `UpdateZoom` decays and
-`Gui_ApplyMapModePanelShake` converts into the same smoothed map/cockpit panel
+lanyard fires the barrage immediately; the first loud barrage shot injects a
+native-style random-direction `FAST_SHAKE_X/Y` impulse (200 units, like native
+craft takeoff) plus a 0.65 s decaying random direction burst (starting at 22%
+of that amplitude) because `SomethingInputTask` runs two `UpdateZoom` decays
+per frame. That burst matches the native takeoff/ground rumble; `UpdateZoom`
+and `Gui_ApplyMapModePanelShake` convert it into the smoothed map/cockpit panel
 shake the game uses for takeoff and explosions. **CANCEL** leaves
 the preview. During a barrage **ABORT** leaves unlaunched rounds in stock.
 
@@ -223,9 +225,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   `rand(500..800)` (50/50); `Body_Explode` (`0x140029b60`) adds a distance/radius-scaled random
   `FAST_SHAKE` plus a radial slow-shake source (`0x148075d00/d04`). `Nuke_Detonate` (kind 4)
   returns from `Body_Explode` before that block and has no direct `FAST_SHAKE` write.
-- CCU now uses that same accumulator for the first loud shelling shot (random angle, impulse 200),
-  instead of a private sine offset; `UpdateZoom` and `Gui_ApplyMapModePanelShake` do the rest, and
-  the hook at `0x14026c89f` records the resulting `MAPMODE_FLEET` offset for the lanyard anchor.
+- CCU now uses that same accumulator for the first loud shelling shot: an initial random-angle
+  200 impulse plus a 0.65 s decaying per-frame random impulse burst (22% scale) to survive the two
+  `UpdateZoom` calls inside `SomethingInputTask` (the single impulse vanished in one frame). The
+  hook at `0x14026c89f` records the resulting `MAPMODE_FLEET` offset for the lanyard anchor.
 
 
 - One barrage runs at a time. Trying to fire from a second fleet's preview

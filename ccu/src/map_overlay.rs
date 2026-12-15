@@ -18,7 +18,11 @@
 
 use std::{
     ffi::{c_char, CStr},
-    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        Mutex,
+    },
+    time::Instant,
 };
 
 use hf_mod_support::gui;
@@ -903,15 +907,22 @@ const FAST_SHAKE_X: usize = 0x1_4807_5cf0;
 const FAST_SHAKE_Y: usize = 0x1_4807_5cf4;
 static NATIVE_FLEET_PANEL_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 
-/// Adds one native-style fast-shake impulse of `strength` in a random direction to the game's
-/// own `FAST_SHAKE_X/Y` accumulator. The game's `UpdateZoom` decay and
-/// `Gui_ApplyMapModePanelShake` then shake the map view, markers and map-mode cockpit panels
-/// exactly as they do for a craft takeoff or explosion.
+#[derive(Clone, Copy)]
+struct NativeShakeBurst {
+    start: Instant,
+    duration: f32,
+    strength: f32,
+}
+
+static NATIVE_SHAKE_BURST: Mutex<Option<NativeShakeBurst>> = Mutex::new(None);
+const NATIVE_SHAKE_BURST_SECONDS: f32 = 0.65;
+const NATIVE_SHAKE_BURST_SCALE: f32 = 0.22;
+
+/// Writes one random-direction impulse to `FAST_SHAKE_X/Y`.
 ///
 /// # Safety
-/// Call on the game thread during the live campaign map; writes only the two fixed 1.163
-/// `FAST_SHAKE` globals after page-checked reads.
-pub(crate) unsafe fn add_cockpit_shake(strength: f32) {
+/// Call on the game thread during the live campaign map; writes only the two fixed 1.163 globals.
+unsafe fn inject_fast_shake(strength: f32) {
     if !strength.is_finite() || strength <= 0.0 {
         return;
     }
@@ -927,6 +938,73 @@ pub(crate) unsafe fn add_cockpit_shake(strength: f32) {
             write_f32(FAST_SHAKE_Y, y + impulse[1]);
         }
     }
+}
+
+/// Adds one native-style fast-shake impulse of `strength` in a random direction to the game's
+/// own `FAST_SHAKE_X/Y` accumulator, and starts a short decaying random-impulse rumble burst like
+/// the native takeoff/exhaust shake so the first shot does not vanish in a single frame (the game
+/// runs two `UpdateZoom` decays per frame). The game's `UpdateZoom` decay and
+/// `Gui_ApplyMapModePanelShake` then shake the map view, markers and map-mode cockpit panels
+/// exactly as they do natively.
+///
+/// # Safety
+/// Call on the game thread during the live campaign map; writes only the two fixed 1.163
+/// `FAST_SHAKE` globals after page-checked reads.
+pub(crate) unsafe fn add_cockpit_shake(strength: f32) {
+    if !strength.is_finite() || strength <= 0.0 {
+        return;
+    }
+    inject_fast_shake(strength);
+    let now = Instant::now();
+    if let Ok(mut burst) = NATIVE_SHAKE_BURST.try_lock() {
+        *burst = Some(NativeShakeBurst {
+            start: now,
+            duration: NATIVE_SHAKE_BURST_SECONDS,
+            strength: strength * NATIVE_SHAKE_BURST_SCALE,
+        });
+    }
+    let after = (
+        rd::<f32>(FAST_SHAKE_X).unwrap_or(f32::NAN),
+        rd::<f32>(FAST_SHAKE_Y).unwrap_or(f32::NAN),
+    );
+    log::info!(
+        "CCU: native FAST_SHAKE impulse {:.0} -> ({:.1}, {:.1}), burst amplitude {:.1} for {:.2}s",
+        strength,
+        after.0,
+        after.1,
+        strength * NATIVE_SHAKE_BURST_SCALE,
+        NATIVE_SHAKE_BURST_SECONDS
+    );
+}
+
+/// Emits the decaying per-frame random impulses of an active native-shake burst.
+///
+/// # Safety
+/// Call on the game thread during the live campaign map.
+unsafe fn advance_cockpit_shake_burst() {
+    if rd::<u8>(CAMPAIGN_MAP).unwrap_or(0) == 0 {
+        if let Ok(mut burst) = NATIVE_SHAKE_BURST.try_lock() {
+            *burst = None;
+        }
+        return;
+    }
+    let sample = {
+        let Ok(mut guard) = NATIVE_SHAKE_BURST.try_lock() else {
+            return;
+        };
+        let Some(burst) = *guard else {
+            return;
+        };
+        let elapsed = burst.start.elapsed().as_secs_f32();
+        if elapsed >= burst.duration {
+            *guard = None;
+            return;
+        }
+        let remaining = (1.0 - elapsed / burst.duration).clamp(0.0, 1.0);
+        let fraction = 0.35 + 0.65 * (crate::time::pick(100) as f32 / 100.0);
+        burst.strength * remaining * fraction
+    };
+    inject_fast_shake(sample);
 }
 
 /// The native panel shake `Gui_ApplyMapModePanelShake` applied to `MAPMODE_FLEET` this frame.
@@ -993,6 +1071,7 @@ unsafe extern "C" fn after_native_panel_shake() {
 /// Called once per game tick. The native children draw themselves; this only keeps the knob
 /// angles, the counter text and the input gates in step.
 pub(crate) unsafe fn tick() {
+    advance_cockpit_shake_burst();
     if !crate::shelling::map_ready() {
         return;
     }

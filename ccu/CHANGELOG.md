@@ -1,3 +1,8 @@
+# 0.4.30
+
+- Fix the lanyard tripping during slow/small drags: replace the noisy per-frame acceleration check with a short time-windowed downward speed measurement (`>= 600 px/s` over ~30 ms) at the travel/extension threshold, so only an actual yank fires.
+- Fix the vanished native shake: `SomethingInputTask` calls `UpdateZoom` twice per frame, so a single 200-unit `FAST_SHAKE` impulse was decayed almost to zero before the panels rendered. The first loud shot now also runs a 0.65 s decaying burst of random-direction `FAST_SHAKE` impulses (starting at 22% of the initial 200 impulse, 35-100% random magnitude each frame), matching the native takeoff rumble, and logs the written `FAST_SHAKE` values.
+
 # 0.4.29
 
 - Require a real pull to fire the lanyard: passing the travel/extension threshold must coincide with downward pointer speed >= 450 px/s or downward acceleration >= 6500 px/s². Slowly dangling or dragging the handle never trips it.
