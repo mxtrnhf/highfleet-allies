@@ -277,15 +277,7 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .map(|_| ())
         .map_err(|error| error.to_string())?;
 
-    // Keep the native map-mode panel shake, then add the CCU firing shake to the live panels.
-    let mut panel_shake = Trampoline::new();
-    panel_shake.absolute_call(GUI_APPLY_PANEL_SHAKE as *const ());
-    panel_shake.absolute_call(after_native_panel_shake as *const ());
-    panel_shake.relative_jump(PANEL_SHAKE_RESUME);
-    session
-        .detour_trampoline(PANEL_SHAKE_CALL_SITE, 5, panel_shake)
-        .map(|_| ())
-        .map_err(|error| error.to_string())
+    Ok(())
 }
 
 /// The return-hook callback. Failures are logged once and never unwind into the game.
@@ -893,13 +885,6 @@ unsafe fn panel_shake() -> [f32; 2] {
     }
 }
 
-/// `UpdateZoom` calls `Gui_ApplyMapModePanelShake` here. The trampoline runs the native body,
-/// then records the applied `MAPMODE_FLEET` offset so seam-drawn UI (the lanyard anchor) follows
-/// the native shake. The native shake itself is driven by the game's `FAST_SHAKE`/`SLOW_SHAKE`
-/// globals, so CCU only injects native impulses there instead of offsetting panels itself.
-const PANEL_SHAKE_CALL_SITE: usize = 0x1_4026_c89f;
-const GUI_APPLY_PANEL_SHAKE: usize = 0x1_4026_41f0;
-const PANEL_SHAKE_RESUME: usize = 0x1_4026_c8a4;
 /// Native screen-shake accumulator (`UpdateZoom` decays it by `x -= x * 1.2` each frame). The
 /// same globals are fed by takeoff, missile launch and `Body_Explode`, and then converted into
 /// map-mode panel motion by `Gui_ApplyMapModePanelShake`.
@@ -920,11 +905,8 @@ const SHAKEN_PANELS: [(&[u8], f32); 9] = [
     (b"MAPMODE_RADIO_HANDSET", 1.0),
 ];
 static NATIVE_FLEET_PANEL_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
-/// Our copy of the native smoothed panel-shake target (`ZOOM*TARGET_SCREEN + 10*FAST_SHAKE`).
-/// The native function also runs, but the CCU call-site callback reapplies the same formula so
-/// the burst shake is guaranteed to move the panels even if the native pass is skipped or only
-/// partially finds its panels.
-static PANEL_SHAKE_CACHE: Mutex<Option<[f32; 2]>> = Mutex::new(None);
+const NATIVE_SHAKE_BURST_SECONDS: f32 = 0.65;
+const NATIVE_SHAKE_BURST_SCALE: f32 = 0.22;
 
 #[derive(Clone, Copy)]
 struct NativeShakeBurst {
@@ -933,20 +915,41 @@ struct NativeShakeBurst {
     strength: f32,
 }
 
-static NATIVE_SHAKE_BURST: Mutex<Option<NativeShakeBurst>> = Mutex::new(None);
-const NATIVE_SHAKE_BURST_SECONDS: f32 = 0.65;
-const NATIVE_SHAKE_BURST_SCALE: f32 = 0.22;
+/// Render-seam simulation of the native map-mode panel shake. It follows the native math exactly:
+/// random `FAST_SHAKE` impulses decay by `x - 1.2x` per frame, `target = ZOOM*TARGET_SCREEN + 10*FAST_SHAKE`,
+/// `cached += 0.1*delta`, panel offset = `delta/sqrt(|delta|) * factor`. Running it at the map frame
+/// seam guarantees the panels are moved before they are drawn and avoids depending on the native
+/// `Gui_ApplyMapModePanelShake` call path.
+struct PanelShakeSim {
+    fast: [f32; 2],
+    cached: Option<[f32; 2]>,
+    burst: Option<NativeShakeBurst>,
+    pending: [f32; 2],
+    last_log: Option<Instant>,
+}
 
-/// Writes one random-direction impulse to `FAST_SHAKE_X/Y`.
+impl PanelShakeSim {
+    const fn new() -> Self {
+        Self {
+            fast: [0.0; 2],
+            cached: None,
+            burst: None,
+            pending: [0.0; 2],
+            last_log: None,
+        }
+    }
+}
+
+static PANEL_SHAKE_SIM: Mutex<PanelShakeSim> = Mutex::new(PanelShakeSim::new());
+
+/// Writes one random-direction impulse to the game's `FAST_SHAKE_X/Y` globals.
 ///
 /// # Safety
 /// Call on the game thread during the live campaign map; writes only the two fixed 1.163 globals.
-unsafe fn inject_fast_shake(strength: f32) {
-    if !strength.is_finite() || strength <= 0.0 {
+unsafe fn inject_fast_shake(impulse: [f32; 2]) {
+    if !impulse.iter().all(|value| value.is_finite()) {
         return;
     }
-    let angle = crate::time::pick(360) as f32 * (std::f32::consts::TAU / 360.0);
-    let impulse = [angle.cos() * strength, angle.sin() * strength];
     if let Some(x) = rd::<f32>(FAST_SHAKE_X) {
         if x.is_finite() {
             write_f32(FAST_SHAKE_X, x + impulse[0]);
@@ -959,12 +962,9 @@ unsafe fn inject_fast_shake(strength: f32) {
     }
 }
 
-/// Adds one native-style fast-shake impulse of `strength` in a random direction to the game's
-/// own `FAST_SHAKE_X/Y` accumulator, and starts a short decaying random-impulse rumble burst like
-/// the native takeoff/exhaust shake so the first shot does not vanish in a single frame (the game
-/// runs two `UpdateZoom` decays per frame). The game's `UpdateZoom` decay and
-/// `Gui_ApplyMapModePanelShake` then shake the map view, markers and map-mode cockpit panels
-/// exactly as they do natively.
+/// Adds one native-style fast-shake impulse of `strength` in a random direction, both to the
+/// game's `FAST_SHAKE_X/Y` globals and to the render-seam panel-shake simulation, and starts a
+/// short decaying random-impulse rumble burst like native takeoff/exhaust shake.
 ///
 /// # Safety
 /// Call on the game thread during the live campaign map; writes only the two fixed 1.163
@@ -973,10 +973,14 @@ pub(crate) unsafe fn add_cockpit_shake(strength: f32) {
     if !strength.is_finite() || strength <= 0.0 {
         return;
     }
-    inject_fast_shake(strength);
+    let angle = crate::time::pick(360) as f32 * (std::f32::consts::TAU / 360.0);
+    let impulse = [angle.cos() * strength, angle.sin() * strength];
+    inject_fast_shake(impulse);
     let now = Instant::now();
-    if let Ok(mut burst) = NATIVE_SHAKE_BURST.try_lock() {
-        *burst = Some(NativeShakeBurst {
+    if let Ok(mut sim) = PANEL_SHAKE_SIM.try_lock() {
+        sim.pending[0] += impulse[0];
+        sim.pending[1] += impulse[1];
+        sim.burst = Some(NativeShakeBurst {
             start: now,
             duration: NATIVE_SHAKE_BURST_SECONDS,
             strength: strength * NATIVE_SHAKE_BURST_SCALE,
@@ -996,36 +1000,6 @@ pub(crate) unsafe fn add_cockpit_shake(strength: f32) {
     );
 }
 
-/// Emits the decaying per-frame random impulses of an active native-shake burst.
-///
-/// # Safety
-/// Call on the game thread during the live campaign map.
-unsafe fn advance_cockpit_shake_burst() {
-    if rd::<u8>(CAMPAIGN_MAP).unwrap_or(0) == 0 {
-        if let Ok(mut burst) = NATIVE_SHAKE_BURST.try_lock() {
-            *burst = None;
-        }
-        return;
-    }
-    let sample = {
-        let Ok(mut guard) = NATIVE_SHAKE_BURST.try_lock() else {
-            return;
-        };
-        let Some(burst) = *guard else {
-            return;
-        };
-        let elapsed = burst.start.elapsed().as_secs_f32();
-        if elapsed >= burst.duration {
-            *guard = None;
-            return;
-        }
-        let remaining = (1.0 - elapsed / burst.duration).clamp(0.0, 1.0);
-        let fraction = 0.35 + 0.65 * (crate::time::pick(100) as f32 / 100.0);
-        burst.strength * remaining * fraction
-    };
-    inject_fast_shake(sample);
-}
-
 /// The native panel shake `Gui_ApplyMapModePanelShake` applied to `MAPMODE_FLEET` this frame.
 pub(crate) fn fleet_panel_native_shake() -> [f32; 2] {
     [
@@ -1034,56 +1008,95 @@ pub(crate) fn fleet_panel_native_shake() -> [f32; 2] {
     ]
 }
 
-/// Runs after `Gui_ApplyMapModePanelShake`: reapplies the native smoothed shake formula from
-/// `FAST_SHAKE_X/Y` to the nine map-mode panels and records the `MAPMODE_FLEET` offset for the
-/// lanyard anchor.
-unsafe extern "C" fn after_native_panel_shake() {
+/// Applies the native map-mode panel shake at the map render seam, before the cockpit panels are
+/// drawn. Called once per rendered campaign frame from `shelling::on_map_frame`.
+///
+/// # Safety
+/// Call on the game thread at the Steam 1.163 map render seam.
+pub(crate) unsafe fn apply_panel_shake_at_render() {
     if rd::<u8>(CAMPAIGN_MAP).unwrap_or(0) == 0 {
+        if let Ok(mut sim) = PANEL_SHAKE_SIM.try_lock() {
+            sim.fast = [0.0; 2];
+            sim.cached = None;
+            sim.burst = None;
+            sim.pending = [0.0; 2];
+        }
         NATIVE_FLEET_PANEL_SHAKE[0].store(0, Relaxed);
         NATIVE_FLEET_PANEL_SHAKE[1].store(0, Relaxed);
-        if let Ok(mut cache) = PANEL_SHAKE_CACHE.try_lock() {
-            *cache = None;
+        return;
+    }
+    let now = Instant::now();
+    let (shake, log) = {
+        let Ok(mut sim) = PANEL_SHAKE_SIM.try_lock() else {
+            return;
+        };
+        if let Some(burst) = sim.burst {
+            let elapsed = burst.start.elapsed().as_secs_f32();
+            if elapsed >= burst.duration {
+                sim.burst = None;
+            } else {
+                let remaining = (1.0 - elapsed / burst.duration).clamp(0.0, 1.0);
+                let fraction = 0.35 + 0.65 * (crate::time::pick(100) as f32 / 100.0);
+                let amplitude = burst.strength * remaining * fraction;
+                let angle = crate::time::pick(360) as f32 * (std::f32::consts::TAU / 360.0);
+                sim.pending[0] += angle.cos() * amplitude;
+                sim.pending[1] += angle.sin() * amplitude;
+            }
         }
-        return;
-    }
-    let Ok(mut cache) = PANEL_SHAKE_CACHE.try_lock() else {
-        return;
+        // Native UpdateZoom decay: FAST_SHAKE -= FAST_SHAKE * 1.2  (i.e. * -0.2).
+        sim.fast[0] = (sim.fast[0] + sim.pending[0]) * -0.2;
+        sim.fast[1] = (sim.fast[1] + sim.pending[1]) * -0.2;
+        sim.pending = [0.0; 2];
+        let zoom = rd::<f32>(MAP_ZOOM_LEVEL).unwrap_or(1.0);
+        let target_x = rd::<f32>(TARGET_SCREEN_X).unwrap_or(0.0);
+        let target_y = rd::<f32>(TARGET_SCREEN_Y).unwrap_or(0.0);
+        if !(zoom.is_finite() && target_x.is_finite() && target_y.is_finite()) {
+            return;
+        }
+        let target = [
+            zoom * target_x + sim.fast[0] * 10.0,
+            zoom * target_y + sim.fast[1] * 10.0,
+        ];
+        let previous = sim.cached.unwrap_or(target);
+        let delta = [target[0] - previous[0], target[1] - previous[1]];
+        sim.cached = Some([previous[0] + delta[0] * 0.1, previous[1] + delta[1] * 0.1]);
+        let length_sq = delta[0] * delta[0] + delta[1] * delta[1];
+        let length = if length_sq > 0.0 {
+            length_sq.sqrt()
+        } else {
+            0.0
+        };
+        let shake = if length.is_finite() && length > 0.0001 {
+            [
+                (delta[0] / length) * length.sqrt(),
+                (delta[1] / length) * length.sqrt(),
+            ]
+        } else {
+            [0.0; 2]
+        };
+        let log = if length > 0.5
+            && sim
+                .last_log
+                .is_none_or(|last| now.duration_since(last).as_millis() >= 200)
+        {
+            sim.last_log = Some(now);
+            Some((sim.fast, delta, shake))
+        } else {
+            None
+        };
+        (shake, log)
     };
-    let zoom = rd::<f32>(MAP_ZOOM_LEVEL).unwrap_or(1.0);
-    let target_x = rd::<f32>(TARGET_SCREEN_X).unwrap_or(0.0);
-    let target_y = rd::<f32>(TARGET_SCREEN_Y).unwrap_or(0.0);
-    let fast_x = rd::<f32>(FAST_SHAKE_X).unwrap_or(0.0);
-    let fast_y = rd::<f32>(FAST_SHAKE_Y).unwrap_or(0.0);
-    if !(zoom.is_finite()
-        && target_x.is_finite()
-        && target_y.is_finite()
-        && fast_x.is_finite()
-        && fast_y.is_finite())
-    {
-        return;
+    if let Some((fast, delta, shake)) = log {
+        log::info!(
+            "CCU: panel shake fast=({:.1},{:.1}) delta=({:.1},{:.1}) vector=({:.1},{:.1})",
+            fast[0],
+            fast[1],
+            delta[0],
+            delta[1],
+            shake[0],
+            shake[1]
+        );
     }
-    let target = [
-        zoom * target_x + fast_x * 10.0,
-        zoom * target_y + fast_y * 10.0,
-    ];
-    let previous = cache.unwrap_or(target);
-    let delta = [target[0] - previous[0], target[1] - previous[1]];
-    *cache = Some([previous[0] + delta[0] * 0.1, previous[1] + delta[1] * 0.1]);
-    let length_sq = delta[0] * delta[0] + delta[1] * delta[1];
-    let length = if length_sq > 0.0 {
-        length_sq.sqrt()
-    } else {
-        0.0
-    };
-    if !length.is_finite() || length <= 0.0001 {
-        return;
-    }
-    // Native `Gui_ApplyMapModePanelShake`: normalize delta, scale by sqrt(length), then apply
-    // the per-panel factor.
-    let shake = [
-        (delta[0] / length) * length.sqrt(),
-        (delta[1] / length) * length.sqrt(),
-    ];
     let Some(head) = rd::<usize>(gui::GUI_LIST) else {
         return;
     };
@@ -1095,6 +1108,7 @@ unsafe extern "C" fn after_native_panel_shake() {
     let Some(mut node) = rd::<usize>(head) else {
         return;
     };
+    let mut fleet_offset = [0.0f32; 2];
     for _ in 0..limit {
         if node == head {
             break;
@@ -1111,42 +1125,27 @@ unsafe extern "C" fn after_native_panel_shake() {
                 .iter()
                 .find(|&&(expected, _)| identifier_is(name, expected))
             {
-                let base_x = rd::<f32>(element + PANEL_BASE_X).unwrap_or(0.0);
-                let base_y = rd::<f32>(element + PANEL_BASE_Y).unwrap_or(0.0);
                 let offset_x = shake[0] * factor;
                 let offset_y = shake[1] * factor;
-                // Add on top of the position the native pass just wrote (which resets to the
-                // panel base each frame); this is the same write path the earlier CCU shake used.
-                if let Some(x) = rd::<f32>(element + POSITION_X) {
-                    if x.is_finite() {
-                        write_f32(element + POSITION_X, x + offset_x);
-                    }
-                }
-                if let Some(y) = rd::<f32>(element + POSITION_Y) {
-                    if y.is_finite() {
-                        write_f32(element + POSITION_Y, y + offset_y);
-                    }
-                }
+                let current_x = rd::<f32>(element + POSITION_X).unwrap_or(0.0);
+                let current_y = rd::<f32>(element + POSITION_Y).unwrap_or(0.0);
+                let base_x = rd::<f32>(element + PANEL_BASE_X)
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(current_x);
+                let base_y = rd::<f32>(element + PANEL_BASE_Y)
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(current_y);
+                write_f32(element + POSITION_X, base_x + offset_x);
+                write_f32(element + POSITION_Y, base_y + offset_y);
                 if panel_name == b"MAPMODE_FLEET" {
-                    let final_x = rd::<f32>(element + POSITION_X).unwrap_or(base_x + offset_x);
-                    let final_y = rd::<f32>(element + POSITION_Y).unwrap_or(base_y + offset_y);
-                    let applied_x = if base_x.is_finite() {
-                        final_x - base_x
-                    } else {
-                        offset_x
-                    };
-                    let applied_y = if base_y.is_finite() {
-                        final_y - base_y
-                    } else {
-                        offset_y
-                    };
-                    NATIVE_FLEET_PANEL_SHAKE[0].store(applied_x.to_bits(), Relaxed);
-                    NATIVE_FLEET_PANEL_SHAKE[1].store(applied_y.to_bits(), Relaxed);
+                    fleet_offset = [offset_x, offset_y];
                 }
             }
         }
         node = next;
     }
+    NATIVE_FLEET_PANEL_SHAKE[0].store(fleet_offset[0].to_bits(), Relaxed);
+    NATIVE_FLEET_PANEL_SHAKE[1].store(fleet_offset[1].to_bits(), Relaxed);
 }
 
 // --- frame update and click ----------------------------------------------------------------
@@ -1154,7 +1153,6 @@ unsafe extern "C" fn after_native_panel_shake() {
 /// Called once per game tick. The native children draw themselves; this only keeps the knob
 /// angles, the counter text and the input gates in step.
 pub(crate) unsafe fn tick() {
-    advance_cockpit_shake_burst();
     if !crate::shelling::map_ready() {
         return;
     }

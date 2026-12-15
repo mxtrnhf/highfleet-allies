@@ -728,6 +728,9 @@ unsafe extern "C" fn on_map_frame() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
+    // Move the map-mode cockpit panels with the native shake simulation before the map scene
+    // draws them later in this frame.
+    crate::map_overlay::apply_panel_shake_at_render();
     // The overlay belongs to the map screen itself, not to the firing plan, so it is drawn
     // before the menu snapshot and independently of whether a fleet is selected. It keeps its own
     // `map_ready` gate, which keeps it off the intro and every other dialogue scene that renders
