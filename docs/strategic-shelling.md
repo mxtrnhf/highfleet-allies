@@ -25,10 +25,10 @@ rounds or the available stock, whichever is lower. Selecting a city drops a
 lanyard handle on a rope from under the fleet/artillery panel; the handle hangs
 as a dotted primitive block-on-rope pendulum and swings when the map camera
 pans. To fire, grab the handle with the left mouse button and pull it down past
-the trigger distance (a plain click does nothing). The handle stays locked
-unless the target is in range and the fleet's map speed is below **100 km/h**;
-pulling with zero rounds or missing stock retracts the lanyard and reports the
-usual plan notice instead of firing. The rope is drawn as short alternating
+the trigger distance (a plain click does nothing). The handle is grabbable at
+all times while a target is selected; when the target is out of range, the
+fleet's map speed is at or above **100 km/h**, or no valid round plan exists,
+pulling does nothing at all—no firing, notice or retract—and releasing returns the handle normally. The rope is drawn as short alternating
 woven segments and reels back up under the panel when the selection is
 cancelled or the barrage starts. While the
 previewed fleet is at or above the limit, the strategic map shows a blinking
@@ -36,8 +36,8 @@ red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's
 CP1251 font, even before firing. Target and round selection still work while
 moving. The lanyard press and release are swallowed at `Input_PushEvent`
 (`0x140173910`) so they never start a map click or drag underneath. Pulling the
-lanyard fires the barrage immediately and plays a small decaying cockpit panel
-shake, repeated at reduced strength for each barrage report. **CANCEL** leaves
+lanyard fires the barrage immediately; a small decaying cockpit panel shake
+plays only on the first loud barrage shot. **CANCEL** leaves
 the preview. During a barrage **ABORT** leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine

@@ -149,8 +149,6 @@ const RIGHT_CANCEL_SWALLOW_MS: u64 = 200;
 const NOTICE_MS: u64 = 2_500;
 /// A moving fleet cannot open a barrage at or above this speed.
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
-/// Cockpit panel shake impulse when the lanyard fires.
-const FIRE_SHAKE_PX: f32 = 5.0;
 /// A barrage whose firing fleet closes to this distance from its target city hands off to the
 /// shelling spectator view immediately. Vanilla fleet encounters trigger at 1.0 km
 /// (`CheckMapMotionEncounter`, called from `UpdateStrategicFleet`); staying outside that radius
@@ -1467,14 +1465,8 @@ pub(crate) unsafe fn tick() {
                 sound::shelling_loud_shot(weight);
                 crate::map_overlay::add_cockpit_shake(4.5);
             }
-            BarrageReport::Opening(weight) => {
-                sound::shelling_opening_shot(weight);
-                crate::map_overlay::add_cockpit_shake(2.4);
-            }
-            BarrageReport::Burst(weight) => {
-                sound::shelling_burst_shot(weight);
-                crate::map_overlay::add_cockpit_shake(1.8);
-            }
+            BarrageReport::Opening(weight) => sound::shelling_opening_shot(weight),
+            BarrageReport::Burst(weight) => sound::shelling_burst_shot(weight),
         }
         let Ok(locked) = MENU.try_lock() else {
             return;
@@ -1533,12 +1525,18 @@ pub(crate) unsafe fn tick() {
     } else {
         0
     };
-    let lanyard_armed = if let (true, Some(fleet), Display::Preview { city, .. }) =
+    let lanyard_armed = if let (true, Some(fleet), Display::Preview { city, rounds }) =
         (previewing, fleet.as_ref(), phase)
     {
+        let rounds = rounds.min(fleet.battery.round_limit(stock));
         let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-        distance <= estimate::range_km()
+        let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+        rounds > 0
             && !too_fast(fleet.speed_mps)
+            && matches!(
+                estimate(distance, rounds, hit_multiplier),
+                Some(Estimate::InRange { .. })
+            )
             && clock.is_finite()
             && hgbb_stock::profile().is_some()
     } else {
@@ -1964,7 +1962,6 @@ unsafe fn fire_from_lanyard() -> bool {
     menu.last_refresh = None;
     lanyard::set_armed(false);
     drop(menu);
-    crate::map_overlay::add_cockpit_shake(FIRE_SHAKE_PX);
     // SAFETY: game-thread callback outside MENU lock; GUI root is live.
     sound::shelling_ranging_shot(weight);
     sound::shelling_windup();

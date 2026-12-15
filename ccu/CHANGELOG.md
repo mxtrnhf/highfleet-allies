@@ -1,3 +1,8 @@
+# 0.4.27
+
+- Keep the lanyard handle grabbable at all times while a target is selected; it always looks ready. When any firing condition is not met (range, speed, rounds or stock), pulling it down past the trigger does nothing (no notice, no firing; release returns the handle normally) instead of locking the handle.
+- Limit the cockpit panel shake to the first loud barrage shot (`SHELLING_LOUD_SHOT`), removing the pull-start and subsequent report shakes.
+
 # 0.4.26
 
 - Fix the lanyard being impossible to grab: accept the handle press from a `GetAsyncKeyState` polling fallback in addition to `Input_PushEvent`, store the press point with the event, and log grab/arm transitions for diagnosis. The handle is now grabbable whenever the selected target is in range and the fleet is below the speed limit; pulling with zero/faulty rounds retracts the lanyard and reports the usual plan notice instead of locking the handle.

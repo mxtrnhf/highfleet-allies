@@ -51,7 +51,6 @@ const ROPE_GRABBED_COLOR: u32 = 0xffffffff;
 const HANDLE_OUTLINE: u32 = 0xff171614;
 const HANDLE_READY: u32 = 0xffd8ceb0;
 const HANDLE_GRABBED: u32 = 0xffffffff;
-const HANDLE_LOCKED: u32 = 0xff77736a;
 const HANDLE_NOTCH: u32 = 0xff35332e;
 const ROPE_SEGMENT_COLORS: [u32; 2] = [0xffc7bda2, 0xffa99f84];
 const ROPE_SEGMENTS: usize = 16;
@@ -417,7 +416,7 @@ pub(super) unsafe fn update(visible: bool) -> bool {
             Mode::Retracting => "retracting",
         };
         match press_point {
-            Some(point) if state.armed && state.mode == Mode::Free => {
+            Some(point) if state.mode == Mode::Free => {
                 let bob = state.bob();
                 state.mode = Mode::Grabbed;
                 state.recovering = false;
@@ -466,7 +465,7 @@ pub(super) unsafe fn update(visible: bool) -> bool {
             }
         }
         Mode::Grabbed => {
-            if !held || !state.armed || pointer.is_none() || !visible {
+            if !held || pointer.is_none() || !visible {
                 state.mode = if visible {
                     Mode::Free
                 } else {
@@ -758,12 +757,11 @@ pub(super) unsafe fn draw() {
         HANDLE_WIDTH + HANDLE_BORDER,
         HANDLE_OUTLINE,
     );
+    let _ = armed;
     let fill = if grabbed {
         HANDLE_GRABBED
-    } else if armed {
-        HANDLE_READY
     } else {
-        HANDLE_LOCKED
+        HANDLE_READY
     };
     visual::screen_line(top, bottom, HANDLE_WIDTH, fill);
     // A couple of grip notches, still primitive strokes until a real texture replaces them.
