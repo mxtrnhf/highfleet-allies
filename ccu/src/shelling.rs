@@ -1830,10 +1830,10 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
     }
     let now = Instant::now();
     if button as u32 == 2 {
-        if menu.selecting() {
-            // Right-click cancels the active artillery target selection like native missile
-            // targeting (`Gui_ResetButtonDefaults`); consume the click so MAP_MAP cannot move
-            // the fleet.
+        if matches!(menu.phase, Phase::PickCity { .. }) {
+            // Right-click while picking a city cancels the artillery target selection like
+            // native missile targeting (`Gui_ResetButtonDefaults`); consume the click so
+            // MAP_MAP cannot move the fleet.
             menu.phase = Phase::Closed;
             menu.speed_warning = None;
             menu.target_selected_at = None;
@@ -1848,6 +1848,8 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         }) {
             return true;
         }
+        // Once a city is selected, the target stays programmed and the map is free again:
+        // let the native right-click move the fleet instead of consuming it.
         return owned;
     }
     if button as u32 != 1 {
@@ -2052,6 +2054,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 city,
             };
             menu.speed_warning = None;
+            menu.right_cancel_at = None;
             menu.target_selected_at = Some(now);
             menu.target_skulls = 1 + pick(2) as u8;
             let initial_tenths =

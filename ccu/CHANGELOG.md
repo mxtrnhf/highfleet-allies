@@ -1,3 +1,7 @@
+# 0.4.22
+
+- Keep the selected artillery target when the player right-clicks the map to move the fleet after picking a city, matching native missile targeting's return to normal map control. Right-click cancel without movement now only applies while still picking the city (`PickCity`), not after the target is programmed.
+
 # 0.4.21
 
 - Fix shells near the tactical frame edges falling almost vertically: edge defenders whose global barrage approach pointed outward had their real-shell spawn clamped to the level arena wall, collapsing the horizontal drift. Edge-target rounds now mirror to the inward approach side (and their cosmetic tracers use the same per-flight bearing), preserving the full angle.

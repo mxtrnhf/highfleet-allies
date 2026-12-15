@@ -227,9 +227,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   `Vec2_WorldToScreen(fleet+0x150, false, 1.0)` (no high-zoom `1.3` divisor and no
   fisheye mapping, matching vanilla at every zoom level), while its tip is the raw
   cursor screen position, keeping the arrow tip on the cursor. The arrow uses a
-  1 px stroke like native `MISSILE_MARK`. Right-clicking while target selection is
-  active closes the selection and consumes the click (plus a paired event within
-  200 ms) so the native `MAP_MAP` right-click cannot move the fleet. The range
+  1 px stroke like native `MISSILE_MARK`. Right-clicking while still picking a
+  city closes the selection and consumes the click (plus a paired event within
+  200 ms) so the native `MAP_MAP` right-click cannot move the fleet. After a
+  city is selected, the target stays programmed and the map is free again: a
+  right-click moves the fleet normally without dropping the artillery
+  selection. The range
   ring origin mirrors the native `displayLables` range circles: the escadra's
   logical map anchor (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the
   current zoom divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius
