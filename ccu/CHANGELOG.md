@@ -1,3 +1,9 @@
+# 0.4.23
+
+- Keep the 1 px targeting arrow from the firing fleet to the selected target city after a city is chosen (not just while picking with the cursor).
+- Enforce a 1-second minimum cooldown between accepted `EST.HIT` re-renders, so close-range movement cannot make the numeric field blink/retype rapidly.
+- Show the blinking red `СБРОСЬ СКОРОСТЬ` warning above the target card whenever the previewed fleet is at or above the firing speed limit, before FIRE is pressed as well as after a refused FIRE.
+
 # 0.4.22
 
 - Keep the selected artillery target when the player right-clicks the map to move the fleet after picking a city, matching native missile targeting's return to normal map control. Right-click cancel without movement now only applies while still picking the city (`PickCity`), not after the target is programmed.

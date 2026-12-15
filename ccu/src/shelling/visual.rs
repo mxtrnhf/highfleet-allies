@@ -1174,8 +1174,21 @@ pub(super) unsafe fn ring_contains(centre: [f32; 2], radius: f32, point: [f32; 2
 /// Call on the Steam 1.163 campaign render seam with `fleet` a live escadra revalidated in this
 /// callback.
 pub(super) unsafe fn native_arrow_origin(fleet: usize) -> Option<[f32; 2]> {
-    let mut point = rd::<[f32; 2]>(fleet + FLEET_POSITION)
+    let point = rd::<[f32; 2]>(fleet + FLEET_POSITION)
         .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
+    native_arrow_projection(point)
+}
+
+/// Raw post-`ps_main` screen projection used by the targeting arrow (divisor `1.0`), also used
+/// for a selected target city so the ship-to-city arrow shares the fleet origin's projection.
+///
+/// # Safety
+/// Call on the Steam 1.163 campaign render seam; the projection takes only the mod-owned point.
+pub(super) unsafe fn native_arrow_projection(point: [f32; 2]) -> Option<[f32; 2]> {
+    if !point.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let mut point = point;
     let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
         std::mem::transmute(WORLD_TO_SCREEN);
     project(&mut point, false, 1.0);
@@ -1209,7 +1222,21 @@ pub(super) unsafe fn draw_targeting_arrow(origin: [f32; 2]) {
     let Some(tip) = cursor_tip() else {
         return;
     };
+    draw_arrow(origin, tip);
+}
 
+/// Draws the same 1 px ship arrow to an explicit tip, e.g. a selected target city.
+///
+/// # Safety
+/// Call only at the post-`ps_main` map seam with finite screen-space points.
+pub(super) unsafe fn draw_arrow(origin: [f32; 2], tip: [f32; 2]) {
+    if !origin
+        .iter()
+        .chain(tip.iter())
+        .all(|value| value.is_finite())
+    {
+        return;
+    }
     let dx = tip[0] - origin[0];
     let dy = tip[1] - origin[1];
     let length = dx.hypot(dy);

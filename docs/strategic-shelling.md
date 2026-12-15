@@ -23,9 +23,10 @@ gun, click **SHELLING**, then left-click a visible city marker. Set the round
 count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 100
 rounds or the available stock, whichever is lower. **FIRE** starts the barrage
 only while the fleet's map speed is below **100 km/h**; at or above the limit
-the press is refused, the panel reports `TOO FAST TO SHELL`, and the strategic
-map shows a blinking red `СБРОСЬ СКОРОСТЬ` centered above the target card in
-the game's `vcr_16` CP1251 font while the fleet stays fast. Target and round selection
+the press is refused and the panel reports `TOO FAST TO SHELL`. While the
+previewed fleet is at or above the limit, the strategic map shows a blinking
+red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's `vcr_16`
+CP1251 font, even before FIRE is pressed. Target and round selection
 still work while moving. **CANCEL** leaves the preview. During a barrage
 **ABORT** leaves unlaunched rounds in stock.
 
@@ -226,7 +227,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   Its origin is the exact native arrow projection
   `Vec2_WorldToScreen(fleet+0x150, false, 1.0)` (no high-zoom `1.3` divisor and no
   fisheye mapping, matching vanilla at every zoom level), while its tip is the raw
-  cursor screen position, keeping the arrow tip on the cursor. The arrow uses a
+  cursor screen position while picking a city. Once a city is selected, the same
+  arrow stays drawn from the fleet to that city's raw projected position. The arrow uses a
   1 px stroke like native `MISSILE_MARK`. Right-clicking while still picking a
   city closes the selection and consumes the click (plus a paired event within
   200 ms) so the native `MAP_MAP` right-click cannot move the fleet. After a
@@ -247,7 +249,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   The estimate is one-decimal expected hits for the planned rounds and live firing solution;
   its displayed value is held while the shell count is being adjusted and for 0.9 s after the
   last wheel/button adjustment, then updates only when the new estimate differs from the shown
-  value by a fresh random 1.1–2.4-hit deadband. Accepted updates erase the old number in one
+  value by a fresh random 1.1–2.4-hit deadband and at least 1 s has passed since the previous
+  accepted render. Accepted updates erase the old number in one
   frame and type the new digits in one character at a time at the card's 55 ms typewriter pace.
   Only the numeric field is rebuilt, so the border does not regrow, the static labels do not
   retype, and the face count stays fixed for that target selection.

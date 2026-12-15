@@ -136,6 +136,10 @@ const TARGET_ESTIMATE_SETTLE: WallDuration = WallDuration::from_millis(900);
 /// Random deadband for `EST.HIT` updates, in tenths of a hit: 11..=24 = 1.1..=2.4 hits.
 const TARGET_ESTIMATE_MIN_TENTHS: u32 = 11;
 const TARGET_ESTIMATE_THRESHOLD_CHOICES: usize = 14;
+/// Minimum wall-clock interval between accepted `EST.HIT` re-renders. The deadband and settle
+/// delay may push updates later, but close-range movement must not turn the digits into a
+/// rapidly retyping/blinking field.
+const TARGET_ESTIMATE_RERENDER_COOLDOWN: WallDuration = WallDuration::from_millis(1000);
 /// How often the contact lamp rescans the map cities; independent of the shelling menu.
 const LAMP_REFRESH_MS: u64 = 100;
 const CLICK_DEBOUNCE_MS: u64 = 120;
@@ -199,6 +203,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     target_estimate_tenths: 0,
     target_estimate_threshold_tenths: TARGET_ESTIMATE_MIN_TENTHS,
     target_estimate_retyped_at: None,
+    target_estimate_updated_at: None,
     target_adjust_at: None,
 });
 
@@ -414,6 +419,9 @@ struct Menu {
     /// Instant the current numeric value started retyping from scratch after an accepted
     /// update; the old value is erased in one frame and the new digits appear one by one.
     target_estimate_retyped_at: Option<Instant>,
+    /// Wall-clock instant of the last accepted `EST.HIT` render (or target selection). The next
+    /// re-render cannot start until [`TARGET_ESTIMATE_RERENDER_COOLDOWN`] has elapsed.
+    target_estimate_updated_at: Option<Instant>,
     /// Wall-clock instant of the most recent shell-count adjustment; `EST.HIT` holds until
     /// [`TARGET_ESTIMATE_SETTLE`] has passed without another touch.
     target_adjust_at: Option<Instant>,
@@ -748,6 +756,7 @@ unsafe extern "C" fn on_map_frame() {
                     menu.target_estimate_tenths,
                     menu.target_estimate_threshold_tenths,
                     menu.target_estimate_retyped_at,
+                    menu.target_estimate_updated_at,
                     menu.target_adjust_at,
                 )
             }),
@@ -805,6 +814,7 @@ unsafe extern "C" fn on_map_frame() {
             mut displayed_tenths,
             threshold_tenths,
             retyped_at,
+            updated_at,
             adjusted_at,
         )),
     ) = (selected_fleet, target_card)
@@ -813,8 +823,11 @@ unsafe extern "C" fn on_map_frame() {
         let now = Instant::now();
         let settled = adjusted_at
             .is_none_or(|at| now.saturating_duration_since(at) >= TARGET_ESTIMATE_SETTLE);
+        let cooldown_ready = updated_at.is_none_or(|at| {
+            now.saturating_duration_since(at) >= TARGET_ESTIMATE_RERENDER_COOLDOWN
+        });
         let mut retyped_at = retyped_at;
-        if settled && candidate.abs_diff(displayed_tenths) >= threshold_tenths {
+        if settled && cooldown_ready && candidate.abs_diff(displayed_tenths) >= threshold_tenths {
             if let Ok(mut menu) = MENU.try_lock() {
                 if matches!(menu.phase, Phase::Preview { city: current, .. } if current == city)
                     && menu.target_selected_at == Some(selected_at)
@@ -822,6 +835,7 @@ unsafe extern "C" fn on_map_frame() {
                     menu.target_estimate_tenths = candidate;
                     menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();
                     menu.target_estimate_retyped_at = Some(now);
+                    menu.target_estimate_updated_at = Some(now);
                     displayed_tenths = candidate;
                     retyped_at = Some(now);
                 }
@@ -851,25 +865,29 @@ unsafe extern "C" fn on_map_overlay_post() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
-    let picking_fleet = {
+    let arrow = {
         let Ok(menu) = MENU.try_lock() else {
             return;
         };
         match menu.phase {
-            Phase::PickCity { fleet } => Some(fleet),
+            Phase::PickCity { fleet } => Some((fleet, None)),
+            Phase::Preview { fleet, city } => Some((fleet, Some(city))),
             _ => None,
         }
     };
-    let Some(fleet) = picking_fleet
-        .filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0)
-        .and_then(|fleet| live_fleet(fleet))
+    let Some((fleet, target_city)) = arrow
+        .filter(|(fleet, _)| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0)
+        .and_then(|(fleet, city)| live_fleet(fleet).map(|live| (live, city)))
     else {
         return;
     };
     let Some(origin) = visual::native_arrow_origin(fleet) else {
         return;
     };
-    visual::draw_targeting_arrow(origin);
+    match target_city.and_then(|city| visual::native_arrow_projection(city)) {
+        Some(tip) => visual::draw_arrow(origin, tip),
+        None => visual::draw_targeting_arrow(origin),
+    }
 }
 
 /// The current profile's bounded fleet pointer slot range.
@@ -1450,10 +1468,13 @@ pub(crate) unsafe fn tick() {
     let still_too_fast = fleet
         .as_ref()
         .is_some_and(|fleet| too_fast(fleet.speed_mps));
-    if menu.speed_warning.is_some_and(|city| {
-        !still_too_fast
-            || !matches!(menu.phase, Phase::Preview { city: target, .. } if target == city)
-    }) {
+    let preview_city = match menu.phase {
+        Phase::Preview { city, .. } => Some(city),
+        _ => None,
+    };
+    if still_too_fast && preview_city.is_some() {
+        menu.speed_warning = preview_city;
+    } else {
         menu.speed_warning = None;
     }
     let selected_barrage = menu.barrage.as_ref().filter(|barrage| {
@@ -2053,7 +2074,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 fleet: fleet.identity,
                 city,
             };
-            menu.speed_warning = None;
+            menu.speed_warning = too_fast(fleet.speed_mps).then_some(city);
             menu.right_cancel_at = None;
             menu.target_selected_at = Some(now);
             menu.target_skulls = 1 + pick(2) as u8;
@@ -2062,6 +2083,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.target_estimate_tenths = initial_tenths;
             menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();
             menu.target_estimate_retyped_at = None;
+            menu.target_estimate_updated_at = Some(now);
             menu.target_adjust_at = None;
         }
     }
