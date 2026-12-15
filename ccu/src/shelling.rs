@@ -1464,10 +1464,7 @@ pub(crate) unsafe fn tick() {
         drop(menu);
         // SAFETY: live map GUI; no MENU lock is held across the native sound call.
         match report {
-            BarrageReport::Loud(weight) => {
-                sound::shelling_loud_shot(weight);
-                crate::map_overlay::add_cockpit_shake(200.0);
-            }
+            BarrageReport::Loud(weight) => sound::shelling_loud_shot(weight),
             BarrageReport::Opening(weight) => sound::shelling_opening_shot(weight),
             BarrageReport::Burst(weight) => sound::shelling_burst_shot(weight),
         }
@@ -1965,6 +1962,8 @@ unsafe fn fire_from_lanyard() -> bool {
     menu.last_refresh = None;
     lanyard::set_armed(false);
     drop(menu);
+    // Shake immediately on the pull that starts the barrage, not on the later sound report.
+    crate::map_overlay::add_cockpit_shake(200.0);
     // SAFETY: game-thread callback outside MENU lock; GUI root is live.
     sound::shelling_ranging_shot(weight);
     sound::shelling_windup();

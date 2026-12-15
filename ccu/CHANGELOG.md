@@ -1,3 +1,7 @@
+# 0.4.34
+
+- Trigger the native-style cockpit shake immediately when the lanyard is pulled and the barrage starts, instead of waiting for the first loud report 1.5 s later.
+
 # 0.4.33
 
 - Apply the native-style panel shake at the map render seam (`on_map_frame`, before the cockpit panels are drawn) with a private simulation of the native `FAST_SHAKE` decay and `Gui_ApplyMapModePanelShake` smoothing formula, writing the nine panel positions directly. This removes the dependency on the `UpdateZoom` -> `Gui_ApplyMapModePanelShake` call path that was producing no visible panel motion, while still injecting the same pulse into the game's `FAST_SHAKE_X/Y` globals for the native world shake. Logs the computed shake vector (`CCU: panel shake ...`) while the burst is active.

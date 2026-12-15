@@ -40,7 +40,7 @@ red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's
 CP1251 font, even before firing. Target and round selection still work while
 moving. The lanyard press and release are swallowed at `Input_PushEvent`
 (`0x140173910`) so they never start a map click or drag underneath. Pulling the
-lanyard fires the barrage immediately; the first loud barrage shot injects a
+lanyard fires the barrage immediately; pulling the lanyard immediately injects a
 native-style random-direction `FAST_SHAKE_X/Y` impulse (200 units, like native
 craft takeoff) plus a 0.65 s decaying random direction burst (starting at 22%
 of that amplitude) because `SomethingInputTask` runs two `UpdateZoom` decays
@@ -225,8 +225,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   `rand(500..800)` (50/50); `Body_Explode` (`0x140029b60`) adds a distance/radius-scaled random
   `FAST_SHAKE` plus a radial slow-shake source (`0x148075d00/d04`). `Nuke_Detonate` (kind 4)
   returns from `Body_Explode` before that block and has no direct `FAST_SHAKE` write.
-- CCU now injects the same accumulator (`FAST_SHAKE_X/Y`) for the first loud shot (initial
-  random-angle 200 impulse plus a 0.65 s decaying per-frame random impulse burst at 22% scale) and
+- CCU now injects the same accumulator (`FAST_SHAKE_X/Y`) immediately when the lanyard is pulled
+  (initial random-angle 200 impulse plus a 0.65 s decaying per-frame random impulse burst at 22% scale) and
   runs a private simulation of the native panel-shake math at the map render seam
   (`shelling::on_map_frame`): `target = ZOOM*TARGET_SCREEN + 10*FAST_SHAKE`, `cached += 0.1*delta`,
   offset = `delta/sqrt(|delta|) * factor`, applied directly to the nine panel positions before
