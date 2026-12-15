@@ -149,6 +149,10 @@ const RIGHT_CANCEL_SWALLOW_MS: u64 = 200;
 const NOTICE_MS: u64 = 2_500;
 /// A moving fleet cannot open a barrage at or above this speed.
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
+/// At this many launched shells the target city retaliates with a native service-denial action.
+const CITY_EVENT_ROUNDS: u32 = 1000;
+/// Native city denial effects available in Steam 1.163 (`NO_REFUEL` does not exist).
+const CITY_EVENT_EFFECTS: [&CStr; 2] = [c"no_shipworks", c"no_supplies"];
 /// A barrage whose firing fleet closes to this distance from its target city hands off to the
 /// shelling spectator view immediately. Vanilla fleet encounters trigger at 1.0 km
 /// (`CheckMapMotionEncounter`, called from `UpdateStrategicFleet`); staying outside that radius
@@ -345,6 +349,8 @@ struct Barrage {
     /// Fire-control multiplier fixed when the order is given; the tactical raid resolves its
     /// per-ship chances with the same value.
     hit_multiplier: f64,
+    /// Whether this barrage has already fired its 1000-round city denial event.
+    city_event_triggered: bool,
     /// Firing fleet speed in km/h fixed when the order is given; the hit model divides accuracy
     /// by `clamp(speed, 1, 100)` via a `4 / speed` factor.
     speed_kmh: f64,
@@ -536,6 +542,49 @@ unsafe fn profile_locations() -> Option<Range<usize>> {
         && bytes / size_of::<usize>() <= MAX_PROFILE_LOCATIONS
         && (bytes == 0 || readable_span(begin, bytes)))
     .then_some(begin..end)
+}
+
+/// The profile Location at `city`, or `None` if it is no longer in the live city list.
+///
+/// # Safety
+/// Call on the game thread during the live strategic map.
+unsafe fn city_location(city: [f32; 2]) -> Option<usize> {
+    let locations = profile_locations()?;
+    for slot in locations.step_by(size_of::<usize>()) {
+        let location: usize = read(slot);
+        if !plausible(location)
+            || !readable_span(location, MAP_POSITION + size_of::<[f32; 2]>())
+            || read::<u16>(location + NODE_CODE) != LOCATION_CLASS
+        {
+            continue;
+        }
+        let position: [f32; 2] = read(location + MAP_POSITION);
+        if position.iter().all(|value| value.is_finite())
+            && (position[0] - city[0]).abs() <= 0.01
+            && (position[1] - city[1]).abs() <= 0.01
+        {
+            return Some(location);
+        }
+    }
+    None
+}
+
+/// Fires the 1000-launched-shell city denial event through hf_events on the target city.
+///
+/// # Safety
+/// Call on the game thread with `city` the target coordinates captured by the barrage.
+unsafe fn trigger_city_event(city: [f32; 2]) {
+    let Some(location) = city_location(city) else {
+        log::warn!("CCU: city event skipped: no live Location at {city:?}");
+        return;
+    };
+    let effect = CITY_EVENT_EFFECTS[pick(CITY_EVENT_EFFECTS.len())];
+    let applied = crate::hf_events::apply_city_effect(location, effect);
+    log::info!(
+        "CCU: city event at {city:?} after {CITY_EVENT_ROUNDS} launched shells: `{}` {}",
+        effect.to_string_lossy(),
+        if applied { "applied" } else { "not applied" }
+    );
 }
 
 /// Whether any profile city is within 100 km and scanned by the selected fleet's ground-mode FCR.
@@ -791,7 +840,11 @@ unsafe extern "C" fn on_map_frame() {
                     (
                         city,
                         selected_at,
-                        menu.target_skulls,
+                        if menu.planned >= CITY_EVENT_ROUNDS {
+                            menu.target_skulls
+                        } else {
+                            0
+                        },
                         menu.planned,
                         menu.target_estimate_tenths,
                         menu.target_estimate_threshold_tenths,
@@ -1043,6 +1096,10 @@ unsafe fn charge_launched(barrage: &mut Barrage, clock: f64) -> bool {
         return false;
     }
     barrage.spent_rounds = launched;
+    if !barrage.city_event_triggered && barrage.spent_rounds >= CITY_EVENT_ROUNDS {
+        barrage.city_event_triggered = true;
+        trigger_city_event(barrage.city);
+    }
     true
 }
 
@@ -2029,6 +2086,7 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
         spent_rounds: 0,
         distance_km: distance,
         hit_multiplier,
+        city_event_triggered: false,
         speed_kmh: firing_speed_kmh,
         hit_chance,
         effective_hits: 0,

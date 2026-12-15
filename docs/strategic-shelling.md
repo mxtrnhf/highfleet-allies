@@ -253,6 +253,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   the firing order. Leaving the spectator view through the title screen/save load
   skips the native return callback, so the strategic-map tick clears any raid state
   still marked active before a later close-range handoff.
+- When a barrage has launched **1000** rounds, the target city triggers one random
+  native denial event through `hf_events`: shipworks (`NO_SHIPWORKS`) or the
+  supplies shop (`NO_SUPPLIES`). The action persists on that city's `Location`
+  (`m_shipworks` / `m_supplies`) and removes the matching landing-hub button when
+  it is the current city. Steam 1.163 has no native refuel-denial action, so
+  refuel is not offered by the random event.
 - An active barrage aborts immediately if the firing fleet's map speed reaches
   100 km/h again; **АРТ.УДАР** pressed while the barrage is under way and
   **ABORT** do the same. Interrupting stops future launches and leaves unlaunched
@@ -304,9 +310,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   projected by the same divisor. Text is the target terminal card beside the selected
   city plus the blinking red speed-limit warning centered above the card. The target card is
   visible only at the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`): a
-  white border-only empty rectangle (160 x 60 px, placed 38 px from the city centre) grows from its centre in five discrete
+  white border-only empty rectangle (150 x 60 px, placed 38 px from the city centre) grows from its centre in five discrete
   terminal-like steps over 0.325 s, then types `EST.HIT:<decimal>` and `CIV.DMG:` with one or
-  two random `Midground2` `sign_angry` sad-face icons, one character cell every 55 ms in
+  two random `Midground2` `sign_angry` sad-face icons only while at least 1000 shells are
+  selected (below that the `CIV.DMG:` label stays empty), one character cell every 55 ms in
   `vcr_14`. The card's animation clock only advances while the two closest zoom levels are
   active, so selecting a city while zoomed out starts the build only once the player zooms in.
   The estimate is one-decimal expected hits for the planned rounds and live firing solution;

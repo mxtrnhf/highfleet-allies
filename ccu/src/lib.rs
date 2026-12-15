@@ -12,6 +12,7 @@ use hf_mod_support::{
     time,
 };
 
+mod hf_events;
 mod hgbb_media;
 mod hgbb_stock;
 mod map_overlay;

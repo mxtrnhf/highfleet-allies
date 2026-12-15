@@ -1,3 +1,9 @@
+# 0.4.42
+
+- Narrow the target tooltip card slightly (160 -> 150 px).
+- Show the `CIV.DMG` sad faces only while at least 1000 shells are selected; below that the card keeps the label with no faces.
+- When a barrage reaches 1000 launched shells, apply one random native city denial effect to the target city through `hf_events`: deny shipworks (`NO_SHIPWORKS`) or deny the supplies shop (`NO_SUPPLIES`). Steam 1.163 has no native refuel-denial action, so refuel is not part of the random event.
+
 # 0.4.41
 
 - Halve the shelling hit-model balance coefficient from 0.02 to 0.01.

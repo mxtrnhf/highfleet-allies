@@ -125,7 +125,7 @@ const SCREEN_HEIGHT: f32 = 1080.0;
 /// discrete terminal-like steps, then reveals the `EST.HIT` / `CIV.DMG` lines one character
 /// at a time. Its animation clock only advances while the card is visible (the two closest
 /// map zoom levels), so selecting a city while zoomed out does not start the build early.
-const TARGET_CARD_WIDTH: f32 = 160.0;
+const TARGET_CARD_WIDTH: f32 = 150.0;
 const TARGET_CARD_HEIGHT: f32 = 60.0;
 const TARGET_CARD_GAP: f32 = 38.0;
 const TARGET_CARD_MARGIN: f32 = 8.0;
@@ -987,9 +987,10 @@ fn expected_hits_digits(tenths: u32, buffer: &mut [u8; 8]) -> &[u8] {
 /// then types `EST.HIT:<decimal>` and `CIV.DMG: <sad faces>` one cell at a time. The animation
 /// clock only advances while the card is visible; a later change to the estimate only changes
 /// the numeric field: the border does not regrow, the static labels do not retype, and the
-/// random face count stays fixed for the selection. Because this is the immediate-mode map
-/// seam, all visible primitives are resubmitted each frame, but only the estimate string is
-/// rebuilt from the live firing solution.
+/// random face count stays fixed for the selection. The caller passes zero faces until at least
+/// 1000 shells are selected. Because this is the immediate-mode map seam, all visible primitives
+/// are resubmitted each frame, but only the estimate string is rebuilt from the live firing
+/// solution.
 ///
 /// # Safety
 /// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
