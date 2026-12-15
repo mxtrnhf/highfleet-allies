@@ -1,3 +1,8 @@
+# 0.4.14
+
+- Shorten the `EST.HIT` shell-adjustment settle delay from 1.5 s to 0.9 s.
+- Make accepted `EST.HIT` re-renders gradual: after the deadband check accepts a new estimate, step the displayed tenths toward it in discrete 40 ms ticks (up to 16 steps) instead of jumping straight to the new value.
+
 # 0.4.13
 
 - Thin the strategic-map artillery range circle from a 5 px stroke to a 2 px stroke.

@@ -222,11 +222,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   `vcr_14`. The card's animation clock only advances while the two closest zoom levels are
   active, so selecting a city while zoomed out starts the build only once the player zooms in.
   The estimate is one-decimal expected hits for the planned rounds and live firing solution;
-  its displayed value is held while the shell count is being adjusted and for 1.5 s after the
+  its displayed value is held while the shell count is being adjusted and for 0.9 s after the
   last wheel/button adjustment, then updates only when the new estimate differs from the shown
-  value by a fresh random 1.1–2.4-hit deadband. When it changes only the numeric field is
-  rebuilt, so the border does not regrow, the static labels do not retype, and the face count
-  stays fixed for that target selection.
+  value by a fresh random 1.1–2.4-hit deadband. Accepted updates step the displayed tenths
+  toward the new estimate in discrete 40 ms ticks (up to 16 steps) rather than jumping. Only
+  the numeric field is rebuilt, so the border does not regrow, the static labels do not retype,
+  and the face count stays fixed for that target selection.
   Each visible shell is one filled disc — a dot — drawn as two
   concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
   the strokes close into a small disc; a single wide stroke over the primitive's
