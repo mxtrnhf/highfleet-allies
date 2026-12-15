@@ -756,7 +756,7 @@ pub(super) unsafe fn world_line(from: [f32; 2], to: [f32; 2], width: f32, color:
 
 /// Submits one native screen-space line into the same pre-fisheye batch the targeting arrow
 /// uses. The endpoints are already the map's projected screen coordinates.
-unsafe fn screen_line(from: [f32; 2], to: [f32; 2], width: f32, color: u32) {
+pub(super) unsafe fn screen_line(from: [f32; 2], to: [f32; 2], width: f32, color: u32) {
     let draw: DrawWorldLineFn = std::mem::transmute(DRAW_WORLD_LINE);
     draw(from.into(), to.into(), width, color, 0, 1, 0.0, 1, 0.0);
 }

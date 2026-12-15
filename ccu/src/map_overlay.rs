@@ -18,7 +18,11 @@
 
 use std::{
     ffi::{c_char, CStr},
-    sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
+    sync::{
+        atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed},
+        Mutex,
+    },
+    time::Instant,
 };
 
 use hf_mod_support::gui;
@@ -176,6 +180,8 @@ const CCU_COUNT: &CStr = c"CCU_COUNT";
 const PRELANDING_NAMES: [&[u8]; 2] = [b"PRELANDING_TXT", b"PRELANDING_OK"];
 const BLACK_OVERLAY_SINGLETON: usize = 0x1_43a1_3b08;
 const MAP_TARGET_TOOL: usize = 0x1_47fc_6fd7;
+/// `CAMPAIGN_MAP` (`0x147fc6fd0`): the strategic map is up.
+const CAMPAIGN_MAP: usize = 0x1_47fc_6fd0;
 
 /// Whether the landing ship-selection screen is up.
 static PRELANDING_UP: AtomicBool = AtomicBool::new(false);
@@ -268,6 +274,16 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     wheel.relative_jump(GUI_WHEEL_RESUME);
     session
         .detour_trampoline(GUI_WHEEL_HOOK, GUI_WHEEL_HOOK_SIZE, wheel)
+        .map(|_| ())
+        .map_err(|error| error.to_string())?;
+
+    // Keep the native map-mode panel shake, then add the CCU firing shake to the live panels.
+    let mut panel_shake = Trampoline::new();
+    panel_shake.absolute_call(GUI_APPLY_PANEL_SHAKE as *const ());
+    panel_shake.absolute_call(after_native_panel_shake as *const ());
+    panel_shake.relative_jump(PANEL_SHAKE_RESUME);
+    session
+        .detour_trampoline(PANEL_SHAKE_CALL_SITE, 5, panel_shake)
         .map(|_| ())
         .map_err(|error| error.to_string())
 }
@@ -877,11 +893,185 @@ unsafe fn panel_shake() -> [f32; 2] {
     }
 }
 
+/// `UpdateZoom` calls `Gui_ApplyMapModePanelShake` here. The call site is a plain relative call;
+/// the trampoline runs the native body and then adds the CCU firing shake to the same panels.
+const PANEL_SHAKE_CALL_SITE: usize = 0x1_4026_c89f;
+const GUI_APPLY_PANEL_SHAKE: usize = 0x1_4026_41f0;
+const PANEL_SHAKE_RESUME: usize = 0x1_4026_c8a4;
+/// The nine panels `Gui_ApplyMapModePanelShake` moves (with their individual factors).
+const SHAKEN_PANELS: [&[u8]; 9] = [
+    b"MAPMODE_RADAR_PNL",
+    b"MAPMODE_IRST",
+    b"MAPMODE_ELINT_PNL",
+    b"MAPMODE_FLEET",
+    b"MAPMODE_CARGO_PANEL",
+    b"MAPMODE_INSTRUMENTS",
+    b"MAPMODE_WIRES",
+    b"MAPMODE_CARGO_OVER",
+    b"MAPMODE_RADIO_HANDSET",
+];
+const MAX_COCKPIT_SHAKE_PX: f32 = 7.0;
+const COCKPIT_SHAKE_DECAY: f32 = 9.0;
+const COCKPIT_SHAKE_FREQ_X: f32 = 19.0;
+const COCKPIT_SHAKE_FREQ_Y: f32 = 15.0;
+
+struct CockpitShake {
+    amplitude: f32,
+    elapsed: f32,
+    phase: f32,
+    last_tick: Option<Instant>,
+}
+
+impl CockpitShake {
+    const fn new() -> Self {
+        Self {
+            amplitude: 0.0,
+            elapsed: 0.0,
+            phase: 0.0,
+            last_tick: None,
+        }
+    }
+}
+
+static COCKPIT_SHAKE: Mutex<CockpitShake> = Mutex::new(CockpitShake::new());
+static COCKPIT_SHAKE_OFFSET: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+static NATIVE_FLEET_PANEL_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+
+/// Adds a decaying screen-space shake impulse, in pixels, to the cockpit panels and lanyard.
+pub(crate) fn add_cockpit_shake(strength: f32) {
+    if !strength.is_finite() || strength <= 0.0 {
+        return;
+    }
+    if let Ok(mut shake) = COCKPIT_SHAKE.try_lock() {
+        shake.amplitude = (shake.amplitude + strength).min(MAX_COCKPIT_SHAKE_PX);
+        shake.phase = (shake.phase + 1.37) % std::f32::consts::TAU;
+    }
+}
+
+/// The current cockpit firing-shake offset in 1920x1080 top-left pixel space.
+pub(crate) fn cockpit_shake_offset() -> [f32; 2] {
+    [
+        f32::from_bits(COCKPIT_SHAKE_OFFSET[0].load(Relaxed)),
+        f32::from_bits(COCKPIT_SHAKE_OFFSET[1].load(Relaxed)),
+    ]
+}
+
+/// The native panel shake `Gui_ApplyMapModePanelShake` applied to `MAPMODE_FLEET` this frame,
+/// without the CCU firing-shake extra.
+pub(crate) fn fleet_panel_native_shake() -> [f32; 2] {
+    [
+        f32::from_bits(NATIVE_FLEET_PANEL_SHAKE[0].load(Relaxed)),
+        f32::from_bits(NATIVE_FLEET_PANEL_SHAKE[1].load(Relaxed)),
+    ]
+}
+
+/// Advances the decaying firing shake. Called once per game tick before rendering.
+unsafe fn update_cockpit_shake() {
+    let now = Instant::now();
+    let Ok(mut shake) = COCKPIT_SHAKE.try_lock() else {
+        return;
+    };
+    let dt = shake.last_tick.map_or(0.0, |last| {
+        now.saturating_duration_since(last).as_secs_f32().min(0.05)
+    });
+    shake.last_tick = Some(now);
+    if dt > 0.0 {
+        shake.elapsed += dt;
+        shake.amplitude *= (-COCKPIT_SHAKE_DECAY * dt).exp();
+        if shake.amplitude < 0.02 {
+            shake.amplitude = 0.0;
+        }
+    }
+    let offset = if shake.amplitude > 0.0 {
+        let time = shake.elapsed;
+        [
+            shake.amplitude
+                * (time * std::f32::consts::TAU * COCKPIT_SHAKE_FREQ_X + shake.phase).sin(),
+            shake.amplitude
+                * (time * std::f32::consts::TAU * COCKPIT_SHAKE_FREQ_Y + shake.phase * 1.7).cos(),
+        ]
+    } else {
+        [0.0, 0.0]
+    };
+    COCKPIT_SHAKE_OFFSET[0].store(offset[0].to_bits(), Relaxed);
+    COCKPIT_SHAKE_OFFSET[1].store(offset[1].to_bits(), Relaxed);
+}
+
+/// Runs after `Gui_ApplyMapModePanelShake`: records the native fleet-panel shake for the lanyard
+/// anchor and offsets the nine map-mode panels by the CCU firing shake.
+unsafe extern "C" fn after_native_panel_shake() {
+    if rd::<u8>(CAMPAIGN_MAP).unwrap_or(0) == 0 {
+        NATIVE_FLEET_PANEL_SHAKE[0].store(0, Relaxed);
+        NATIVE_FLEET_PANEL_SHAKE[1].store(0, Relaxed);
+        return;
+    }
+    let offset = cockpit_shake_offset();
+    let has_offset = offset[0] != 0.0 || offset[1] != 0.0;
+    let Some(head) = rd::<usize>(gui::GUI_LIST) else {
+        return;
+    };
+    if head == 0 {
+        return;
+    }
+    let count = rd::<usize>(gui::GUI_COUNT).unwrap_or(0);
+    let limit = count.saturating_add(16).clamp(256, 4096);
+    let Some(mut node) = rd::<usize>(head) else {
+        return;
+    };
+    for _ in 0..limit {
+        if node == head {
+            break;
+        }
+        let Some(next) = rd::<usize>(node) else {
+            break;
+        };
+        let Some(element) = rd::<usize>(node + 0x10) else {
+            break;
+        };
+        if element != 0 && rd::<i32>(element + ELEMENT_ACTIVE).is_some_and(|state| state >= 2) {
+            let name = element + gui::GUI_NAME;
+            if let Some(panel_name) = SHAKEN_PANELS
+                .iter()
+                .find(|&&expected| identifier_is(name, expected))
+            {
+                let base_x = rd::<f32>(element + PANEL_BASE_X).unwrap_or(0.0);
+                let base_y = rd::<f32>(element + PANEL_BASE_Y).unwrap_or(0.0);
+                let native_x = rd::<f32>(element + POSITION_X)
+                    .map(|x| x - base_x)
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(0.0);
+                let native_y = rd::<f32>(element + POSITION_Y)
+                    .map(|y| y - base_y)
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(0.0);
+                if *panel_name == b"MAPMODE_FLEET" {
+                    NATIVE_FLEET_PANEL_SHAKE[0].store(native_x.to_bits(), Relaxed);
+                    NATIVE_FLEET_PANEL_SHAKE[1].store(native_y.to_bits(), Relaxed);
+                }
+                if has_offset {
+                    if let Some(x) = rd::<f32>(element + POSITION_X) {
+                        if x.is_finite() {
+                            write_f32(element + POSITION_X, x + offset[0]);
+                        }
+                    }
+                    if let Some(y) = rd::<f32>(element + POSITION_Y) {
+                        if y.is_finite() {
+                            write_f32(element + POSITION_Y, y + offset[1]);
+                        }
+                    }
+                }
+            }
+        }
+        node = next;
+    }
+}
+
 // --- frame update and click ----------------------------------------------------------------
 
 /// Called once per game tick. The native children draw themselves; this only keeps the knob
 /// angles, the counter text and the input gates in step.
 pub(crate) unsafe fn tick() {
+    update_cockpit_shake();
     if !crate::shelling::map_ready() {
         return;
     }

@@ -4,6 +4,7 @@
 
 mod encounter;
 mod estimate;
+mod lanyard;
 mod presentation;
 mod shell;
 mod strike;
@@ -112,7 +113,6 @@ const _: () = {
 };
 
 const BUTTON: &CStr = c"ALLY_SHELLING";
-const FIRE: &CStr = c"ALLY_SHELL_FIRE";
 const CANCEL: &CStr = c"ALLY_SHELL_EXIT";
 const ROUND_CONTROLS: [(&CStr, &str, i32); 4] = [
     (c"ALLY_SH_M100", "-100", -100),
@@ -149,6 +149,8 @@ const RIGHT_CANCEL_SWALLOW_MS: u64 = 200;
 const NOTICE_MS: u64 = 2_500;
 /// A moving fleet cannot open a barrage at or above this speed.
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
+/// Cockpit panel shake impulse when the lanyard fires.
+const FIRE_SHAKE_PX: f32 = 5.0;
 /// A barrage whose firing fleet closes to this distance from its target city hands off to the
 /// shelling spectator view immediately. Vanilla fleet encounters trigger at 1.0 km
 /// (`CheckMapMotionEncounter`, called from `UpdateStrategicFleet`); staying outside that radius
@@ -169,7 +171,6 @@ const BUTTON_HEIGHT: f32 = 42.0;
 const CLOSED_WIDTH: f32 = 158.0;
 const STATUS_WIDTH: f32 = 232.0;
 const PREVIEW_WIDTH: f32 = 560.0;
-const FIRE_WIDTH: f32 = 96.0;
 const CANCEL_WIDTH: f32 = 108.0;
 const BUTTON_GAP: f32 = 10.0;
 const ROUND_BUTTON_WIDTH: f32 = 64.0;
@@ -184,7 +185,6 @@ static ENABLED: AtomicBool = AtomicBool::new(false);
 static LAMP_ON: AtomicBool = AtomicBool::new(false);
 static LAMP_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
 static BUTTON_GUI: AtomicUsize = AtomicUsize::new(0);
-static FIRE_GUI: AtomicUsize = AtomicUsize::new(0);
 static CANCEL_GUI: AtomicUsize = AtomicUsize::new(0);
 static ROUND_GUI: [AtomicUsize; ROUND_CONTROLS.len()] =
     [const { AtomicUsize::new(0) }; ROUND_CONTROLS.len()];
@@ -285,7 +285,7 @@ fn too_fast(speed_mps: f32) -> bool {
     speed_mps.is_finite() && speed_mps * 3.6 >= MAX_FIRING_SPEED_KMH
 }
 
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Battery {
     reload_rate: f64,
     loaded_only_rate: f64,
@@ -720,6 +720,7 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     session
         .detour_trampoline(MAP_OVERLAY_SEAM, 5, map_overlay)
         .map_err(|error| error.to_string())?;
+    lanyard::install(session)?;
     encounter::install(session)
 }
 
@@ -865,6 +866,11 @@ unsafe extern "C" fn on_map_overlay_post() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
+    draw_overlay_arrow();
+    lanyard::draw();
+}
+
+unsafe fn draw_overlay_arrow() {
     let arrow = {
         let Ok(menu) = MENU.try_lock() else {
             return;
@@ -1252,12 +1258,14 @@ unsafe fn battery_stats(ship: usize) -> Option<Battery> {
 pub(crate) unsafe fn tick() {
     if !ENABLED.load(Relaxed) {
         LAMP_ON.store(false, Relaxed);
+        lanyard::reset();
         return;
     }
     // Leaving the campaign map discards the untracked preview and barrage state.
     if read::<u8>(CAMPAIGN_MAP) == 0 {
         LAMP_ON.store(false, Relaxed);
         visual::clear();
+        lanyard::reset();
         if let Ok(mut menu) = MENU.try_lock() {
             menu.phase = Phase::Closed;
             menu.barrage = None;
@@ -1269,6 +1277,16 @@ pub(crate) unsafe fn tick() {
     crate::objective_text::clear_of_hud();
     let active = map_ready();
     refresh_lamp(active);
+    // The lanyard's rope physics and pull gesture run every frame, before the 200 ms preview
+    // refresh throttle below.
+    if let Ok(previewing) = MENU
+        .try_lock()
+        .map(|menu| active && menu.barrage.is_none() && matches!(menu.phase, Phase::Preview { .. }))
+    {
+        if lanyard::update(previewing) && fire_from_lanyard() {
+            return;
+        }
+    }
     let Ok(mut menu) = MENU.try_lock() else {
         return;
     };
@@ -1285,6 +1303,7 @@ pub(crate) unsafe fn tick() {
         menu.speed_warning = None;
         menu.target_selected_at = None;
         menu.last_refresh = None;
+        lanyard::reset();
         visual::clear();
     }
     if let Some(barrage) = menu.barrage.as_mut() {
@@ -1444,9 +1463,18 @@ pub(crate) unsafe fn tick() {
         drop(menu);
         // SAFETY: live map GUI; no MENU lock is held across the native sound call.
         match report {
-            BarrageReport::Loud(weight) => sound::shelling_loud_shot(weight),
-            BarrageReport::Opening(weight) => sound::shelling_opening_shot(weight),
-            BarrageReport::Burst(weight) => sound::shelling_burst_shot(weight),
+            BarrageReport::Loud(weight) => {
+                sound::shelling_loud_shot(weight);
+                crate::map_overlay::add_cockpit_shake(4.5);
+            }
+            BarrageReport::Opening(weight) => {
+                sound::shelling_opening_shot(weight);
+                crate::map_overlay::add_cockpit_shake(2.4);
+            }
+            BarrageReport::Burst(weight) => {
+                sound::shelling_burst_shot(weight);
+                crate::map_overlay::add_cockpit_shake(1.8);
+            }
         }
         let Ok(locked) = MENU.try_lock() else {
             return;
@@ -1505,6 +1533,24 @@ pub(crate) unsafe fn tick() {
     } else {
         0
     };
+    let lanyard_armed = if let (true, Some(fleet), Display::Preview { city, rounds }) =
+        (previewing, fleet.as_ref(), phase)
+    {
+        let rounds = rounds.min(fleet.battery.round_limit(stock));
+        let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
+        let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+        rounds > 0
+            && !too_fast(fleet.speed_mps)
+            && matches!(
+                estimate(distance, rounds, hit_multiplier),
+                Some(Estimate::InRange { .. })
+            )
+            && clock.is_finite()
+            && hgbb_stock::profile().is_some()
+    } else {
+        false
+    };
+    lanyard::set_armed(lanyard_armed);
     let has_notice = notice.is_some();
     let text = fleet.as_ref().map(|fleet| {
         if preparing {
@@ -1574,7 +1620,6 @@ pub(crate) unsafe fn tick() {
 
     if text.is_none()
         && BUTTON_GUI.load(Relaxed) == 0
-        && FIRE_GUI.load(Relaxed) == 0
         && CANCEL_GUI.load(Relaxed) == 0
         && ROUND_GUI.iter().all(|control| control.load(Relaxed) == 0)
     {
@@ -1606,19 +1651,6 @@ pub(crate) unsafe fn tick() {
     } else {
         hide_button(BUTTON, &BUTTON_GUI, &scan);
     }
-    if previewing {
-        let scan = gui::scan_gui_list();
-        paint_button(
-            FIRE,
-            &FIRE_GUI,
-            &scan,
-            "FIRE",
-            [BUTTON_RIGHT - PREVIEW_WIDTH - BUTTON_GAP, BUTTON_Y],
-            FIRE_WIDTH,
-        );
-    } else {
-        hide_button(FIRE, &FIRE_GUI, &scan);
-    }
     let planning = fleet.is_some() && (!matches!(phase, Display::Closed) || has_barrage);
     if planning || CANCEL_GUI.load(Relaxed) != 0 {
         let scan = gui::scan_gui_list();
@@ -1628,10 +1660,7 @@ pub(crate) unsafe fn tick() {
                 &CANCEL_GUI,
                 &scan,
                 if has_barrage { "ABORT" } else { "CANCEL" },
-                [
-                    BUTTON_RIGHT - PREVIEW_WIDTH - 2.0 * BUTTON_GAP - FIRE_WIDTH,
-                    BUTTON_Y,
-                ],
+                [BUTTON_RIGHT - PREVIEW_WIDTH - BUTTON_GAP, BUTTON_Y],
                 CANCEL_WIDTH,
             );
         } else {
@@ -1821,6 +1850,135 @@ pub(crate) unsafe fn adjust_rounds(steps: i32, step: u32) {
     menu.adjust(i64::from(steps) * i64::from(step), limit);
 }
 
+/// Validates and starts the previewed barrage. Returns the battery sound weight on success.
+///
+/// # Safety
+/// Call on the game thread with `fleet` the live selected escadra for this menu.
+unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) -> Option<u32> {
+    let (planned, city) = match menu.phase {
+        Phase::Preview { fleet, city } => (fleet, city),
+        _ => return None,
+    };
+    if menu.barrage.is_some() {
+        menu.notice(now, "ANOTHER BARRAGE IS UNDER WAY");
+        return None;
+    }
+    if fleet.identity != planned {
+        menu.phase = Phase::Closed;
+        menu.speed_warning = None;
+        menu.target_selected_at = None;
+        return None;
+    }
+    let stock = hgbb_stock::available();
+    let rounds = menu.planned.min(fleet.battery.round_limit(stock));
+    if rounds == 0 {
+        menu.notice(
+            now,
+            if stock == 0 {
+                "NO BASE BLEED IN STOCK"
+            } else {
+                "SELECT A ROUND COUNT"
+            },
+        );
+        return None;
+    }
+    let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
+    let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+    if !matches!(
+        estimate(distance, rounds, hit_multiplier),
+        Some(Estimate::InRange { .. })
+    ) {
+        menu.notice(now, "OUT OF RANGE");
+        return None;
+    }
+    if too_fast(fleet.speed_mps) {
+        menu.speed_warning = Some(city);
+        menu.notice(now, "TOO FAST TO SHELL");
+        log::info!(
+            "CCU: shelling blocked: fleet speed {:.1} km/h (limit {:.0} km/h)",
+            fleet.speed_mps * 3.6,
+            MAX_FIRING_SPEED_KMH
+        );
+        return None;
+    }
+    menu.speed_warning = None;
+    let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
+    if !clock.is_finite() {
+        menu.notice(now, "NO CAMPAIGN CLOCK");
+        return None;
+    }
+    let Some(profile) = hgbb_stock::profile() else {
+        menu.notice(now, "BASE BLEED STOCK UNAVAILABLE");
+        return None;
+    };
+    let firing_seconds = fleet.battery.firing_seconds(rounds);
+    let hit_chance =
+        estimate::round_hit_chance(distance, estimate::REFERENCE_SHIP_M, hit_multiplier);
+    let seed = clock.to_bits()
+        ^ (fleet.identity.1 as u64).rotate_left(17)
+        ^ u64::from(city[0].to_bits()).rotate_left(32)
+        ^ u64::from(city[1].to_bits()).rotate_left(47);
+    let opening_reports_left = fleet.battery.barrels;
+    let weight = fleet.battery.sound_weight;
+    let mut barrage = Barrage {
+        fleet: fleet.identity,
+        profile,
+        origin: fleet.position,
+        start_clock: None,
+        firing_seconds,
+        flight_seconds: estimate::flight_seconds(distance),
+        battery: fleet.battery,
+        rounds,
+        spent_rounds: 0,
+        distance_km: distance,
+        hit_multiplier,
+        hit_chance,
+        effective_hits: 0,
+        // One rangefinding round opens the barrage; the loud report and the
+        // per-barrel volley resume after the pause.
+        next_report: Instant::now() + WallDuration::from_millis(RANGING_PAUSE_MS),
+        loud_report_pending: true,
+        opening_reports_left,
+        burst_reports_left: 0,
+        seed,
+        city,
+    };
+    // Firing starts on the pull itself: no wind-up delay before the first shell leaves.
+    begin_firing(&mut barrage, clock);
+    menu.barrage = Some(barrage);
+    menu.target_selected_at = None;
+    menu.speed_warning = None;
+    Some(weight)
+}
+
+/// Starts the barrage after the lanyard handle was pulled down past the trigger point.
+unsafe fn fire_from_lanyard() -> bool {
+    let Ok(mut menu) = MENU.try_lock() else {
+        return false;
+    };
+    if !ENABLED.load(Relaxed) || !map_ready() {
+        return false;
+    }
+    let Some(fleet) = selected_fleet() else {
+        return false;
+    };
+    menu.check_fleet(Some(&fleet));
+    let now = Instant::now();
+    let Some(weight) = start_preview_barrage(&mut menu, &fleet, now) else {
+        return false;
+    };
+    menu.last_refresh = None;
+    lanyard::set_armed(false);
+    drop(menu);
+    crate::map_overlay::add_cockpit_shake(FIRE_SHAKE_PX);
+    // SAFETY: game-thread callback outside MENU lock; GUI root is live.
+    sound::shelling_ranging_shot(weight);
+    sound::shelling_windup();
+    sound::shelling_radio_fire();
+    log::info!("CCU: lanyard pulled: barrage started");
+    true
+}
+
 /// Handles owned controls and left-clicked city markers.
 ///
 /// # Safety
@@ -1830,12 +1988,11 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         return false;
     }
     let main = name.as_bytes() == BUTTON.to_bytes();
-    let fire = name.as_bytes() == FIRE.to_bytes();
     let cancel = name.as_bytes() == CANCEL.to_bytes();
     let adjustment = ROUND_CONTROLS
         .iter()
         .find(|(control, _, _)| name.as_bytes() == control.to_bytes());
-    let owned = main || fire || cancel || adjustment.is_some();
+    let owned = main || cancel || adjustment.is_some();
     let Ok(mut menu) = MENU.try_lock() else {
         return owned;
     };
@@ -1920,112 +2077,6 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
             sound::shelling_radio_abort();
         }
-        return true;
-    }
-    if fire {
-        let Phase::Preview {
-            fleet: planned,
-            city,
-        } = menu.phase
-        else {
-            return true;
-        };
-        if firing_here {
-            return true;
-        }
-        if menu.barrage.is_some() {
-            menu.notice(now, "ANOTHER BARRAGE IS UNDER WAY");
-            return true;
-        }
-        if fleet.identity != planned {
-            menu.phase = Phase::Closed;
-            menu.speed_warning = None;
-            menu.target_selected_at = None;
-            return true;
-        }
-        let stock = hgbb_stock::available();
-        let rounds = menu.planned.min(fleet.battery.round_limit(stock));
-        if rounds == 0 {
-            menu.notice(
-                now,
-                if stock == 0 {
-                    "NO BASE BLEED IN STOCK"
-                } else {
-                    "SELECT A ROUND COUNT"
-                },
-            );
-            return true;
-        }
-        let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-        let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
-        if !matches!(
-            estimate(distance, rounds, hit_multiplier),
-            Some(Estimate::InRange { .. })
-        ) {
-            menu.notice(now, "OUT OF RANGE");
-            return true;
-        };
-        if too_fast(fleet.speed_mps) {
-            menu.speed_warning = Some(city);
-            menu.notice(now, "TOO FAST TO SHELL");
-            log::info!(
-                "CCU: shelling blocked: fleet speed {:.1} km/h (limit {:.0} km/h)",
-                fleet.speed_mps * 3.6,
-                MAX_FIRING_SPEED_KMH
-            );
-            return true;
-        }
-        menu.speed_warning = None;
-        let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
-        if !clock.is_finite() {
-            menu.notice(now, "NO CAMPAIGN CLOCK");
-            return true;
-        }
-        let Some(profile) = hgbb_stock::profile() else {
-            menu.notice(now, "BASE BLEED STOCK UNAVAILABLE");
-            return true;
-        };
-        let firing_seconds = fleet.battery.firing_seconds(rounds);
-        let hit_chance =
-            estimate::round_hit_chance(distance, estimate::REFERENCE_SHIP_M, hit_multiplier);
-        let seed = clock.to_bits()
-            ^ (fleet.identity.1 as u64).rotate_left(17)
-            ^ u64::from(city[0].to_bits()).rotate_left(32)
-            ^ u64::from(city[1].to_bits()).rotate_left(47);
-        let opening_reports_left = fleet.battery.barrels;
-        let weight = fleet.battery.sound_weight;
-        let mut barrage = Barrage {
-            fleet: fleet.identity,
-            profile,
-            origin: fleet.position,
-            start_clock: None,
-            firing_seconds,
-            flight_seconds: estimate::flight_seconds(distance),
-            battery: fleet.battery,
-            rounds,
-            spent_rounds: 0,
-            distance_km: distance,
-            hit_multiplier,
-            hit_chance,
-            effective_hits: 0,
-            // One rangefinding round opens the barrage; the loud report and the
-            // per-barrel volley resume after the pause.
-            next_report: Instant::now() + WallDuration::from_millis(RANGING_PAUSE_MS),
-            loud_report_pending: true,
-            opening_reports_left,
-            burst_reports_left: 0,
-            seed,
-            city,
-        };
-        // Firing starts on the press itself: no wind-up delay before the first shell leaves.
-        begin_firing(&mut barrage, clock);
-        menu.barrage = Some(barrage);
-        menu.target_selected_at = None;
-        drop(menu);
-        // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
-        sound::shelling_ranging_shot(weight);
-        sound::shelling_windup();
-        sound::shelling_radio_fire();
         return true;
     }
     if firing_here {

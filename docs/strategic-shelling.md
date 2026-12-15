@@ -21,14 +21,21 @@ the captured module panels after the raid. See [Shipworks test encounters](shipw
 On the campaign map, select a player fleet with at least one working 180 mm
 gun, click **SHELLING**, then left-click a visible city marker. Set the round
 count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 100
-rounds or the available stock, whichever is lower. **FIRE** starts the barrage
-only while the fleet's map speed is below **100 km/h**; at or above the limit
-the press is refused and the panel reports `TOO FAST TO SHELL`. While the
+rounds or the available stock, whichever is lower. Selecting a city drops a
+lanyard handle on a rope from under the fleet/artillery panel; the handle hangs
+as a dotted primitive block-on-rope pendulum and swings when the map camera
+pans. To fire, grab the handle with the left mouse button and pull it down past
+the trigger distance (a plain click does nothing). The handle stays locked
+unless the firing conditions are met: the target is in range, the plan has
+rounds and stock, and the fleet's map speed is below **100 km/h**. While the
 previewed fleet is at or above the limit, the strategic map shows a blinking
 red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's `vcr_16`
-CP1251 font, even before FIRE is pressed. Target and round selection
-still work while moving. **CANCEL** leaves the preview. During a barrage
-**ABORT** leaves unlaunched rounds in stock.
+CP1251 font, even before firing. Target and round selection still work while
+moving. The lanyard press and release are swallowed at `Input_PushEvent`
+(`0x140173910`) so they never start a map click or drag underneath. Pulling the
+lanyard fires the barrage immediately and plays a small decaying cockpit panel
+shake, repeated at reduced strength for each barrage report. **CANCEL** leaves
+the preview. During a barrage **ABORT** leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
 sizes, and reload times. This is a strategic pacing estimate and skips
@@ -84,7 +91,7 @@ whole dispersion pattern the chances are scaled down, so a barrage can never
 land more shells than it fired. A raid spawns at most 240 real shells; the
 surplus is dropped and logged.
 
-**FIRE prepares a single firing plan.** After the servo and crew cues, the
+**Pulling the lanyard prepares a single firing plan.** After the servo and crew cues, the
 campaign clock starts the firing window. The map display samples that plan: its
 tracers travel from the fleet's position at launch and do not follow it after
 launch, and the orange bursts mark the preview's expected hits for the reference
@@ -188,8 +195,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
 
 ## Barrage behaviour
 
-- One barrage runs at a time. A second fleet's **FIRE** reports that another
-  barrage is under way.
+- One barrage runs at a time. Trying to fire from a second fleet's preview
+  reports that another barrage is under way.
 - If the firing fleet flies within **2 km** of the target city while the barrage
   is active and the city has a hostile garrison, the map barrage aborts
   immediately and the shelling spectator view opens instead, before ordinary
@@ -198,17 +205,17 @@ part counts and HP; a template can lose parts and still show 100% HP.
   so the handoff wins the race against the native map tick. Rounds already
   launched resolve in that raid; unlaunched rounds stay in BASE BLEED stock.
   The raid reuses the barrage's firing distance and fire-control multiplier from
-  the FIRE order.
+  the firing order.
 - A barrage does not alter the firing fleet's speed, route, move orders or
   altitude. The user can maneuver throughout firing and while the last
-  rounds are airborne. FIRE is refused at a map speed of 100 km/h or more
+  rounds are airborne. Firing is refused at a map speed of 100 km/h or more
   (`Mark::velocity` at `+0x158` is metres per second; km/h is x 3.6); the
   target and shell count remain selectable, and the blinking red warning stays
   centered above the target card while the fleet remains too fast.
 - Barrage time uses the campaign clock (`hourCount_`, `0x143a119c8`), so time
   compression advances the countdown. Leaving the map early or aborting discards
   the barrage; no delayed normal-combat hit remains.
-- FIRE starts the barrage on the press itself: one rangefinding
+- Pulling the lanyard starts the barrage on the pull itself: one rangefinding
   `shell_out_big_far_01..04` round plays first, then the turret servo and the
   localized crew acknowledgement together. After a 1.5-second pause one heavy
   `shell_out_big_far` report opens the barrage. After another 1.5-second pause,
@@ -417,10 +424,19 @@ part counts and HP; a template can lose parts and still show 100% HP.
   its movement update. It follows the original fleet identity
   through selection changes, interpolates new tracer launches between
   observations, and never changes an airborne tracer's launch point.
-- The preview adds no hook sites. It uses the ally DLL's existing game-thread
-  GUI input and click dispatch, with bounded fleet, gun and GUI-list reads.
-  The native control lives on stage 67, after the stage 65/66 cockpit panels,
-  rather than on the default stage 60 shared with map markers.
+- The preview uses the ally DLL's existing game-thread GUI input and click
+  dispatch for the round buttons and **SHELLING**/**CANCEL**, with bounded
+  fleet, gun and GUI-list reads. The lanyard adds two small hook sites: a
+  detour on `HGE_Impl::Input_PushEvent` (`0x140173910`) that swallows the left
+  press/release on the handle, and a call-site trampoline at `0x14026c89f`
+  (`UpdateZoom`) that runs the native `Gui_ApplyMapModePanelShake`
+  (`0x1402641f0`) and then adds the CCU firing-shake offset to the nine
+  map-mode panels. The lanyard and handle are drawn with native screen-space
+  `Gfx_DrawWorldLine` strokes at the post-`ps_main` overlay seam
+  (`0x14030da75`), alongside the targeting arrow. Its anchor follows the
+  native `MAPMODE_FLEET` shake plus the same firing shake. The native control
+  lives on stage 67, after the stage 65/66 cockpit panels, rather than on the
+  default stage 60 shared with map markers.
 
 ## Next gameplay slice
 
@@ -462,12 +478,17 @@ cities alone.
   hits. Turn ground mode off or move the city outside the tracking range and the
   marker and bonus should disappear. With sector mode on, a city outside the
   selected sector must not get the bonus.
-- Press **FIRE** while the fleet is moving. Change its orders or altitude
-  and confirm they still work. The countdown must advance with time
-  compression and the gunfire must stop when another fleet is selected.
-  **ABORT** must cancel the barrage without changing the fleet's orders and
-  leave unlaunched rounds available for the next order.
-- Press **FIRE** and keep both the fleet and target in view. Bright native-line
+- Select a target and check the lanyard drops from under the fleet panel and
+  swings when panning/zooming the map. Click the handle while moving fast,
+  out of range, or with zero rounds: it should stay locked and a plain click
+  must not fire or move the fleet. Grab the handle and pull it down while
+  conditions are met; the barrage must start only after the downward pull, and
+  the cockpit panels should shake briefly with each report. Change the fleet's
+  orders or altitude and confirm they still work. The countdown must advance
+  with time compression and the gunfire must stop when another fleet is
+  selected. **ABORT** must cancel the barrage without changing the fleet's
+  orders and leave unlaunched rounds available for the next order.
+- Pull the lanyard and keep both the fleet and target in view. Bright native-line
   shell tracers must visibly travel the whole route, not sit at the muzzle or
   city. Pale bursts are misses; orange bursts are effective hits. Turn the
   battery and select another fleet: new tracers should follow the original

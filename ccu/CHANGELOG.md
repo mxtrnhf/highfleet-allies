@@ -1,3 +1,10 @@
+# 0.4.25
+
+- Replace the preview's **FIRE** button with an artillery lanyard hanging under the fleet/artillery panel: it drops into view when a target city is selected and swings as a physical block-on-rope pendulum as the map camera pans.
+- Fire by grabbing the handle and pulling it down past the trigger distance while the firing conditions are met; a plain click does nothing, the handle locks while out of range/too fast/without a valid plan, and the handle press never starts a map click or drag underneath (`Input_PushEvent` `0x140173910`).
+- Add a small decaying cockpit/map-mode panel shake on the lanyard pull and on each barrage report, applied after the native `Gui_ApplyMapModePanelShake` (`0x14026c89f` call site) to the nine map-mode panels; the lanyard anchor follows the same panel shake.
+- Move **CANCEL** into the former FIRE slot to the left of the preview status bar.
+
 # 0.4.24
 
 - Keep every shell on the barrage's single attack angle near map edges instead of mirroring it: real shells now spawn off-level along the same approach line, and the PreTask out-of-bounds cleanup call site (`0x14028712f`) skips only the active raid's tracked shell bodies so they survive until impact.
