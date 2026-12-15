@@ -1,3 +1,7 @@
+# 0.4.37
+
+- Make shelling aborts preserve the launched rounds: the speed-limit abort, pressing **АРТ.УДАР** again, and **ABORT** now stop future launches and shrink the firing window to the rounds already launched, leaving unlaunched rounds in stock while the launched shells keep their map trajectories, impacts, and normal end-of-barrage shelling sequence (the spawned raid is resolved with the launched count). Unlaunched state no longer clears the map visualization.
+
 # 0.4.36
 
 - Abort an active barrage as soon as the firing fleet's map speed reaches the 100 km/h limit, then continue the normal map tick/flow (normal movement and encounters still execute).

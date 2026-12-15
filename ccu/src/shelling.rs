@@ -316,6 +316,10 @@ impl Battery {
 
 struct Barrage {
     fleet: (usize, i64),
+    /// Set when shelling is interrupted (speed limit, second АРТ.УДАР, ABORT): no new rounds
+    /// launch or report, but the rounds already launched finish their map flight/impacts and the
+    /// normal end-of-barrage shelling sequence still runs with that launched count.
+    aborted: bool,
     profile: usize,
     origin: [f32; 2],
     start_clock: Option<f64>,
@@ -1310,30 +1314,25 @@ pub(crate) unsafe fn tick() {
     // A barrage aborts as soon as the firing fleet exceeds the 100 km/h firing limit. After
     // the abort the normal tick continues (normal map movement/encounters, UI refresh).
     let speed_abort = if active {
-        menu.barrage.as_ref().and_then(|barrage| {
-            let fleet = live_fleet(barrage.fleet)?;
-            let speed_mps: f32 = read(fleet + MAP_SPEED);
-            (speed_mps.is_finite() && too_fast(speed_mps)).then_some(speed_mps)
-        })
+        menu.barrage
+            .as_ref()
+            .filter(|barrage| !barrage.aborted)
+            .and_then(|barrage| {
+                let fleet = live_fleet(barrage.fleet)?;
+                let speed_mps: f32 = read(fleet + MAP_SPEED);
+                (speed_mps.is_finite() && too_fast(speed_mps)).then_some(speed_mps)
+            })
     } else {
         None
     };
     if let Some(speed_mps) = speed_abort {
-        if let Some(barrage) = menu.barrage.as_mut() {
-            let clock_now: f64 = read(CAMPAIGN_HOUR_CLOCK);
-            let _ = charge_launched(barrage, clock_now);
-            log::info!(
-                "CCU: barrage aborted: firing fleet speed {:.1} km/h exceeds the {:.0} km/h limit after spending {} BASE BLEED",
-                speed_mps * 3.6,
-                MAX_FIRING_SPEED_KMH,
-                barrage.spent_rounds
-            );
-        }
-        menu.barrage = None;
-        menu.phase = Phase::Closed;
-        menu.speed_warning = None;
-        menu.target_selected_at = None;
-        visual::clear();
+        let clock_now: f64 = read(CAMPAIGN_HOUR_CLOCK);
+        let reason = format!(
+            "firing fleet speed {:.1} km/h exceeds the {:.0} km/h limit",
+            speed_mps * 3.6,
+            MAX_FIRING_SPEED_KMH
+        );
+        interrupt_barrage(&mut menu, clock_now, &reason);
         menu.notice(wall_now, "BARRAGE ABORTED");
     }
     if let Some(barrage) = menu.barrage.as_mut() {
@@ -1453,7 +1452,11 @@ pub(crate) unsafe fn tick() {
         }
     }
     let report = menu.barrage.as_mut().and_then(|barrage| {
-        if !active || barrage.start_clock.is_none() || wall_now < barrage.next_report {
+        if barrage.aborted
+            || !active
+            || barrage.start_clock.is_none()
+            || wall_now < barrage.next_report
+        {
             return None;
         }
         let weight = barrage.battery.sound_weight;
@@ -1526,10 +1529,12 @@ pub(crate) unsafe fn tick() {
     } else {
         menu.speed_warning = None;
     }
+    let barrage_busy = menu.barrage.is_some();
     let selected_barrage = menu.barrage.as_ref().filter(|barrage| {
-        fleet
-            .as_ref()
-            .is_some_and(|fleet| fleet.identity == barrage.fleet)
+        !barrage.aborted
+            && fleet
+                .as_ref()
+                .is_some_and(|fleet| fleet.identity == barrage.fleet)
     });
     let has_barrage = selected_barrage.is_some();
     let preparing = selected_barrage.is_some_and(|barrage| barrage.start_clock.is_none());
@@ -1555,7 +1560,7 @@ pub(crate) unsafe fn tick() {
         0
     };
     let lanyard_armed = if let (true, Some(fleet), Display::Preview { city, rounds }) =
-        (previewing, fleet.as_ref(), phase)
+        (previewing && !barrage_busy, fleet.as_ref(), phase)
     {
         let rounds = rounds.min(fleet.battery.round_limit(stock));
         let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
@@ -1943,6 +1948,7 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
     let weight = fleet.battery.sound_weight;
     let mut barrage = Barrage {
         fleet: fleet.identity,
+        aborted: false,
         profile,
         origin: fleet.position,
         start_clock: None,
@@ -1970,6 +1976,64 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
     menu.target_selected_at = None;
     menu.speed_warning = None;
     Some(weight)
+}
+
+/// Interrupts an active barrage without discarding the rounds already launched. Future rounds
+/// stop firing and stay in stock; the launched rounds keep flying and hitting on the map, and the
+/// normal end-of-barrage shelling sequence still resolves with that launched count.
+///
+/// # Safety
+/// Call on the game thread with the live campaign clock and a live menu barrage.
+unsafe fn interrupt_barrage(menu: &mut Menu, clock: f64, reason: &str) -> bool {
+    let Some(barrage) = menu.barrage.as_mut() else {
+        return false;
+    };
+    if barrage.aborted {
+        return true;
+    }
+    let _ = charge_launched(barrage, clock);
+    let total_rounds = barrage.rounds;
+    let period = if total_rounds != 0
+        && barrage.firing_seconds.is_finite()
+        && barrage.firing_seconds > 0.0
+    {
+        barrage.firing_seconds / f64::from(total_rounds)
+    } else {
+        0.0
+    };
+    let launched = match barrage.start_clock {
+        Some(start) if clock.is_finite() && clock >= start && period > 0.0 => {
+            let elapsed = (clock - start) * SECONDS_PER_HOUR;
+            estimate::launched_rounds(elapsed, period, total_rounds).min(total_rounds)
+        }
+        Some(_) => barrage.spent_rounds.min(total_rounds),
+        None => 0,
+    };
+    if launched == 0 {
+        log::info!("CCU: barrage interrupted ({reason}) before any round launched");
+        menu.barrage = None;
+        menu.phase = Phase::Closed;
+        menu.speed_warning = None;
+        menu.target_selected_at = None;
+        visual::clear();
+        return false;
+    }
+    let effective = estimate::effective_rounds(barrage.seed, launched, barrage.hit_chance);
+    let new_firing_seconds = period * f64::from(launched);
+    log::info!(
+        "CCU: barrage interrupted ({reason}): {launched} of {total_rounds} rounds already launched keep flying; {} unlaunched rounds stay in stock",
+        total_rounds.saturating_sub(launched)
+    );
+    barrage.rounds = launched;
+    barrage.firing_seconds = new_firing_seconds;
+    barrage.effective_hits = effective.len() as u32;
+    barrage.spent_rounds = launched;
+    barrage.aborted = true;
+    visual::truncate(launched, effective);
+    menu.phase = Phase::Closed;
+    menu.speed_warning = None;
+    menu.target_selected_at = None;
+    true
 }
 
 /// Starts the barrage after the lanyard handle was pulled down past the trigger point.
@@ -2095,19 +2159,11 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
     let firing_here = menu
         .barrage
         .as_ref()
-        .is_some_and(|barrage| barrage.fleet == fleet.identity);
+        .is_some_and(|barrage| !barrage.aborted && barrage.fleet == fleet.identity);
     if cancel {
         if firing_here {
-            if let Some(barrage) = menu.barrage.as_mut() {
-                let clock = read(CAMPAIGN_HOUR_CLOCK);
-                let _ = charge_launched(barrage, clock);
-                log::info!(
-                    "CCU: barrage aborted after spending {} BASE BLEED",
-                    barrage.spent_rounds
-                );
-            }
-            menu.barrage = None;
-            visual::clear();
+            let clock = read(CAMPAIGN_HOUR_CLOCK);
+            interrupt_barrage(&mut menu, clock, "CANCEL/ABORT");
             menu.notice(now, "BARRAGE ABORTED");
         }
         menu.phase = Phase::Closed;
@@ -2120,25 +2176,24 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         }
         return true;
     }
-    // Pressing АРТ.УДАР again while its barrage is under way aborts the barrage, then the
-    // click runs through the normal button handling below (closing the shelling menu or
-    // reopening selection if it was already closed).
-    let mut aborted_by_button = false;
+    // Pressing АРТ.УДАР again while its barrage is under way interrupts shelling: no new
+    // rounds launch, already-launched rounds finish their flight/hits and the normal end
+    // sequence, and the shelling menu closes.
     if firing_here && main {
-        if let Some(barrage) = menu.barrage.as_mut() {
-            let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
-            let _ = charge_launched(barrage, clock);
-            log::info!(
-                "CCU: barrage aborted by АРТ.УДАР after spending {} BASE BLEED",
-                barrage.spent_rounds
-            );
-        }
-        menu.barrage = None;
+        let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
+        interrupt_barrage(&mut menu, clock, "АРТ.УДАР");
+        menu.phase = Phase::Closed;
+        menu.speed_warning = None;
         menu.target_selected_at = None;
-        visual::clear();
-        aborted_by_button = true;
+        menu.planned = 0;
+        menu.notice = None;
+        menu.last_refresh = None;
+        drop(menu);
+        // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
+        sound::shelling_radio_abort();
+        return true;
     }
-    if firing_here && !main {
+    if firing_here {
         return true;
     }
     if let Some((_, _, delta)) = adjustment {
@@ -2157,18 +2212,13 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 fleet: fleet.identity,
             };
         } else {
-            // Pressing the button again cancels the selection and any active barrage.
+            // Pressing the button again cancels the selection.
             menu.phase = Phase::Closed;
             menu.speed_warning = None;
             menu.target_selected_at = None;
             menu.planned = 0;
             menu.notice = None;
             menu.last_refresh = None;
-        }
-        if aborted_by_button {
-            drop(menu);
-            // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
-            sound::shelling_radio_abort();
         }
         return true;
     }

@@ -584,6 +584,30 @@ pub(crate) fn clear() {
     }
 }
 
+/// Freezes the active barrage plan to only the rounds that have already launched. Their launch
+/// times, flight paths and tracer origins are preserved, while no further rounds are scheduled.
+pub(crate) fn truncate(rounds: u32, effective_hits: Vec<u32>) {
+    let Ok(mut state) = STATE.try_lock() else {
+        return;
+    };
+    let Some(plan) = state.plan.as_mut() else {
+        return;
+    };
+    if rounds == 0 {
+        state.plan = None;
+        state.elapsed = 0.0;
+        state.finished_at = None;
+        return;
+    }
+    if rounds < plan.rounds {
+        plan.rounds = rounds;
+        plan.end_seconds = plan.period_seconds * f64::from(rounds) + plan.flight_seconds;
+        let needed = ((rounds - 1) / plan.tracer_stride + 1) as usize;
+        plan.tracer_origins.truncate(needed);
+    }
+    plan.effective_hits = effective_hits;
+}
+
 fn sample(clock: f64, origin: Option<[f32; 2]>) -> bool {
     let Ok(mut state) = STATE.try_lock() else {
         return false;

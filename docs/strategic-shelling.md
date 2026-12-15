@@ -247,9 +247,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   The raid reuses the barrage's firing distance and fire-control multiplier from
   the firing order.
 - An active barrage aborts immediately if the firing fleet's map speed reaches
-  100 km/h again; the normal map tick continues afterwards (no shelling handoff).
-  Pressing **АРТ.УДАР** again while the barrage is under way also aborts it and
-  then executes the normal button handling, closing the shelling menu.
+  100 km/h again; **АРТ.УДАР** pressed while the barrage is under way and
+  **ABORT** do the same. Interrupting stops future launches and leaves unlaunched
+  rounds in stock, but the rounds already launched keep their map trajectories,
+  impacts and normal end-of-barrage shelling sequence: the visual plan is
+  truncated to the launched count and the spawned raid resolves with only those
+  launched rounds.
 - A barrage does not alter the firing fleet's speed, route, move orders or
   altitude. The user can maneuver throughout firing and while the last
   rounds are airborne. Firing is refused at a map speed of 100 km/h or more
