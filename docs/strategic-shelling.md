@@ -27,7 +27,10 @@ real jointed chain of point-mass segments solved with position-based distance
 constraints, with the handle block as the heavy end mass; it is 40% shorter
 than the first version and swings when the map camera pans, settling quickly
 back to its calm hanging state. To fire, grab the handle with the left mouse button and pull it down past
-the trigger distance (a plain click does nothing). The handle is grabbable at
+the trigger distance with a real pull motion: at the travel threshold the pointer
+must still carry downward speed of at least 450 px/s or downward acceleration
+of at least 6500 px/s². Simply dangling the handle or slowly dragging it down
+never trips the lanyard (a plain click does nothing). The handle is grabbable at
 all times while a target is selected; when the target is out of range, the
 fleet's map speed is at or above **100 km/h**, or no valid round plan exists,
 pulling does nothing at all—no firing, notice or retract—and releasing returns the handle normally. The rope's joints are drawn as short alternating segments and the chain reels
@@ -37,8 +40,11 @@ red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's
 CP1251 font, even before firing. Target and round selection still work while
 moving. The lanyard press and release are swallowed at `Input_PushEvent`
 (`0x140173910`) so they never start a map click or drag underneath. Pulling the
-lanyard fires the barrage immediately; a small decaying cockpit panel shake
-plays only on the first loud barrage shot. **CANCEL** leaves
+lanyard fires the barrage immediately; the first loud barrage shot injects one
+native-style random-direction `FAST_SHAKE_X/Y` impulse (200 units, the same
+magnitude as native craft takeoff), which `UpdateZoom` decays and
+`Gui_ApplyMapModePanelShake` converts into the same smoothed map/cockpit panel
+shake the game uses for takeoff and explosions. **CANCEL** leaves
 the preview. During a barrage **ABORT** leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
@@ -198,6 +204,29 @@ HP and part counts before and after the barrage. `ALLY SPAWN` includes absolute
 part counts and HP; a template can lose parts and still show 100% HP.
 
 ## Barrage behaviour
+
+### Native map cockpit shake (studied 1.163)
+
+- `FAST_SHAKE_X/Y` (`0x148075cf0/cf4`) and `SLOW_SHAKE_X/Y` (`0x148075cf8/cfc`) are the game's
+  screen/cockpit shake accumulators; source `0x148075d00/d04` feeds slow shake. Each `UpdateZoom`
+  (`0x14026af80`) step applies `FAST_SHAKE = FAST_SHAKE - FAST_SHAKE * 1.2` (i.e. `-0.2`), decays
+  the slow source by `0.95`, updates `SLOW_SHAKE = (SLOW_SHAKE + source) * 0.99` and clamps its
+  length to 100.
+- `Gui_ApplyMapModePanelShake` (`0x1402641f0`) builds `target = ZOOM_LEVEL * TARGET_SCREEN +
+  10 * FAST_SHAKE`, takes `delta = target - cached`, advances `cached += 0.1 * delta`, and moves
+  the nine cockpit panels by `delta / sqrt(|delta|) * factor` (`0.5` for `MAPMODE_FLEET` and
+  `MAPMODE_INSTRUMENTS`). This is the smoothing/sqrt panel shake seen on takeoff and hits.
+- Native writers of `FAST_SHAKE`: `UpdateStrategicFleet` (`0x140111ff0`) injects a random-direction
+  rumble up to `clamp((1000 - altitude) / 1000) * 30` every map update while a fleet is near the
+  ground (takeoff/landing); `playGUISFX_` (`0x140252660`, craft takeoff) adds a random-angle
+  `200` impulse; `Fleet_LaunchQueuedMissile` (`0x1400eced0`) adds random-angle `rand(0..100)` or
+  `rand(500..800)` (50/50); `Body_Explode` (`0x140029b60`) adds a distance/radius-scaled random
+  `FAST_SHAKE` plus a radial slow-shake source (`0x148075d00/d04`). `Nuke_Detonate` (kind 4)
+  returns from `Body_Explode` before that block and has no direct `FAST_SHAKE` write.
+- CCU now uses that same accumulator for the first loud shelling shot (random angle, impulse 200),
+  instead of a private sine offset; `UpdateZoom` and `Gui_ApplyMapModePanelShake` do the rest, and
+  the hook at `0x14026c89f` records the resulting `MAPMODE_FLEET` offset for the lanyard anchor.
+
 
 - One barrage runs at a time. Trying to fire from a second fleet's preview
   reports that another barrage is under way.

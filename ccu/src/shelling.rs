@@ -1463,7 +1463,7 @@ pub(crate) unsafe fn tick() {
         match report {
             BarrageReport::Loud(weight) => {
                 sound::shelling_loud_shot(weight);
-                crate::map_overlay::add_cockpit_shake(4.5);
+                crate::map_overlay::add_cockpit_shake(200.0);
             }
             BarrageReport::Opening(weight) => sound::shelling_opening_shot(weight),
             BarrageReport::Burst(weight) => sound::shelling_burst_shot(weight),

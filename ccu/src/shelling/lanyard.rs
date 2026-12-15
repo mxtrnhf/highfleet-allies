@@ -44,6 +44,10 @@ const HANDLE_HIT_MARGIN: f32 = 8.0;
 /// Minimum downward drag from the grab point and rope extension before a pull fires.
 const PULL_TRIGGER_PX: f32 = 64.0;
 const PULL_MIN_EXTENSION_PX: f32 = 32.0;
+/// A slow dangle or lazy drag must not trip the lanyard: the pull has to carry real downward
+/// speed or acceleration at the moment it passes the travel threshold.
+const PULL_TRIGGER_SPEED_PX_S: f32 = 450.0;
+const PULL_TRIGGER_ACCEL_PX_S2: f32 = 6500.0;
 /// The handle cannot be pulled further than this below the rest rope length while grabbed.
 const PULL_MAX_PX: f32 = 96.0;
 /// Screen-space gravity for the chain, in px/s^2.
@@ -101,6 +105,8 @@ struct Lanyard {
     last_pan_target: Option<[f32; 2]>,
     grab_pointer_y: f32,
     grab_offset: [f32; 2],
+    grab_last_pointer: Option<[f32; 2]>,
+    pull_velocity_y: f32,
     last_tick: Option<Instant>,
     last_lmb_down: bool,
 }
@@ -123,6 +129,8 @@ impl Lanyard {
             last_pan_target: None,
             grab_pointer_y: 0.0,
             grab_offset: [0.0; 2],
+            grab_last_pointer: None,
+            pull_velocity_y: 0.0,
             last_tick: None,
             last_lmb_down: false,
         }
@@ -181,6 +189,8 @@ impl Lanyard {
         self.anchor_vel = [0.0; 2];
         self.last_pan_target = None;
         self.last_lmb_down = false;
+        self.grab_last_pointer = None;
+        self.pull_velocity_y = 0.0;
         self.anchor = ANCHOR;
         self.place_vertical(REST_LENGTH);
     }
@@ -448,11 +458,7 @@ pub(super) unsafe fn update(visible: bool) -> bool {
 
     let anchor = {
         let panel = crate::map_overlay::fleet_panel_native_shake();
-        let shake = crate::map_overlay::cockpit_shake_offset();
-        [
-            ANCHOR[0] + panel[0] + shake[0],
-            ANCHOR[1] + panel[1] + shake[1],
-        ]
+        [ANCHOR[0] + panel[0], ANCHOR[1] + panel[1]]
     };
     if anchor.iter().all(|value| value.is_finite()) {
         state.anchor = anchor;
@@ -552,6 +558,8 @@ pub(super) unsafe fn update(visible: bool) -> bool {
                 state.clear_velocities();
                 state.grab_pointer_y = point[1];
                 state.grab_offset = [bob[0] - point[0], bob[1] - point[1]];
+                state.grab_last_pointer = Some(point);
+                state.pull_velocity_y = 0.0;
                 log::info!(
                     "CCU: lanyard grabbed at ({:.0},{:.0}), handle ({:.0},{:.0})",
                     point[0],
@@ -661,9 +669,27 @@ pub(super) unsafe fn update(visible: bool) -> bool {
                 state.points[0].pos = state.anchor;
                 let down = point[1] - state.grab_pointer_y;
                 let extension = clamped - REST_LENGTH;
-                if state.armed && down >= PULL_TRIGGER_PX && extension >= PULL_MIN_EXTENSION_PX {
+                let down_velocity = match state.grab_last_pointer {
+                    Some(last) if dt > 0.0 => ((point[1] - last[1]) / dt).clamp(-20000.0, 20000.0),
+                    _ => 0.0,
+                };
+                let down_accel = if dt > 0.0 {
+                    ((down_velocity - state.pull_velocity_y) / dt).clamp(-200000.0, 200000.0)
+                } else {
+                    0.0
+                };
+                state.grab_last_pointer = Some(point);
+                state.pull_velocity_y = down_velocity;
+                let real_pull = down_velocity >= PULL_TRIGGER_SPEED_PX_S
+                    || down_accel >= PULL_TRIGGER_ACCEL_PX_S2;
+                if state.armed
+                    && down >= PULL_TRIGGER_PX
+                    && extension >= PULL_MIN_EXTENSION_PX
+                    && real_pull
+                {
                     state.mode = Mode::Retracting;
                     state.armed = false;
+                    state.grab_last_pointer = None;
                     fired = true;
                 }
             }
