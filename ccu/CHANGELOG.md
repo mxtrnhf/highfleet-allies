@@ -1,6 +1,6 @@
 # 0.4.29
 
-- Require a real pull to fire the lanyard: passing the travel/extension threshold must coincide with downward pointer speed >= 450 px/s or downward acceleration >= 6500 px/s\(^2\). Slowly dangling or dragging the handle never trips it.
+- Require a real pull to fire the lanyard: passing the travel/extension threshold must coincide with downward pointer speed >= 450 px/s or downward acceleration >= 6500 px/s². Slowly dangling or dragging the handle never trips it.
 - Replace the synthetic cockpit shake with the game's native shake pipeline: the first loud shot injects a random-direction 200-unit impulse into `FAST_SHAKE_X/Y` (`0x148075cf0/cf4`), which `UpdateZoom` decays (`x -= x * 1.2`) and `Gui_ApplyMapModePanelShake` (`0x1402641f0`) turns into the same smoothed cockpit-panel shake the game uses for takeoff and explosions. The lanyard anchor now follows the native `MAPMODE_FLEET` panel offset.
 
 # 0.4.28
