@@ -206,14 +206,19 @@ part counts and HP; a template can lose parts and still show 100% HP.
 - Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
   renderer's stage-`0x3d` flush (`0x14030d620`), submitting into the pre-fisheye
   render target before the original flush. The `ShaderMapPostProcessing`
-  `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, targeting arrow,
-  speed-limit warning and shell/impact visuals together with the native map
-  markers and range circles, and `ps_main` (`0x14030d9b0`) adds the CRT pass.
-  The range ring and targeting-arrow origin mirror the
-  native `displayLables` range circles: the escadra's logical map anchor
-  (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the current zoom
-  divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius projected
-  by the same divisor. Text is the speed-limit warning above the target city plus the target
+  `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, speed-limit warning,
+  target card and shell/impact visuals together with the native map markers and
+  range circles, and `ps_main` (`0x14030d9b0`) adds the CRT pass. The targeting
+  arrow instead follows native `MISSILE_MARK`, which is a `Gui_RenderElementPass`
+  element drawn after `ps_main` in raw screen coordinates: a second trampoline hooks
+  the post-`ps_main` `MAPMODE_FLEET` flush (`0x14030da75`) and draws the arrow there.
+  Its origin is the pre-fisheye ring centre passed through the `ps_fisheye`
+  display mapping so it still meets the visible ring, while its tip is the raw
+  cursor screen position, keeping the arrow tip exactly on the cursor. The range
+  ring origin mirrors the native `displayLables` range circles: the escadra's
+  logical map anchor (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the
+  current zoom divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius
+  projected by the same divisor. Text is the speed-limit warning above the target city plus the target
   terminal card beside the selected city. The target card is visible only at the two closest
   strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`): a white border-only empty rectangle
   (160 x 60 px, placed 28 px from the city centre) grows from its centre in five discrete

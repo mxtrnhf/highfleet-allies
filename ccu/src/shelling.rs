@@ -58,6 +58,13 @@ const COPY_STRING: usize = 0x1_4000_56e0;
 /// following `ps_fisheye` pass (`0x14030d68d`) then warps our geometry together with the map
 /// markers before `ps_main` (`0x14030d9b0`) applies the CRT pass.
 const MAP_FRAME_SEAM: usize = 0x1_4030_d620;
+/// Flush at the end of the `MAPMODE_FLEET` re-draw (`VideoTask_RenderMapScene`,
+/// `0x14030da75`). Submitting our targeting arrow before this call draws it into the
+/// post-`ps_main` target with raw screen coordinates, matching native `MISSILE_MARK` in
+/// `Gui_RenderElementPass` and staying aligned with the cursor (which is also drawn after
+/// `ps_main`). The earlier pre-fisheye seam warped only the arrow tip, leaving it offset from
+/// the cursor.
+const MAP_OVERLAY_SEAM: usize = 0x1_4030_da75;
 const FLUSH: usize = 0x1_4008_3b50;
 
 const ESCADRA_CLASS: u16 = 0x147;
@@ -686,6 +693,13 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     session
         .detour_trampoline(MAP_FRAME_SEAM, 5, map_frame)
         .map_err(|error| error.to_string())?;
+    let mut map_overlay = Trampoline::new();
+    map_overlay.preserved_call(on_map_overlay_post as *const (), &[], &[], ReturnType::None);
+    map_overlay.absolute_call(FLUSH as *const ());
+    map_overlay.relative_jump(MAP_OVERLAY_SEAM + 5);
+    session
+        .detour_trampoline(MAP_OVERLAY_SEAM, 5, map_overlay)
+        .map_err(|error| error.to_string())?;
     encounter::install(session)
 }
 
@@ -699,22 +713,14 @@ unsafe extern "C" fn on_map_frame() {
     // before the menu snapshot and independently of whether a fleet is selected. It keeps its own
     // `map_ready` gate, which keeps it off the intro and every other dialogue scene that renders
     // over the map.
-    let (
-        selecting,
-        picking,
-        targeting_fleet,
-        target_city,
-        firing_fleet,
-        speed_warning,
-        target_card,
-    ) = {
+    let (selecting, targeting_fleet, target_city, firing_fleet, speed_warning, target_card) = {
         let Ok(menu) = MENU.try_lock() else {
             return;
         };
-        let (picking, targeting, city) = match menu.phase {
-            Phase::Closed => (false, None, None),
-            Phase::PickCity { fleet } => (true, Some(fleet), None),
-            Phase::Preview { fleet, city } => (false, Some(fleet), Some(city)),
+        let (targeting, city) = match menu.phase {
+            Phase::Closed => (None, None),
+            Phase::PickCity { fleet } => (Some(fleet), None),
+            Phase::Preview { fleet, city } => (Some(fleet), Some(city)),
         };
         let speed_warning = match menu.phase {
             Phase::Preview { city, .. } => menu.speed_warning.filter(|&warned| warned == city),
@@ -737,7 +743,6 @@ unsafe extern "C" fn on_map_frame() {
         };
         (
             menu.selecting(),
-            picking,
             targeting,
             city,
             menu.barrage.as_ref().map(|barrage| barrage.fleet),
@@ -751,14 +756,8 @@ unsafe extern "C" fn on_map_frame() {
         targeting_fleet.filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0);
     let selected_fleet = selected_targeting.and_then(|fleet| live_fleet(fleet));
     let targeting_origin = selected_fleet.and_then(|fleet| visual::drawn_fleet_position(fleet));
-    // The arrow belongs to picking a city; once one is picked it goes away. Its origin is the
-    // fleet's screen-space marker position, the same point the native missile ring uses.
-    if picking {
-        if let Some(origin) = selected_fleet.and_then(|fleet| visual::marker_screen_position(fleet))
-        {
-            visual::draw_targeting_arrow(origin);
-        }
-    }
+    // The targeting arrow is drawn at the post-ps_main seam (`on_map_overlay_post`) so its
+    // cursor endpoint shares the cursor's unwarped screen space, matching native MISSILE_MARK.
     // The shelling radius around the fleet the selection belongs to, drawn the way the game draws
     // its own strategic missile launch radius: red while the target is out of reach, white once it
     // is inside the range.
@@ -827,6 +826,36 @@ unsafe extern "C" fn on_map_frame() {
     if let Some(fleet) = firing_fleet {
         visual::draw_with_clock(read(CAMPAIGN_HOUR_CLOCK), firing_fleet_position(fleet));
     }
+}
+
+/// Runs after `ps_main` and the `MAPMODE_FLEET` re-draw, before that flush. Draws the
+/// fleet-to-cursor targeting arrow in raw screen coordinates: the fleet origin is the displayed
+/// (post-fisheye) marker position and the tip is the live cursor position, so the arrow meets
+/// the cursor exactly as native `MISSILE_MARK` does.
+unsafe extern "C" fn on_map_overlay_post() {
+    if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
+        return;
+    }
+    let picking_fleet = {
+        let Ok(menu) = MENU.try_lock() else {
+            return;
+        };
+        match menu.phase {
+            Phase::PickCity { fleet } => Some(fleet),
+            _ => None,
+        }
+    };
+    let Some(fleet) = picking_fleet
+        .filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0)
+        .and_then(|fleet| live_fleet(fleet))
+    else {
+        return;
+    };
+    let Some(pre_fisheye_origin) = visual::marker_screen_position(fleet) else {
+        return;
+    };
+    let origin = visual::fisheye_display(pre_fisheye_origin);
+    visual::draw_targeting_arrow(origin);
 }
 
 /// The current profile's bounded fleet pointer slot range.

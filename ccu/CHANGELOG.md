@@ -1,3 +1,7 @@
+# 0.4.16
+
+- Fix the artillery targeting arrow pointing away from the cursor: native `MISSILE_MARK` is drawn in `Gui_RenderElementPass` after `ps_main` in raw screen coordinates, so the pre-fisheye arrow tip was barrel-warped relative to the cursor. Hook the post-`ps_main` `MAPMODE_FLEET` flush (`0x14030da75`) and draw the arrow there; its origin is the fisheye-display-mapped fleet anchor so it still meets the range-ring centre, and its tip uses the unwarped cursor position.
+
 # 0.4.15
 
 - Replace the tenths-stepping `EST.HIT` animation with a full numeric re-render: when a new estimate is accepted, the old value is erased in one frame and the new digits type in one character at a time at the card's original typewriter pace.
