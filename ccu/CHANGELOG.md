@@ -1,3 +1,9 @@
+# 0.4.43
+
+- Replace the direct 1000-shell city denial effect with an `hf_events` pack trigger (`shelling_retaliation`). The target city now plays one weighted-random file-driven denial event on landing before any native city event, then resumes the native city event selected for that landing.
+- Add no-refuel, no-shipworks, and no-supplies denial events with Russian/English dialogue, native-style result banners (`НЕТ ЗАПРАВКИ`, `БЕЗ РЕМОНТА`, `НЕТ СНАБЖЕНИЯ`), and city service effects.
+- Lower the BASE BLEED shell price in the Ammo Extended config from 15 to 10 gold without changing the Ammo Extended version.
+
 # 0.4.42
 
 - Narrow the target tooltip card slightly (160 -> 150 px).

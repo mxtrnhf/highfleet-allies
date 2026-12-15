@@ -149,10 +149,10 @@ const RIGHT_CANCEL_SWALLOW_MS: u64 = 200;
 const NOTICE_MS: u64 = 2_500;
 /// A moving fleet cannot open a barrage at or above this speed.
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
-/// At this many launched shells the target city retaliates with a native service-denial action.
+/// At this many launched shells the target city retaliates with a denial event on arrival.
 const CITY_EVENT_ROUNDS: u32 = 1000;
-/// Native city denial effects available in Steam 1.163 (`NO_REFUEL` does not exist).
-const CITY_EVENT_EFFECTS: [&CStr; 2] = [c"no_shipworks", c"no_supplies"];
+/// hf_events packs opt into this trigger to supply the random city-retaliation events.
+const CITY_EVENT_TRIGGER: &CStr = c"shelling_retaliation";
 /// A barrage whose firing fleet closes to this distance from its target city hands off to the
 /// shelling spectator view immediately. Vanilla fleet encounters trigger at 1.0 km
 /// (`CheckMapMotionEncounter`, called from `UpdateStrategicFleet`); staying outside that radius
@@ -569,7 +569,7 @@ unsafe fn city_location(city: [f32; 2]) -> Option<usize> {
     None
 }
 
-/// Fires the 1000-launched-shell city denial event through hf_events on the target city.
+/// Arms the 1000-launched-shell city denial event through hf_events for the target city.
 ///
 /// # Safety
 /// Call on the game thread with `city` the target coordinates captured by the barrage.
@@ -578,12 +578,14 @@ unsafe fn trigger_city_event(city: [f32; 2]) {
         log::warn!("CCU: city event skipped: no live Location at {city:?}");
         return;
     };
-    let effect = CITY_EVENT_EFFECTS[pick(CITY_EVENT_EFFECTS.len())];
-    let applied = crate::hf_events::apply_city_effect(location, effect);
+    let scheduled = crate::hf_events::schedule_city_event(location, CITY_EVENT_TRIGGER);
     log::info!(
-        "CCU: city event at {city:?} after {CITY_EVENT_ROUNDS} launched shells: `{}` {}",
-        effect.to_string_lossy(),
-        if applied { "applied" } else { "not applied" }
+        "CCU: city retaliation at {city:?} after {CITY_EVENT_ROUNDS} launched shells: {}",
+        if scheduled {
+            "scheduled"
+        } else {
+            "not scheduled"
+        }
     );
 }
 

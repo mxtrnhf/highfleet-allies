@@ -1,7 +1,8 @@
 //! Client for the hf_events runtime API (`hf_events_v1`).
 //!
-//! hf_events owns the native city-effect implementation and exports a versioned table; CCU only
-//! resolves the export lazily and asks it to apply an effect to the shelled city's live Location.
+//! hf_events owns the staged event packs and dispatches city-arrival events; CCU only resolves
+//! the export lazily and asks it to schedule the 1000-shell retaliation trigger for the target
+//! city.
 
 use std::{
     ffi::{c_char, CStr},
@@ -12,7 +13,8 @@ use hf_mod_support::standalone;
 
 #[repr(C)]
 struct EventsApi {
-    apply_city_effect: unsafe extern "C" fn(usize, *const c_char) -> u8,
+    _apply_city_effect: unsafe extern "C" fn(usize, *const c_char) -> u8,
+    schedule_city_event: unsafe extern "C" fn(usize, *const c_char) -> u8,
 }
 
 static API: Mutex<Option<&'static EventsApi>> = Mutex::new(None);
@@ -33,18 +35,18 @@ fn api() -> Option<&'static EventsApi> {
     Some(api)
 }
 
-/// Applies one native city effect through hf_events to a live Location.
+/// Arms one random staged pack event with `trigger` for the next city arrival at `location`.
 ///
 /// # Safety
 /// Call on the game thread with `location` a live game-owned Location that remains alive for
 /// this call.
-pub(crate) unsafe fn apply_city_effect(location: usize, effect: &CStr) -> bool {
+pub(crate) unsafe fn schedule_city_event(location: usize, trigger: &CStr) -> bool {
     let Some(api) = api() else {
         log::warn!(
-            "CCU: hf_events runtime is unavailable; city effect `{}` skipped",
-            effect.to_string_lossy()
+            "CCU: hf_events runtime is unavailable; city event `{}` skipped",
+            trigger.to_string_lossy()
         );
         return false;
     };
-    (api.apply_city_effect)(location, effect.as_ptr()) != 0
+    (api.schedule_city_event)(location, trigger.as_ptr()) != 0
 }

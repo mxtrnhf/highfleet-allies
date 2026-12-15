@@ -7,7 +7,7 @@ Leave `"enable": true` in `Modloader/config/ccu.json` before starting the game.
 
 In any city supplies room, hover the painted BASE BLEED crate (Ammo Extended places
 the shelf panel there) and click it, choose the number of shells with the
-slider, then click **BUY**. Each shell costs **15 gold**. The first visit to a
+slider, then click **BUY**. Each shell costs **10 gold**. The first visit to a
 city stocks 12,500 shells; the city keeps the remainder across visits and saves,
 and the owned shells live in the profile item list. BASE BLEED carries calibre 250, so
 it never appears in tactical ammunition selectors or gun reserves.
@@ -253,12 +253,13 @@ part counts and HP; a template can lose parts and still show 100% HP.
   the firing order. Leaving the spectator view through the title screen/save load
   skips the native return callback, so the strategic-map tick clears any raid state
   still marked active before a later close-range handoff.
-- When a barrage has launched **1000** rounds, the target city triggers one random
-  native denial event through `hf_events`: shipworks (`NO_SHIPWORKS`) or the
-  supplies shop (`NO_SUPPLIES`). The action persists on that city's `Location`
-  (`m_shipworks` / `m_supplies`) and removes the matching landing-hub button when
-  it is the current city. Steam 1.163 has no native refuel-denial action, so
-  refuel is not offered by the random event.
+- When a barrage has launched **1000** rounds, CCU arms the `shelling_retaliation`
+  trigger in `hf_events` for the target city. On the next landing there, a
+  weighted-random file-driven pack event plays first, before any native city event:
+  no refueling (`Location+0x274` fuel stock zeroed, `НЕТ ЗАПРАВКИ`), no shipworks
+  (`NO_REPAIR`, `БЕЗ РЕМОНТА`), or no supplies (`NO_SUPPLIES`, `НЕТ СНАБЖЕНИЯ`).
+  After the denial scene, `continue_native_event` resumes the native city event
+  that was selected for that landing, if one spawned.
 - An active barrage aborts immediately if the firing fleet's map speed reaches
   100 km/h again; **АРТ.УДАР** pressed while the barrage is under way and
   **ABORT** do the same. Interrupting stops future launches and leaves unlaunched
@@ -526,7 +527,7 @@ cities alone.
 - With the option off, or on a fleet with only 130 mm or 203 mm guns, no
   preview control should appear. Select a different fleet with 180 mm guns
   and check that it appears.
-- Buy several shells with the slider. Check that each shell costs 15 gold, adds
+- Buy several shells with the slider. Check that each shell costs 10 gold, adds
   to the owned BASE BLEED count, and removes the same amount from the city's initial
   12,500. Cancel should make no changes. After a save and reload, check both
   counts and confirm BASE BLEED stays out of tactical selectors.
