@@ -114,6 +114,27 @@ const SPEED_WARNING_OFFSET_Y: f32 = 44.0;
 const SPEED_WARNING_HALF_WIDTH: f32 = 160.0;
 const SCREEN_WIDTH: f32 = 1920.0;
 const SCREEN_HEIGHT: f32 = 1080.0;
+/// Target-city terminal card: sized like half a desktop context menu, anchored beside the
+/// selected city on the strategic map. It is a border-only white rectangle that grows from its
+/// centre, then reveals the `HIT%` / `CIV.DMG` terminal lines one character at a time.
+const TARGET_CARD_WIDTH: f32 = 128.0;
+const TARGET_CARD_HEIGHT: f32 = 64.0;
+const TARGET_CARD_GAP: f32 = 18.0;
+const TARGET_CARD_MARGIN: f32 = 8.0;
+const TARGET_CARD_GROW_SECONDS: f32 = 0.32;
+const TARGET_CARD_TYPE_INTERVAL: f32 = 0.035;
+const TARGET_CARD_BORDER_WIDTH: f32 = 2.0;
+const TARGET_CARD_PADDING_X: f32 = 10.0;
+const TARGET_CARD_PADDING_Y: f32 = 10.0;
+const TARGET_CARD_LINE_HEIGHT: f32 = 22.0;
+const TARGET_CARD_COLOR: u32 = 0xffff_ffff;
+/// `Media/Fnt/fonts.res` VCR face: the terminal/CRT look for the target card. ASCII glyphs
+/// cover both lines; render with left alignment at whole-pixel coordinates.
+const TARGET_CARD_FONT: &CStr = c"vcr_16";
+const TARGET_CARD_HIT_PREFIX: &[u8] = b"HIT%: ";
+const TARGET_CARD_CIV_PREFIX: &[u8] = b"CIV.DMG: ";
+/// One skull icon unit of the typewriter sequence; its drawn width is about 7-8 px.
+const TARGET_CARD_SKULL_ADVANCE: f32 = 14.0;
 
 type GetFontFn = unsafe extern "win64" fn(*mut u8, *const c_char) -> *mut u8;
 type StyleFontFn = unsafe extern "win64" fn(*const c_char, f32, i32, u32) -> *mut u8;
@@ -670,6 +691,263 @@ pub(super) unsafe fn draw_speed_warning(city: [f32; 2]) {
 pub(super) unsafe fn world_line(from: [f32; 2], to: [f32; 2], width: f32, color: u32) {
     let draw: DrawWorldLineFn = std::mem::transmute(DRAW_WORLD_LINE);
     draw(from.into(), to.into(), width, color, 0, 0, 0.0, 1, 0.0);
+}
+
+/// Submits one native screen-space line into the same pre-fisheye batch the targeting arrow
+/// uses. The endpoints are already the map's projected screen coordinates.
+unsafe fn screen_line(from: [f32; 2], to: [f32; 2], width: f32, color: u32) {
+    let draw: DrawWorldLineFn = std::mem::transmute(DRAW_WORLD_LINE);
+    draw(from.into(), to.into(), width, color, 0, 1, 0.0, 1, 0.0);
+}
+
+/// Draws a white border-only rectangle from four screen-space lines.
+unsafe fn draw_border(left: f32, top: f32, width: f32, height: f32) {
+    if !(width > 1.0 && height > 1.0) {
+        return;
+    }
+    let right = left + width;
+    let bottom = top + height;
+    for (from, to) in [
+        ([left, top], [right, top]),
+        ([right, top], [right, bottom]),
+        ([right, bottom], [left, bottom]),
+        ([left, bottom], [left, top]),
+    ] {
+        screen_line(from, to, TARGET_CARD_BORDER_WIDTH, TARGET_CARD_COLOR);
+    }
+}
+
+/// Renders one ASCII slice at a whole-pixel position using the already-styled VCR font and
+/// optionally returns its rendered width for placing the dynamic `N` or skull icons after it.
+unsafe fn render_ascii(font: *mut u8, x: f32, y: f32, bytes: &[u8], width_out: Option<&mut f32>) {
+    if bytes.is_empty() {
+        if let Some(width) = width_out {
+            *width = 0.0;
+        }
+        return;
+    }
+    let mut buffer = [0u8; 48];
+    let length = bytes.len().min(buffer.len() - 1);
+    buffer[..length].copy_from_slice(&bytes[..length]);
+    let render: RenderTextFn = std::mem::transmute(FONT_RENDER);
+    let width_ptr = width_out.map_or(std::ptr::null_mut(), |width| width as *mut f32);
+    render(
+        font,
+        x.round(),
+        y.round(),
+        0,
+        buffer.as_ptr().cast(),
+        width_ptr,
+        std::ptr::null_mut(),
+        0.0,
+        0.0,
+    );
+}
+
+/// Miniature line-art skull icon for the `CIV.DMG` row. Head ring, eye sockets, jaw and teeth
+/// are drawn with the native line/circle primitives so the icon follows the map CRT treatment.
+unsafe fn draw_skull(cx: f32, cy: f32, zoom_scale: f32) {
+    if !zoom_scale.is_finite() || zoom_scale <= 0.0 {
+        return;
+    }
+    screen_circle([cx, cy - 0.8], 3.6 / zoom_scale, TARGET_CARD_COLOR, 1);
+    for dx in [-1.5, 1.1] {
+        screen_line(
+            [cx + dx, cy - 1.2],
+            [cx + dx + 0.4, cy - 1.2],
+            1.5,
+            TARGET_CARD_COLOR,
+        );
+    }
+    screen_line(
+        [cx - 2.2, cy + 2.3],
+        [cx - 2.2, cy + 4.6],
+        1.0,
+        TARGET_CARD_COLOR,
+    );
+    screen_line(
+        [cx + 2.2, cy + 2.3],
+        [cx + 2.2, cy + 4.6],
+        1.0,
+        TARGET_CARD_COLOR,
+    );
+    screen_line(
+        [cx - 2.2, cy + 4.6],
+        [cx + 2.2, cy + 4.6],
+        1.0,
+        TARGET_CARD_COLOR,
+    );
+    for dx in [-1.1, 0.0, 1.1] {
+        screen_line(
+            [cx + dx, cy + 2.8],
+            [cx + dx, cy + 4.6],
+            1.0,
+            TARGET_CARD_COLOR,
+        );
+    }
+}
+
+fn decimal_digits(mut value: u32, buffer: &mut [u8; 4]) -> &[u8] {
+    let mut start = buffer.len();
+    loop {
+        start -= 1;
+        buffer[start] = b'0' + (value % 10) as u8;
+        value /= 10;
+        if value == 0 {
+            break;
+        }
+    }
+    &buffer[start..]
+}
+
+/// Draws the selected artillery target's terminal card beside its city on the strategic map.
+///
+/// The card is only shown on the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` 1 and
+/// 2). It grows from an empty border to its final size, then types `HIT%: N` and
+/// `CIV.DMG: <skulls>` one cell at a time. The animation clock is the selection instant, so a
+/// later change to N only changes the numeric field: the border does not regrow, the static
+/// prefix and CIV.DMG row do not retype, and the random skull count stays fixed for the
+/// selection. Because this is the immediate-mode map seam, all visible primitives are
+/// resubmitted each frame, but only the `N` string is rebuilt from the live estimate.
+///
+/// # Safety
+/// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
+/// map renderer active and `city` finite world coordinates.
+pub(super) unsafe fn draw_target_card(
+    city: [f32; 2],
+    selected_at: Instant,
+    hit_percent: u32,
+    skulls: u8,
+) {
+    if !matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2) {
+        return;
+    }
+    let screen = project(city);
+    if !screen.iter().all(|value| value.is_finite()) {
+        return;
+    }
+    let elapsed = Instant::now()
+        .saturating_duration_since(selected_at)
+        .as_secs_f32();
+    if !elapsed.is_finite() || elapsed < 0.0 {
+        return;
+    }
+    let mut left = screen[0] + TARGET_CARD_GAP;
+    if left + TARGET_CARD_WIDTH > SCREEN_WIDTH - TARGET_CARD_MARGIN {
+        left = screen[0] - TARGET_CARD_GAP - TARGET_CARD_WIDTH;
+    }
+    let max_left = SCREEN_WIDTH - TARGET_CARD_WIDTH - TARGET_CARD_MARGIN;
+    let left = left.clamp(TARGET_CARD_MARGIN, max_left.max(TARGET_CARD_MARGIN));
+    let max_top = SCREEN_HEIGHT - TARGET_CARD_HEIGHT - TARGET_CARD_MARGIN;
+    let top = (screen[1] - TARGET_CARD_HEIGHT * 0.5)
+        .clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
+
+    let grow = (elapsed / TARGET_CARD_GROW_SECONDS).clamp(0.0, 1.0);
+    let ease = 1.0 - (1.0 - grow).powi(3);
+    if grow < 1.0 {
+        let width = TARGET_CARD_WIDTH * ease;
+        let height = TARGET_CARD_HEIGHT * ease;
+        let left = left + (TARGET_CARD_WIDTH - width) * 0.5;
+        let top = top + (TARGET_CARD_HEIGHT - height) * 0.5;
+        draw_border(left, top, width, height);
+        return;
+    }
+    draw_border(left, top, TARGET_CARD_WIDTH, TARGET_CARD_HEIGHT);
+
+    let reveal =
+        ((elapsed - TARGET_CARD_GROW_SECONDS) / TARGET_CARD_TYPE_INTERVAL).floor() as usize;
+    if reveal == 0 {
+        return;
+    }
+    let manager = read::<usize>(MEDIA_RES);
+    if manager == 0 {
+        return;
+    }
+    let get_font: GetFontFn = std::mem::transmute(GET_FONT);
+    let font = get_font(manager as *mut u8, TARGET_CARD_FONT.as_ptr());
+    if font.is_null() || !plausible(font as usize) {
+        return;
+    }
+    let base = font as usize;
+    let (Some(old_scale), Some(old_color), Some(old_blend)) = (
+        rd::<f32>(base + FONT_SCALE),
+        rd::<u32>(base + FONT_COLOR),
+        rd::<i32>(base + FONT_BLEND),
+    ) else {
+        return;
+    };
+    let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
+    style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, TARGET_CARD_COLOR);
+
+    let mut digits_buffer = [0u8; 4];
+    let digits = decimal_digits(hit_percent.min(100), &mut digits_buffer);
+    let text_x = left + TARGET_CARD_PADDING_X;
+    let line1_y = top + TARGET_CARD_PADDING_Y;
+    let line1_len = TARGET_CARD_HIT_PREFIX.len() + digits.len();
+    if reveal > 0 {
+        let shown = reveal.min(line1_len);
+        if shown < TARGET_CARD_HIT_PREFIX.len() {
+            render_ascii(
+                font,
+                text_x,
+                line1_y,
+                &TARGET_CARD_HIT_PREFIX[..shown],
+                None,
+            );
+        } else {
+            let mut prefix_width = 0.0f32;
+            render_ascii(
+                font,
+                text_x,
+                line1_y,
+                TARGET_CARD_HIT_PREFIX,
+                Some(&mut prefix_width),
+            );
+            let digits_shown = (shown - TARGET_CARD_HIT_PREFIX.len()).min(digits.len());
+            if digits_shown > 0 {
+                render_ascii(
+                    font,
+                    text_x + prefix_width,
+                    line1_y,
+                    &digits[..digits_shown],
+                    None,
+                );
+            }
+        }
+    }
+    let reveal2 = reveal.saturating_sub(line1_len);
+    if reveal2 > 0 {
+        let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
+        if reveal2 < TARGET_CARD_CIV_PREFIX.len() {
+            render_ascii(
+                font,
+                text_x,
+                line2_y,
+                &TARGET_CARD_CIV_PREFIX[..reveal2],
+                None,
+            );
+        } else {
+            let mut prefix_width = 0.0f32;
+            render_ascii(
+                font,
+                text_x,
+                line2_y,
+                TARGET_CARD_CIV_PREFIX,
+                Some(&mut prefix_width),
+            );
+            let skulls_shown = (reveal2 - TARGET_CARD_CIV_PREFIX.len()).min(usize::from(skulls));
+            let zoom_scale: f32 = read(MAP_ZOOM_SCALE);
+            if zoom_scale.is_finite() && zoom_scale > 0.0 {
+                for index in 0..skulls_shown {
+                    let cx =
+                        text_x + prefix_width + TARGET_CARD_SKULL_ADVANCE * (index as f32 + 0.5);
+                    let cy = line2_y + TARGET_CARD_LINE_HEIGHT * 0.5;
+                    draw_skull(cx, cy, zoom_scale);
+                }
+            }
+        }
+    }
+    style(TARGET_CARD_FONT.as_ptr(), old_scale, old_blend, old_color);
 }
 
 /// The lead `(0, 0)` per-ship map body of `fleet`, matching `Player_GetAimPoint` (`0x1400f4fd0`).

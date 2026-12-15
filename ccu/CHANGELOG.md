@@ -1,3 +1,7 @@
+# 0.4.10
+
+- Add a terminal-style target card beside the selected artillery city on the strategic map. It is shown only at the two closest map zoom levels (`MAP_ZOOM_MODE` 1 and 2), starts as a white border-only empty rectangle that grows from its centre, then reveals `HIT%: N` and `CIV.DMG: <1-2 random skull icons>` one cell at a time in the `vcr_16` terminal font. The `HIT%` number is the rounded any-hit percentage for the planned rounds and live firing solution; a change updates only the numeric field, without regrowing the box, retyping the labels, or rerolling the skulls.
+
 # 0.4.9
 
 - Draw the strategic-map shelling visuals before the map's full-screen `ps_fisheye` pass instead of after it: hook the stage `0x3d` flush at `0x14030d620` and submit into the pre-fisheye target before the original flush. The native white marker and `displayLables` range circles are warped by `ps_fisheye` about the screen centre; matching that pass removes the remaining ring/arrow displacement and pan drift while keeping the CRT `ps_main` pass.

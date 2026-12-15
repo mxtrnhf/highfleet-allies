@@ -172,6 +172,8 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     last_clock: None,
     last_refresh: None,
     last_control_click: None,
+    target_selected_at: None,
+    target_skulls: 1,
 });
 
 struct Fleet {
@@ -371,6 +373,11 @@ struct Menu {
     last_clock: Option<f64>,
     last_refresh: Option<Instant>,
     last_control_click: Option<Instant>,
+    /// Wall-clock instant the previewed city was selected; drives the strategic-map target
+    /// card's border grow and typewriter reveal. Cleared outside `Phase::Preview`.
+    target_selected_at: Option<Instant>,
+    /// Random 1 or 2 skull icons chosen once per city selection for the `CIV.DMG` row.
+    target_skulls: u8,
 }
 
 impl Menu {
@@ -396,6 +403,7 @@ impl Menu {
         if current.is_none_or(|fleet| fleet.identity != planned) {
             self.phase = Phase::Closed;
             self.speed_warning = None;
+            self.target_selected_at = None;
         }
     }
 
@@ -664,7 +672,15 @@ unsafe extern "C" fn on_map_frame() {
     // before the menu snapshot and independently of whether a fleet is selected. It keeps its own
     // `map_ready` gate, which keeps it off the intro and every other dialogue scene that renders
     // over the map.
-    let (selecting, picking, targeting_fleet, target_city, firing_fleet, speed_warning) = {
+    let (
+        selecting,
+        picking,
+        targeting_fleet,
+        target_city,
+        firing_fleet,
+        speed_warning,
+        target_card,
+    ) = {
         let Ok(menu) = MENU.try_lock() else {
             return;
         };
@@ -677,6 +693,12 @@ unsafe extern "C" fn on_map_frame() {
             Phase::Preview { city, .. } => menu.speed_warning.filter(|&warned| warned == city),
             _ => None,
         };
+        let target_card = match menu.phase {
+            Phase::Preview { city, .. } => menu
+                .target_selected_at
+                .map(|selected_at| (city, selected_at, menu.target_skulls, menu.planned)),
+            _ => None,
+        };
         (
             menu.selecting(),
             picking,
@@ -684,6 +706,7 @@ unsafe extern "C" fn on_map_frame() {
             city,
             menu.barrage.as_ref().map(|barrage| barrage.fleet),
             speed_warning,
+            target_card,
         )
     };
     // SAFETY: the seam runs on the game thread with the native renderer active, before the map's
@@ -724,6 +747,14 @@ unsafe extern "C" fn on_map_frame() {
         if let Some(city) = speed_warning {
             visual::draw_speed_warning(city);
         }
+    }
+    // Terminal card next to the selected artillery target. Its grow/typewriter state follows
+    // the selection instant; LATER changes to the live any-hit estimate only change the `N`
+    // field, never the border growth, typed labels, or random skull count.
+    if let (Some(fleet), Some((city, selected_at, skulls, planned))) = (selected_fleet, target_card)
+    {
+        let hit_percent = target_hit_percent(fleet, city, planned);
+        visual::draw_target_card(city, selected_at, hit_percent, skulls);
     }
     // The barrage visualization continues even when a different fleet is selected.
     if let Some(fleet) = firing_fleet {
@@ -947,6 +978,29 @@ unsafe fn fleet_radar_snapshot(fleet: usize) -> Option<([f32; 2], Radar)> {
     Some((position, radar))
 }
 
+/// The `HIT%` number shown on the target card: rounded any-hit percentage for the planned
+/// rounds at the current firing distance and fire-control multiplier. Zero rounds, an
+/// out-of-range target or an invalid solution display `0`.
+///
+/// # Safety
+/// Call on the live map seam with `fleet` a live escadra revalidated in this callback.
+unsafe fn target_hit_percent(fleet: usize, city: [f32; 2], rounds: u32) -> u32 {
+    if rounds == 0 {
+        return 0;
+    }
+    let Some((position, radar)) = fleet_radar_snapshot(fleet) else {
+        return 0;
+    };
+    let distance = (position[0] - city[0]).hypot(position[1] - city[1]);
+    let hit_multiplier = radar.hit_multiplier(position, city);
+    match estimate(distance, rounds, hit_multiplier) {
+        Some(Estimate::InRange {
+            any_hit_percent, ..
+        }) if any_hit_percent.is_finite() => any_hit_percent.round().clamp(0.0, 100.0) as u32,
+        _ => 0,
+    }
+}
+
 /// Snapshot the active friendly fleet and the rounds its working 180 mm mounts can fire.
 ///
 /// # Safety
@@ -1075,6 +1129,7 @@ pub(crate) unsafe fn tick() {
             menu.phase = Phase::Closed;
             menu.barrage = None;
             menu.speed_warning = None;
+            menu.target_selected_at = None;
         }
         return;
     }
@@ -1095,6 +1150,7 @@ pub(crate) unsafe fn tick() {
         menu.barrage = None;
         menu.phase = Phase::Closed;
         menu.speed_warning = None;
+        menu.target_selected_at = None;
         menu.last_refresh = None;
         visual::clear();
     }
@@ -1109,6 +1165,7 @@ pub(crate) unsafe fn tick() {
         if !charge_launched(barrage, clock) {
             menu.barrage = None;
             menu.phase = Phase::Closed;
+            menu.target_selected_at = None;
             menu.notice(wall_now, "BASE BLEED STOCK UNAVAILABLE");
             visual::clear();
             return;
@@ -1131,6 +1188,7 @@ pub(crate) unsafe fn tick() {
                 };
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
+                menu.target_selected_at = None;
                 drop(menu);
                 // The raid resolves the real shell count from the defenders' own hull sizes, so a
                 // preview with no expected hit still opens the scene.
@@ -1153,6 +1211,7 @@ pub(crate) unsafe fn tick() {
             None if barrage.start_clock.is_some() => {
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
+                menu.target_selected_at = None;
                 visual::clear();
                 menu.notice(wall_now, "BARRAGE LOST");
             }
@@ -1595,9 +1654,11 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
     if read::<u8>(CAMPAIGN_MAP) == 0 {
         menu.phase = Phase::Closed;
         menu.barrage = None;
+        menu.target_selected_at = None;
     }
     if !map_ready() || (!owned && (name.starts_with("KEY_ESC") || name.starts_with("QUIT_"))) {
         menu.phase = Phase::Closed;
+        menu.target_selected_at = None;
         return owned;
     }
     if button as u32 != 1 {
@@ -1642,6 +1703,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         }
         menu.phase = Phase::Closed;
         menu.speed_warning = None;
+        menu.target_selected_at = None;
         drop(menu);
         if firing_here {
             // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
@@ -1667,6 +1729,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         if fleet.identity != planned {
             menu.phase = Phase::Closed;
             menu.speed_warning = None;
+            menu.target_selected_at = None;
             return true;
         }
         let stock = hgbb_stock::available();
@@ -1746,6 +1809,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         // Firing starts on the press itself: no wind-up delay before the first shell leaves.
         begin_firing(&mut barrage, clock);
         menu.barrage = Some(barrage);
+        menu.target_selected_at = None;
         drop(menu);
         // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
         sound::shelling_ranging_shot(weight);
@@ -1776,6 +1840,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             // fleet returned above, so this never aborts one; that stays on ABORT.
             menu.phase = Phase::Closed;
             menu.speed_warning = None;
+            menu.target_selected_at = None;
             menu.planned = 0;
             menu.notice = None;
             menu.last_refresh = None;
@@ -1799,6 +1864,8 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 city,
             };
             menu.speed_warning = None;
+            menu.target_selected_at = Some(now);
+            menu.target_skulls = 1 + pick(2) as u8;
         }
     }
     true
