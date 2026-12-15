@@ -48,13 +48,12 @@ const FLEET_MAP_BODIES: usize = 0x288;
 const FLEET_MAP_BODY_COUNT: usize = 0x290;
 const LIST_NEXT: usize = 0x0;
 const LIST_DATA: usize = 0x10;
-/// `MapShipBody + 0x50`: the `Body` whose position `MapShipBody_FollowRoute` steers.
+/// `MapShip + 0x50`: the linked `MapShipBody` (a `Body`) whose position `MapShipBody_FollowRoute`
+/// steers.
 const MAP_SHIP_BODY: usize = 0x50;
 /// `MapShipBody` grid cell coordinates; `Player_GetAimPoint` selects the lead `(0, 0)` entry.
 const MAP_SHIP_CELL_X: usize = 0x90;
 const MAP_SHIP_CELL_Y: usize = 0x94;
-/// Cached screen-space aim point read by `Player_GetAimPoint` (`0x1400f4fd0`) in high zoom.
-const MAP_SHIP_BODY_SCREEN_POS: usize = 0xa40;
 const MAX_MAP_BODIES: usize = 64;
 /// The escadra's own map position, the same `+0x150` the fleet icon body is moved to every frame.
 const FLEET_POSITION: usize = 0x150;
@@ -105,12 +104,13 @@ const FONT_BLEND: usize = 0x1028;
 /// A VCR face from `Media/Fnt/fonts.res`; its glyph table covers CP1251 uppercase Cyrillic.
 const SPEED_WARNING_FONT: &CStr = c"vcr_16";
 const SPEED_WARNING_COLOR: u32 = 0xffff_de00;
-/// `СЛИШКОМ БЫСТРО ДЛЯ ОБСТРЕЛА` encoded as CP1251 bytes (the byte-indexed HGE glyph table) and
+/// `СБРОСЬ СКОРОСТЬ` encoded as CP1251 bytes (the byte-indexed HGE glyph table) and
 /// NUL-terminated.
-const SPEED_WARNING_TEXT: &[u8] = b"\xD1\xCB\xC8\xD8\xCA\xCE\xCC\x20\xC1\xDB\xD1\xD2\xD0\xCE\x20\xC4\xCB\xDF\x20\xCE\xC1\xD1\xD2\xD0\xC5\xCB\xC0\x00";
+const SPEED_WARNING_TEXT: &[u8] =
+    b"\xD1\xC1\xD0\xCE\xD1\xDC\x20\xD1\xCA\xCE\xD0\xCE\xD1\xD2\xDC\x00";
 /// Screen-pixel offset above the projected target city, and the half-width reserved for the
-/// 27-character vcr_16 label when clamping to the 1920x1080 frame.
-const SPEED_WARNING_OFFSET_Y: f32 = 34.0;
+/// vcr_16 label when clamping to the 1920x1080 frame.
+const SPEED_WARNING_OFFSET_Y: f32 = 44.0;
 const SPEED_WARNING_HALF_WIDTH: f32 = 160.0;
 const SCREEN_WIDTH: f32 = 1920.0;
 const SCREEN_HEIGHT: f32 = 1080.0;
@@ -701,46 +701,32 @@ unsafe fn flagship_map_body(fleet: usize) -> Option<usize> {
 
 /// Where a fleet is drawn on the map, in world coordinates.
 ///
-/// Mirrors `Player_GetAimPoint` (`0x1400f4fd0`): when zoomed out (`ZOOM_LEVEL != 1`), the fleet is
-/// drawn as the escadra circle at its logical position (`+0x150`). Only in high zoom
-/// (`ZOOM_LEVEL == 1`), where individual ship bodies are drawn, does it follow the lead `(0, 0)`
-/// per-ship map body.
+/// While the fleet is airborne the game draws per-ship map bodies steered by
+/// `MapShipBody_FollowRoute` (`0x1401186a0`), so those trail the fleet's logical position
+/// (`+0x150`); the lead `(0, 0)` body is the ship to follow. Once the fleet has landed the game
+/// empties the list and the escadra circle is drawn at `+0x150`.
 ///
 /// # Safety
 /// Call with `fleet` a live escadra revalidated in this callback; every pointer is read once and
 /// never retained.
 pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
-    if read::<i32>(MAP_ZOOM_MODE) == 1 {
-        if let Some(body) = flagship_map_body(fleet) {
-            if let Some(position) = rd::<[f32; 2]>(body + offset_of!(Body, position_x))
-                .filter(|pos| pos.iter().all(|value| value.is_finite()))
-            {
-                return Some(position);
-            }
+    if let Some(body) = flagship_map_body(fleet) {
+        if let Some(position) = rd::<[f32; 2]>(body + offset_of!(Body, position_x))
+            .filter(|pos| pos.iter().all(|value| value.is_finite()))
+        {
+            return Some(position);
         }
     }
     rd::<[f32; 2]>(fleet + FLEET_POSITION).filter(|pos| pos.iter().all(|value| value.is_finite()))
 }
 
-/// The screen point the shelling radius is centred on, matching `Player_GetAimPoint` (`0x1400f4fd0`).
-///
-/// Zoomed out (`ZOOM_LEVEL != 1`), this projects `fleet + 0x150` with scale `1.0` — the exact
-/// centre of the player escadra circle. Zoomed in (`ZOOM_LEVEL == 1`), it reads the lead `(0, 0)`
-/// map body's cached screen position at `+0xa40` (falling back to projecting its world position).
+/// The screen point the shelling radius is centred on: the fleet's drawn ship/fleet position,
+/// projected the way the native map draws it (`1.3` in high zoom, `1.0` otherwise).
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
 /// this callback.
 pub(super) unsafe fn ring_centre(fleet: usize) -> Option<[f32; 2]> {
-    if read::<i32>(MAP_ZOOM_MODE) == 1 {
-        if let Some(body) = flagship_map_body(fleet) {
-            if let Some(screen) = rd::<[f32; 2]>(body + MAP_SHIP_BODY_SCREEN_POS).filter(|pos| {
-                pos.iter().all(|value| value.is_finite()) && (pos[0] != 0.0 || pos[1] != 0.0)
-            }) {
-                return Some(screen);
-            }
-        }
-    }
     let point = project(drawn_fleet_position(fleet)?);
     point.iter().all(|value| value.is_finite()).then_some(point)
 }

@@ -1,3 +1,9 @@
+# 0.4.6
+
+- Change the map speed warning to `СБРОСЬ СКОРОСТЬ` and raise it slightly above the target city.
+- Move the strategic-map shelling visuals (range ring, targeting arrow, speed warning, shell dots and impact rings) from the M11 seam to the map renderer's flush immediately before the bloom and `ShaderMapPostProcessing` CRT pass, so the map's post-process affects them.
+- Center the artillery range ring on the drawn ship/fleet in every zoom mode instead of using the high-zoom cached aim point; follow the lead per-ship map body whenever the fleet's map body list is present and fall back to the fleet's logical map position when it is empty.
+
 # 0.4.5
 
 - Rename the player-facing shell name from HGBB to **BASE BLEED**: the shelling preview, stock notices and the Ammo Extended preset display names now use BASE BLEED (`ITEM_HGBB` remains the internal item id, so existing saves and stock remain valid).

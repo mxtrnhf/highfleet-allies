@@ -52,9 +52,10 @@ const SECONDS_PER_HOUR: f64 = 3_600.0;
 const GET_PROPERTY_LINKED_OBJECT: usize = 0x1_4021_b070;
 const GET_STATS: usize = 0x1_4028_1e00;
 const COPY_STRING: usize = 0x1_4000_56e0;
-/// Map renderer's clean screen-space flush call (`VideoTask_RenderMapScene`, M11).
-/// Take the firing position after the strategic fleet's movement for this frame.
-const MAP_FRAME_SEAM: usize = 0x1_4030_dae4;
+/// The map renderer's flush immediately before the bloom and CRT map post-process
+/// (`VideoTask_RenderMapScene`, `0x14030d9b0`). Drawing here receives the same map post-process as
+/// the map itself, instead of sitting at M11 (`0x14030dae4`) after it.
+const MAP_FRAME_SEAM: usize = 0x1_4030_d935;
 const FLUSH: usize = 0x1_4008_3b50;
 
 const ESCADRA_CLASS: u16 = 0x147;
@@ -651,7 +652,8 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     encounter::install(session)
 }
 
-/// Runs after the map simulation and before drawing, on the game thread.
+/// Runs after the map simulation and the map's own draws, before the map post-process, on the
+/// game thread.
 unsafe extern "C" fn on_map_frame() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
@@ -682,8 +684,8 @@ unsafe extern "C" fn on_map_frame() {
             speed_warning,
         )
     };
-    // SAFETY: M11 runs on the game thread with the native line renderer active.
-    // The menu snapshot holds no lock across renderer calls.
+    // SAFETY: the seam runs on the game thread with the native renderer active, before the map
+    // post-process. The menu snapshot holds no lock across renderer calls.
     let selected_targeting =
         targeting_fleet.filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0);
     let targeting_origin = selected_targeting.and_then(|fleet| firing_fleet_position(fleet));

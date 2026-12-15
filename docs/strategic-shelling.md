@@ -24,7 +24,7 @@ count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 10
 rounds or the available stock, whichever is lower. **FIRE** starts the barrage
 only while the fleet's map speed is below **100 km/h**; at or above the limit
 the press is refused, the panel reports `TOO FAST TO SHELL`, and the strategic
-map shows `СЛИШКОМ БЫСТРО ДЛЯ ОБСТРЕЛА` above the target city in the game's
+map shows `СБРОСЬ СКОРОСТЬ` above the target city in the game's
 `vcr_16` CP1251 font while the fleet stays fast. Target and round selection
 still work while moving. **CANCEL** leaves the preview. During a barrage
 **ABORT** leaves unlaunched rounds in stock.
@@ -203,12 +203,17 @@ part counts and HP; a template can lose parts and still show 100% HP.
   Bursts of two to five big-far cannon reports with stock clipped transients
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
-- Map visualization uses the native `Gfx_DrawWorldLine` primitive on the M11
-  seam; the only text is the speed-limit warning above the target city. Each
-  visible shell is one filled disc — a dot — drawn as three
-  concentric `Gfx_DrawCircleClipped` rings (0.5, 2 and 3.5 px radius, 2 px stroke) so
-  the strokes close into a circle; a single wide stroke over the primitive's six-segment
-  ring draws radial spokes. Dots keep travelling
+- Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
+  renderer's flush (`0x14030d935`) immediately before the bloom and
+  `ShaderMapPostProcessing` CRT pass (`0x14030d9b0`), so the range ring, targeting
+  arrow, speed-limit warning and shell/impact visuals receive the same CRT
+  post-process as the map. The range ring follows the fleet's lead
+  per-ship map body when present and its logical map position when the fleet is
+  landed. The only text is the speed-limit warning above the target city. Each
+  visible shell is one filled disc — a dot — drawn as two
+  concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
+  the strokes close into a small disc; a single wide stroke over the primitive's
+  six-segment ring draws radial spokes. Dots keep travelling
   when another fleet is selected and follow the battery's launch cadence. At high
   cadence up to 24 airborne rounds are sampled by a fixed per-barrage stride, so
   a dot keeps its identity through impact instead of jumping as the sampling
@@ -361,11 +366,11 @@ part counts and HP; a template can lose parts and still show 100% HP.
 - `Escadra` and `Location` share the `Mark` position at `+0x150/+0x154`.
   `Escadra_ApplyMapModeFields` (`0x1400f92b0`) sets the current altitude
   at `+0x168` to 9000; `+0x368` is the requested altitude, not the current one.
-- The map renderer's flush call (`0x14030dae4` → `0x140083b50`, M11) observes
-  the firing fleet's position after its movement update. It follows the
-  original fleet identity through selection changes, interpolates new
-  tracer launches between observations, and never changes an airborne
-  tracer's launch point.
+- The map renderer's flush call (`0x14030d935` → `0x140083b50`) runs immediately
+  before the map post-process and observes the firing fleet's position after its
+  movement update. It follows the original fleet identity
+  through selection changes, interpolates new tracer launches between
+  observations, and never changes an airborne tracer's launch point.
 - The preview adds no hook sites. It uses the ally DLL's existing game-thread
   GUI input and click dispatch, with bounded fleet, gun and GUI-list reads.
   The native control lives on stage 67, after the stage 65/66 cockpit panels,
