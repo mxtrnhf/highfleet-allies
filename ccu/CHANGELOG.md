@@ -1,3 +1,7 @@
+# 0.4.32
+
+- Apply the reapplied native panel-shake offset additively on top of the live panel position (the same write path as the earlier working CCU shake), instead of overwriting from the stored base fields; the lanyard anchor records the final applied `MAPMODE_FLEET` displacement.
+
 # 0.4.31
 
 - Make the native shake actually move the cockpit panels: the post-`Gui_ApplyMapModePanelShake` callback now reapplies the exact native smoothed formula (`target = ZOOM*TARGET_SCREEN + 10*FAST_SHAKE`, `cached += 0.1*delta`, `delta/sqrt(|delta|)` with the nine per-panel factors) to the panel positions after the native call, so the `FAST_SHAKE` burst is no longer lost even if the native pass skips or partially resolves its panels. The `MAPMODE_FLEET` offset recorded for the lanyard anchor is the actually applied offset.

@@ -1115,11 +1115,33 @@ unsafe extern "C" fn after_native_panel_shake() {
                 let base_y = rd::<f32>(element + PANEL_BASE_Y).unwrap_or(0.0);
                 let offset_x = shake[0] * factor;
                 let offset_y = shake[1] * factor;
-                write_f32(element + POSITION_X, base_x + offset_x);
-                write_f32(element + POSITION_Y, base_y + offset_y);
+                // Add on top of the position the native pass just wrote (which resets to the
+                // panel base each frame); this is the same write path the earlier CCU shake used.
+                if let Some(x) = rd::<f32>(element + POSITION_X) {
+                    if x.is_finite() {
+                        write_f32(element + POSITION_X, x + offset_x);
+                    }
+                }
+                if let Some(y) = rd::<f32>(element + POSITION_Y) {
+                    if y.is_finite() {
+                        write_f32(element + POSITION_Y, y + offset_y);
+                    }
+                }
                 if panel_name == b"MAPMODE_FLEET" {
-                    NATIVE_FLEET_PANEL_SHAKE[0].store(offset_x.to_bits(), Relaxed);
-                    NATIVE_FLEET_PANEL_SHAKE[1].store(offset_y.to_bits(), Relaxed);
+                    let final_x = rd::<f32>(element + POSITION_X).unwrap_or(base_x + offset_x);
+                    let final_y = rd::<f32>(element + POSITION_Y).unwrap_or(base_y + offset_y);
+                    let applied_x = if base_x.is_finite() {
+                        final_x - base_x
+                    } else {
+                        offset_x
+                    };
+                    let applied_y = if base_y.is_finite() {
+                        final_y - base_y
+                    } else {
+                        offset_y
+                    };
+                    NATIVE_FLEET_PANEL_SHAKE[0].store(applied_x.to_bits(), Relaxed);
+                    NATIVE_FLEET_PANEL_SHAKE[1].store(applied_y.to_bits(), Relaxed);
                 }
             }
         }
