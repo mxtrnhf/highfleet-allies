@@ -1,3 +1,10 @@
+# 0.4.39
+
+- Keep the target tooltip card (`EST.HIT` / `CIV.DMG` box) alive through an active barrage and through an interrupted barrage's landing tail instead of hiding it when the lanyard is pulled or shelling is interrupted.
+- Move the flashing red `ОБСТРЕЛ ПРЕРВАН` warning above that target tooltip card (it was previously placed above the status box).
+- Delay both `СБРОСЬ СКОРОСТЬ` and `ОБСТРЕЛ ПРЕРВАН` until the target card has finished growing to full size and typing its contents, so the warning never overlaps or precedes the box.
+- Stop shaking the map: remove all writes to the game's `FAST_SHAKE_X/Y` and `SLOW_SHAKE` source globals; the impact shake now drives only the cockpit/map-mode GUI panels and the lanyard anchor.
+
 # 0.4.38
 
 - Show the red flashing CP1251 `ОБСТРЕЛ ПРЕРВАН` warning above the shelling status box whenever a barrage is interrupted (speed limit, second АРТ.УДАР, or ABORT) and its launched shells are still resolving, using the same `vcr_16` blink style as the speed warning.

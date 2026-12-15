@@ -885,13 +885,6 @@ unsafe fn panel_shake() -> [f32; 2] {
     }
 }
 
-/// Native screen-shake accumulator (`UpdateZoom` decays it by `x -= x * 1.2` each frame). The
-/// same globals are fed by takeoff, missile launch and `Body_Explode`, and then converted into
-/// map-mode panel motion by `Gui_ApplyMapModePanelShake`.
-const FAST_SHAKE_X: usize = 0x1_4807_5cf0;
-const FAST_SHAKE_Y: usize = 0x1_4807_5cf4;
-const SLOW_SHAKE_SOURCE_X: usize = 0x1_4807_5d00;
-const SLOW_SHAKE_SOURCE_Y: usize = 0x1_4807_5d04;
 const TARGET_SCREEN_X: usize = 0x1_4807_5ce8;
 const TARGET_SCREEN_Y: usize = 0x1_4807_5cec;
 const MAP_ZOOM_LEVEL: usize = 0x1_403c_11c4;
@@ -952,26 +945,6 @@ impl PanelShakeSim {
 
 static PANEL_SHAKE_SIM: Mutex<PanelShakeSim> = Mutex::new(PanelShakeSim::new());
 
-/// Writes one random-direction impulse to the game's `FAST_SHAKE_X/Y` globals.
-///
-/// # Safety
-/// Call on the game thread during the live campaign map; writes only the two fixed 1.163 globals.
-unsafe fn inject_fast_shake(impulse: [f32; 2]) {
-    if !impulse.iter().all(|value| value.is_finite()) {
-        return;
-    }
-    if let Some(x) = rd::<f32>(FAST_SHAKE_X) {
-        if x.is_finite() {
-            write_f32(FAST_SHAKE_X, x + impulse[0]);
-        }
-    }
-    if let Some(y) = rd::<f32>(FAST_SHAKE_Y) {
-        if y.is_finite() {
-            write_f32(FAST_SHAKE_Y, y + impulse[1]);
-        }
-    }
-}
-
 /// Adds a native explosion-style shake: a strong random-direction `FAST_SHAKE` impulse plus a
 /// decaying directional slow-shake source (like `Body_Explode`/missile impact) and a short
 /// random rumble burst. `slow_direction` is the screen-space direction the shock pushes the view.
@@ -985,7 +958,6 @@ pub(crate) unsafe fn add_cockpit_shake(strength: f32, slow_direction: [f32; 2]) 
     }
     let angle = crate::time::pick(360) as f32 * (std::f32::consts::TAU / 360.0);
     let impulse = [angle.cos() * strength, angle.sin() * strength];
-    inject_fast_shake(impulse);
     let slow_source = if slow_direction.iter().all(|value| value.is_finite()) {
         [
             slow_direction[0] * SLOW_SHAKE_SOURCE_GAIN,
@@ -994,16 +966,6 @@ pub(crate) unsafe fn add_cockpit_shake(strength: f32, slow_direction: [f32; 2]) 
     } else {
         [0.0, 0.0]
     };
-    if let Some(x) = rd::<f32>(SLOW_SHAKE_SOURCE_X) {
-        if x.is_finite() {
-            write_f32(SLOW_SHAKE_SOURCE_X, x + slow_source[0]);
-        }
-    }
-    if let Some(y) = rd::<f32>(SLOW_SHAKE_SOURCE_Y) {
-        if y.is_finite() {
-            write_f32(SLOW_SHAKE_SOURCE_Y, y + slow_source[1]);
-        }
-    }
     let now = Instant::now();
     if let Ok(mut sim) = PANEL_SHAKE_SIM.try_lock() {
         sim.pending[0] += impulse[0];
@@ -1016,15 +978,9 @@ pub(crate) unsafe fn add_cockpit_shake(strength: f32, slow_direction: [f32; 2]) 
             strength: strength * NATIVE_SHAKE_BURST_SCALE,
         });
     }
-    let after = (
-        rd::<f32>(FAST_SHAKE_X).unwrap_or(f32::NAN),
-        rd::<f32>(FAST_SHAKE_Y).unwrap_or(f32::NAN),
-    );
     log::info!(
-        "CCU: native impact shake impulse {:.0} -> ({:.1}, {:.1}), slow source=({:.2},{:.2}), burst {:.1} for {:.2}s",
+        "CCU: impact shake impulse={:.0} slow=({:.2},{:.2}) burst={:.1} for {:.2}s (GUI panels only)",
         strength,
-        after.0,
-        after.1,
         slow_source[0],
         slow_source[1],
         strength * NATIVE_SHAKE_BURST_SCALE,

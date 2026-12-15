@@ -227,8 +227,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   `rand(500..800)` (50/50); `Body_Explode` (`0x140029b60`) adds a distance/radius-scaled random
   `FAST_SHAKE` plus a radial slow-shake source (`0x148075d00/d04`). `Nuke_Detonate` (kind 4)
   returns from `Body_Explode` before that block and has no direct `FAST_SHAKE` write.
-- CCU now injects the same accumulator (`FAST_SHAKE_X/Y`) immediately when the lanyard is pulled
-  (initial random-angle 200 impulse plus a 0.65 s decaying per-frame random impulse burst at 22% scale) and
+- CCU simulates the same GUI-only panel shake immediately when the lanyard is pulled (the game's
+  `FAST_SHAKE`/`SLOW_SHAKE` globals are left untouched so the map itself does not shake) and
   runs a private simulation of the native panel-shake math at the map render seam
   (`shelling::on_map_frame`): `target = ZOOM*TARGET_SCREEN + 10*FAST_SHAKE`, `cached += 0.1*delta`,
   offset = `delta/sqrt(|delta|) * factor`, applied directly to the nine panel positions before
@@ -271,7 +271,7 @@ part counts and HP; a template can lose parts and still show 100% HP.
   Bursts of two to five big-far cannon reports with stock clipped transients
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
-- While an interrupted barrage's launched shells are still resolving, the post-`ps_main` overlay draws the red flashing `ОБСТРЕЛ ПРЕРВАН` warning centered above the shelling status box in `vcr_16`. Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
+- The target tooltip card stays visible through an active barrage and through an interrupted barrage's landing tail. While interrupted, the red flashing `ОБСТРЕЛ ПРЕРВАН` warning is centered above that card in `vcr_16`; both it and `СБРОСЬ СКОРОСТЬ` wait until the card has finished growing to full size and typing its contents. Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
   renderer's stage-`0x3d` flush (`0x14030d620`), submitting into the pre-fisheye
   render target before the original flush. The `ShaderMapPostProcessing`
   `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, speed-limit warning,

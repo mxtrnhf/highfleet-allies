@@ -1001,20 +1001,26 @@ pub(super) unsafe fn draw_target_card(
     estimate_retyped_at: Option<Instant>,
     skulls: u8,
     speed_warning: bool,
+    interrupted: bool,
 ) {
+    let reset_warnings = || {
+        if let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() {
+            warning.elapsed = 0.0;
+            warning.last_tick = None;
+        }
+        clear_interrupted_warning();
+    };
     let visible = matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2);
     if !visible {
         if let Ok(mut clock) = TARGET_CARD_CLOCK.try_lock() {
             clock.last_tick = None;
         }
-        if let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() {
-            warning.elapsed = 0.0;
-            warning.last_tick = None;
-        }
+        reset_warnings();
         return;
     }
     let screen = project(city);
     if !screen.iter().all(|value| value.is_finite()) {
+        reset_warnings();
         return;
     }
     let now = Instant::now();
@@ -1045,27 +1051,10 @@ pub(super) unsafe fn draw_target_card(
     let max_top = SCREEN_HEIGHT - TARGET_CARD_HEIGHT - TARGET_CARD_MARGIN;
     let top = (screen[1] - TARGET_CARD_HEIGHT * 0.5)
         .clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
-    if speed_warning {
-        let now = Instant::now();
-        let warning_elapsed = {
-            let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() else {
-                return;
-            };
-            if let Some(last) = warning.last_tick {
-                warning.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
-            }
-            warning.last_tick = Some(now);
-            warning.elapsed
-        };
-        draw_speed_warning(left + TARGET_CARD_WIDTH * 0.5, top, warning_elapsed);
-    } else if let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() {
-        warning.elapsed = 0.0;
-        warning.last_tick = None;
-    }
-
     let grow_step =
         ((elapsed / TARGET_CARD_GROW_STEP_SECONDS).floor() as u32).min(TARGET_CARD_GROW_STEPS);
     if grow_step == 0 {
+        reset_warnings();
         return;
     }
     if grow_step < TARGET_CARD_GROW_STEPS {
@@ -1075,6 +1064,7 @@ pub(super) unsafe fn draw_target_card(
         let left = left + (TARGET_CARD_WIDTH - width) * 0.5;
         let top = top + (TARGET_CARD_HEIGHT - height) * 0.5;
         draw_border(left, top, width, height);
+        reset_warnings();
         return;
     }
     draw_border(left, top, TARGET_CARD_WIDTH, TARGET_CARD_HEIGHT);
@@ -1082,15 +1072,18 @@ pub(super) unsafe fn draw_target_card(
     let grow_seconds = TARGET_CARD_GROW_STEPS as f32 * TARGET_CARD_GROW_STEP_SECONDS;
     let reveal = ((elapsed - grow_seconds) / TARGET_CARD_TYPE_INTERVAL).floor() as usize;
     if reveal == 0 {
+        reset_warnings();
         return;
     }
     let manager = read::<usize>(MEDIA_RES);
     if manager == 0 {
+        reset_warnings();
         return;
     }
     let get_font: GetFontFn = std::mem::transmute(GET_FONT);
     let font = get_font(manager as *mut u8, TARGET_CARD_FONT.as_ptr());
     if font.is_null() || !plausible(font as usize) {
+        reset_warnings();
         return;
     }
     let base = font as usize;
@@ -1099,6 +1092,7 @@ pub(super) unsafe fn draw_target_card(
         rd::<u32>(base + FONT_COLOR),
         rd::<i32>(base + FONT_BLEND),
     ) else {
+        reset_warnings();
         return;
     };
     let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
@@ -1190,6 +1184,43 @@ pub(super) unsafe fn draw_target_card(
         }
     }
     style(TARGET_CARD_FONT.as_ptr(), old_scale, old_blend, old_color);
+
+    let skull_count = usize::from(skulls).min(2);
+    let card_complete = reveal >= line1_len + TARGET_CARD_CIV_PREFIX.len() + skull_count;
+    if !card_complete {
+        reset_warnings();
+        return;
+    }
+    let center_x = left + TARGET_CARD_WIDTH * 0.5;
+    if interrupted {
+        clear_speed_warning();
+        draw_interrupted_warning(center_x, top);
+    } else {
+        clear_interrupted_warning();
+    }
+    if speed_warning {
+        let now = Instant::now();
+        let warning_elapsed = {
+            let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() else {
+                return;
+            };
+            if let Some(last) = warning.last_tick {
+                warning.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+            }
+            warning.last_tick = Some(now);
+            warning.elapsed
+        };
+        draw_speed_warning(center_x, top, warning_elapsed);
+    } else {
+        clear_speed_warning();
+    }
+}
+
+fn clear_speed_warning() {
+    if let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() {
+        warning.elapsed = 0.0;
+        warning.last_tick = None;
+    }
 }
 
 /// The lead `(0, 0)` per-ship map body of `fleet`, matching `Player_GetAimPoint` (`0x1400f4fd0`).
