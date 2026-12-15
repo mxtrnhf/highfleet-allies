@@ -245,7 +245,9 @@ part counts and HP; a template can lose parts and still show 100% HP.
   so the handoff wins the race against the native map tick. Rounds already
   launched resolve in that raid; unlaunched rounds stay in BASE BLEED stock.
   The raid reuses the barrage's firing distance and fire-control multiplier from
-  the firing order.
+  the firing order. Leaving the spectator view through the title screen/save load
+  skips the native return callback, so the strategic-map tick clears any raid state
+  still marked active before a later close-range handoff.
 - An active barrage aborts immediately if the firing fleet's map speed reaches
   100 km/h again; **АРТ.УДАР** pressed while the barrage is under way and
   **ABORT** do the same. Interrupting stops future launches and leaves unlaunched

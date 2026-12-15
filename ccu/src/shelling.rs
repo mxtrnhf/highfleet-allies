@@ -1314,6 +1314,7 @@ pub(crate) unsafe fn tick() {
         }
         return;
     }
+    encounter::reset_abandoned_on_map();
     crate::objective_text::clear_of_hud();
     let active = map_ready();
     refresh_lamp(active);

@@ -1,3 +1,8 @@
+# 0.4.40
+
+- Clear a stale shelling raid state when back on the strategic map, so quitting the shelling spectator view to the title screen and loading a save no longer makes the next close-range `BOMBARDMENT COULD NOT START` handoff fail.
+- Log the specific reason when a shelling raid cannot start instead of failing silently.
+
 # 0.4.39
 
 - Keep the target tooltip card (`EST.HIT` / `CIV.DMG` box) alive through an active barrage and through an interrupted barrage's landing tail instead of hiding it when the lanyard is pulled or shelling is interrupted.

@@ -394,8 +394,16 @@ unsafe fn start_inner(
     check_pending: bool,
     expand_compact: bool,
 ) -> bool {
-    if fleets.is_empty() || volume.rounds == 0 || (check_pending && read::<u8>(SCENE_FLAGS[2]) != 0)
-    {
+    if fleets.is_empty() || volume.rounds == 0 {
+        log::info!(
+            "CCU: shelling raid not started: fleets={}, rounds={}",
+            fleets.len(),
+            volume.rounds
+        );
+        return false;
+    }
+    if check_pending && read::<u8>(SCENE_FLAGS[2]) != 0 {
+        log::info!("CCU: shelling raid not started: a level transition is already pending");
         return false;
     }
     for vector in [SIDE_A, SIDE_B] {
@@ -406,14 +414,19 @@ unsafe fn start_inner(
             || capacity - begin > 4096 * size_of::<Link>()
             || (capacity > begin && !readable_span(begin, capacity - begin))
         {
+            log::info!(
+                "CCU: shelling raid not started: side link vector at {vector:#x} is invalid"
+            );
             return false;
         }
     }
     {
         let Ok(raid) = RAID.try_lock() else {
+            log::info!("CCU: shelling raid not started: raid state is locked");
             return false;
         };
         if !matches!(*raid, State::Idle) {
+            log::info!("CCU: shelling raid not started: previous raid state is still active");
             return false;
         }
     }
@@ -475,6 +488,24 @@ unsafe fn push_link(vector: usize, node: usize) {
         ((vector + size_of::<usize>()) as *mut usize).write_unaligned(end + size_of::<Link>());
     }
     unlink(scratch.as_mut_ptr());
+}
+
+/// Drops a tactical raid left marked active when the player exits it through a path that skips
+/// the native return (quit to title, then load a save). Safe to call only on the strategic map,
+/// where a tactical raid cannot own the scene; a pending level load stays `Loading`.
+pub(super) fn reset_abandoned_on_map() {
+    let Ok(mut state) = RAID.try_lock() else {
+        return;
+    };
+    if !matches!(*state, State::Active(_)) {
+        return;
+    }
+    *state = State::Idle;
+    KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
+    clear_shell_bodies();
+    log::info!(
+        "CCU: discarded stale shelling raid state after leaving the raid without native return"
+    );
 }
 
 pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
