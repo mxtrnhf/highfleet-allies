@@ -21,9 +21,13 @@ the captured module panels after the raid. See [Shipworks test encounters](shipw
 On the campaign map, select a player fleet with at least one working 180 mm
 gun, click **SHELLING**, then left-click a visible city marker. Set the round
 count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 100
-rounds or the available stock, whichever is lower. **FIRE** starts the barrage;
-**CANCEL** leaves the preview. During a barrage **ABORT** leaves unlaunched
-rounds in stock.
+rounds or the available stock, whichever is lower. **FIRE** starts the barrage
+only while the fleet's map speed is below **100 km/h**; at or above the limit
+the press is refused, the panel reports `TOO FAST TO SHELL`, and the strategic
+map shows `СЛИШКОМ БЫСТРО ДЛЯ ОБСТРЕЛА` above the target city in the game's
+`vcr_16` CP1251 font while the fleet stays fast. Target and round selection
+still work while moving. **CANCEL** leaves the preview. During a barrage
+**ABORT** leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
 sizes, and reload times. This is a strategic pacing estimate and skips
@@ -183,7 +187,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   barrage is under way.
 - A barrage does not alter the firing fleet's speed, route, move orders or
   altitude. The user can maneuver throughout firing and while the last
-  rounds are airborne.
+  rounds are airborne. FIRE is refused at a map speed of 100 km/h or more
+  (`Mark::velocity` at `+0x158` is metres per second; km/h is x 3.6); the
+  target and shell count remain selectable, and the warning stays anchored
+  above the target city while the fleet remains too fast.
 - Barrage time uses the campaign clock (`hourCount_`, `0x143a119c8`), so time
   compression advances the countdown. Leaving the map early or aborting discards
   the barrage; no delayed normal-combat hit remains.
@@ -197,7 +204,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
 - Map visualization uses the native `Gfx_DrawWorldLine` primitive on the M11
-  seam, not text glyphs. Each visible shell is one filled disc — a dot — drawn as three
+  seam; the only text is the speed-limit warning above the target city. Each
+  visible shell is one filled disc — a dot — drawn as three
   concentric `Gfx_DrawCircleClipped` rings (0.5, 2 and 3.5 px radius, 2 px stroke) so
   the strokes close into a circle; a single wide stroke over the primitive's six-segment
   ring draws radial spokes. Dots keep travelling

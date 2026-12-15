@@ -8,6 +8,7 @@
 //! game's own campaign projection and clipping and need no font or sprite state.
 
 use std::{
+    ffi::{c_char, CStr},
     mem::offset_of,
     sync::{
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -92,6 +93,41 @@ const SHOCKWAVE_HIT_PX: f32 = 16.0;
 /// Final screen radius of a miss's shockwave, before the cannon's burst scale.
 const SHOCKWAVE_MISS_PX: f32 = 8.0;
 const SHOCKWAVE_WIDTH: i32 = 2;
+/// Shared HGE font helpers and fields. The VCR bitmap fonts index CP1251 bytes and are shared
+/// mutable objects, so their style is saved and restored around our draw.
+const GET_FONT: usize = 0x1_4017_03e0;
+const STYLE_FONT: usize = 0x1_401a_8710;
+const FONT_RENDER: usize = 0x1_4016_eb40;
+const MEDIA_RES: usize = 0x1_43a1_19e8;
+const FONT_SCALE: usize = 0x100c;
+const FONT_COLOR: usize = 0x1020;
+const FONT_BLEND: usize = 0x1028;
+/// A VCR face from `Media/Fnt/fonts.res`; its glyph table covers CP1251 uppercase Cyrillic.
+const SPEED_WARNING_FONT: &CStr = c"vcr_16";
+const SPEED_WARNING_COLOR: u32 = 0xffff_de00;
+/// `СЛИШКОМ БЫСТРО ДЛЯ ОБСТРЕЛА` encoded as CP1251 bytes (the byte-indexed HGE glyph table) and
+/// NUL-terminated.
+const SPEED_WARNING_TEXT: &[u8] = b"\xD1\xCB\xC8\xD8\xCA\xCE\xCC\x20\xC1\xDB\xD1\xD2\xD0\xCE\x20\xC4\xCB\xDF\x20\xCE\xC1\xD1\xD2\xD0\xC5\xCB\xC0\x00";
+/// Screen-pixel offset above the projected target city, and the half-width reserved for the
+/// 27-character vcr_16 label when clamping to the 1920x1080 frame.
+const SPEED_WARNING_OFFSET_Y: f32 = 34.0;
+const SPEED_WARNING_HALF_WIDTH: f32 = 160.0;
+const SCREEN_WIDTH: f32 = 1920.0;
+const SCREEN_HEIGHT: f32 = 1080.0;
+
+type GetFontFn = unsafe extern "win64" fn(*mut u8, *const c_char) -> *mut u8;
+type StyleFontFn = unsafe extern "win64" fn(*const c_char, f32, i32, u32) -> *mut u8;
+type RenderTextFn = unsafe extern "win64" fn(
+    *mut u8,
+    f32,
+    f32,
+    u32,
+    *const c_char,
+    *mut f32,
+    *mut f32,
+    f32,
+    f32,
+) -> i32;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -561,6 +597,63 @@ unsafe fn project(point: [f32; 2]) -> [f32; 2] {
     };
     project(&mut point, false, scale);
     point
+}
+
+/// Draws the Russian "too fast to shell" warning above the target city on the strategic map.
+///
+/// The message is encoded as CP1251 because `hgeFont::Render` indexes its 256-glyph table by raw
+/// byte, and `vcr_16` carries the CP1251 uppercase Cyrillic glyphs. The shared font's scale,
+/// colour and blend are restored afterwards.
+///
+/// # Safety
+/// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
+/// HGE resource manager and native renderer live.
+pub(super) unsafe fn draw_speed_warning(city: [f32; 2]) {
+    let screen = project(city);
+    if !screen.iter().all(|value| value.is_finite()) {
+        return;
+    }
+    let manager = read::<usize>(MEDIA_RES);
+    if manager == 0 {
+        return;
+    }
+    let get_font: GetFontFn = std::mem::transmute(GET_FONT);
+    let font = get_font(manager as *mut u8, SPEED_WARNING_FONT.as_ptr());
+    if font.is_null() || !plausible(font as usize) {
+        return;
+    }
+    let base = font as usize;
+    let (Some(old_scale), Some(old_color), Some(old_blend)) = (
+        rd::<f32>(base + FONT_SCALE),
+        rd::<u32>(base + FONT_COLOR),
+        rd::<i32>(base + FONT_BLEND),
+    ) else {
+        return;
+    };
+    let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
+    style(SPEED_WARNING_FONT.as_ptr(), 1.0, 2, SPEED_WARNING_COLOR);
+    let render: RenderTextFn = std::mem::transmute(FONT_RENDER);
+    let x = screen[0]
+        .clamp(
+            SPEED_WARNING_HALF_WIDTH,
+            SCREEN_WIDTH - SPEED_WARNING_HALF_WIDTH,
+        )
+        .round();
+    let y = (screen[1] - SPEED_WARNING_OFFSET_Y)
+        .clamp(0.0, SCREEN_HEIGHT - 24.0)
+        .round();
+    render(
+        font,
+        x,
+        y,
+        2,
+        SPEED_WARNING_TEXT.as_ptr().cast(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        0.0,
+        0.0,
+    );
+    style(SPEED_WARNING_FONT.as_ptr(), old_scale, old_blend, old_color);
 }
 
 /// Submits one native world-space line. Width and colour are screen-space HGE quad properties.

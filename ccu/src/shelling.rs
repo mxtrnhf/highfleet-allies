@@ -63,8 +63,9 @@ const CREATURE_CLASS: u8 = 0x2f;
 const CALIBER_180_MM: i32 = 25;
 // Escadra and Location both inherit these Mark fields (not in highfleet-rs).
 const MAP_POSITION: usize = 0x150;
-const MAP_ALTITUDE: usize = 0x168;
-const ESCADRA_READ_SPAN: usize = MAP_ALTITUDE + size_of::<f32>();
+/// `Mark::velocity` (`m_velocity`): strategic-map speed in metres per second.
+const MAP_SPEED: usize = 0x158;
+const ESCADRA_READ_SPAN: usize = MAP_SPEED + size_of::<f32>();
 // Escadra radar and sensor block. `radarOn` is written by UpdateStrategicFleet from the fleet
 // radar maximum and `radarMode` (1 off, 2 short pulse, 3 continuous). `teleRadar`/`teleTracking`
 // are the `MAXSS` aggregates over ships; the radar scope draws `teleRadar` and
@@ -123,6 +124,8 @@ const PREVIEW_REFRESH_MS: u64 = 200;
 const LAMP_REFRESH_MS: u64 = 100;
 const CLICK_DEBOUNCE_MS: u64 = 120;
 const NOTICE_MS: u64 = 2_500;
+/// A moving fleet cannot open a barrage at or above this speed.
+const MAX_FIRING_SPEED_KMH: f32 = 100.0;
 const SOUND_GAP_MS: usize = 6_800;
 const SOUND_JITTER_MS: usize = 1_000;
 const OPENING_SHOT_GAP_MS: u64 = 85;
@@ -162,6 +165,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     planned: 0,
     barrage: None,
     notice: None,
+    speed_warning: None,
     last_clock: None,
     last_refresh: None,
     last_control_click: None,
@@ -170,6 +174,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
 struct Fleet {
     identity: (usize, i64),
     position: [f32; 2],
+    speed_mps: f32,
     battery: Battery,
     radar: Radar,
 }
@@ -237,6 +242,11 @@ fn finite_km(value: f32) -> f32 {
     } else {
         0.0
     }
+}
+
+/// Whether the fleet's map speed is at or above the firing-limit threshold (100 km/h).
+fn too_fast(speed_mps: f32) -> bool {
+    speed_mps.is_finite() && speed_mps * 3.6 >= MAX_FIRING_SPEED_KMH
 }
 
 #[derive(Default)]
@@ -352,6 +362,9 @@ struct Menu {
     planned: u32,
     barrage: Option<Barrage>,
     notice: Option<(Instant, String)>,
+    /// Target city whose FIRE attempt was refused while the fleet was too fast. Shown on the
+    /// strategic map until the fleet slows below the limit, changes target, or leaves preview.
+    speed_warning: Option<[f32; 2]>,
     last_clock: Option<f64>,
     last_refresh: Option<Instant>,
     last_control_click: Option<Instant>,
@@ -379,6 +392,7 @@ impl Menu {
         };
         if current.is_none_or(|fleet| fleet.identity != planned) {
             self.phase = Phase::Closed;
+            self.speed_warning = None;
         }
     }
 
@@ -646,7 +660,7 @@ unsafe extern "C" fn on_map_frame() {
     // before the menu snapshot and independently of whether a fleet is selected. It keeps its own
     // `map_ready` gate, which keeps it off the intro and every other dialogue scene that renders
     // over the map.
-    let (selecting, picking, targeting_fleet, target_city, firing_fleet) = {
+    let (selecting, picking, targeting_fleet, target_city, firing_fleet, speed_warning) = {
         let Ok(menu) = MENU.try_lock() else {
             return;
         };
@@ -655,12 +669,17 @@ unsafe extern "C" fn on_map_frame() {
             Phase::PickCity { fleet } => (true, Some(fleet), None),
             Phase::Preview { fleet, city } => (false, Some(fleet), Some(city)),
         };
+        let speed_warning = match menu.phase {
+            Phase::Preview { city, .. } => menu.speed_warning.filter(|&warned| warned == city),
+            _ => None,
+        };
         (
             menu.selecting(),
             picking,
             targeting,
             city,
             menu.barrage.as_ref().map(|barrage| barrage.fleet),
+            speed_warning,
         )
     };
     // SAFETY: M11 runs on the game thread with the native line renderer active.
@@ -692,6 +711,11 @@ unsafe extern "C" fn on_map_frame() {
                 };
                 visual::draw_range_ring(centre, range, in_range);
             }
+        }
+    }
+    if selected_targeting.is_some() {
+        if let Some(city) = speed_warning {
+            visual::draw_speed_warning(city);
         }
     }
     // The barrage visualization continues even when a different fleet is selected.
@@ -924,6 +948,10 @@ unsafe fn fleet_radar_snapshot(fleet: usize) -> Option<([f32; 2], Radar)> {
 unsafe fn selected_fleet() -> Option<Fleet> {
     let fleet: usize = read(PLAYER_ESCADRA);
     let (position, radar) = fleet_radar_snapshot(fleet)?;
+    let speed_mps: f32 = read(fleet + MAP_SPEED);
+    if !speed_mps.is_finite() {
+        return None;
+    }
     let mut battery = Battery::default();
     for ship in fleet_ships(fleet)? {
         if !is_ship(ship) {
@@ -942,6 +970,7 @@ unsafe fn selected_fleet() -> Option<Fleet> {
     (battery.mounts != 0).then(|| Fleet {
         identity: (fleet, read(fleet + offset_of!(Node, id))),
         position,
+        speed_mps,
         battery,
         radar,
     })
@@ -1038,6 +1067,7 @@ pub(crate) unsafe fn tick() {
         if let Ok(mut menu) = MENU.try_lock() {
             menu.phase = Phase::Closed;
             menu.barrage = None;
+            menu.speed_warning = None;
         }
         return;
     }
@@ -1057,6 +1087,7 @@ pub(crate) unsafe fn tick() {
         // A loaded campaign clock must not inherit the previous firing plan.
         menu.barrage = None;
         menu.phase = Phase::Closed;
+        menu.speed_warning = None;
         menu.last_refresh = None;
         visual::clear();
     }
@@ -1183,6 +1214,15 @@ pub(crate) unsafe fn tick() {
     }
     let fleet = if active { selected_fleet() } else { None };
     menu.check_fleet(fleet.as_ref());
+    let still_too_fast = fleet
+        .as_ref()
+        .is_some_and(|fleet| too_fast(fleet.speed_mps));
+    if menu.speed_warning.is_some_and(|city| {
+        !still_too_fast
+            || !matches!(menu.phase, Phase::Preview { city: target, .. } if target == city)
+    }) {
+        menu.speed_warning = None;
+    }
     let selected_barrage = menu.barrage.as_ref().filter(|barrage| {
         fleet
             .as_ref()
@@ -1594,6 +1634,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.notice(now, "BARRAGE ABORTED");
         }
         menu.phase = Phase::Closed;
+        menu.speed_warning = None;
         drop(menu);
         if firing_here {
             // SAFETY: game-thread click callback outside MENU lock; GUI root is live.
@@ -1618,6 +1659,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         }
         if fleet.identity != planned {
             menu.phase = Phase::Closed;
+            menu.speed_warning = None;
             return true;
         }
         let stock = hgbb_stock::available();
@@ -1642,6 +1684,17 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.notice(now, "OUT OF RANGE");
             return true;
         };
+        if too_fast(fleet.speed_mps) {
+            menu.speed_warning = Some(city);
+            menu.notice(now, "TOO FAST TO SHELL");
+            log::info!(
+                "CCU: shelling blocked: fleet speed {:.1} km/h (limit {:.0} km/h)",
+                fleet.speed_mps * 3.6,
+                MAX_FIRING_SPEED_KMH
+            );
+            return true;
+        }
+        menu.speed_warning = None;
         let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
         if !clock.is_finite() {
             menu.notice(now, "NO CAMPAIGN CLOCK");
@@ -1707,6 +1760,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         if matches!(menu.phase, Phase::Closed) {
             // A press opens a new selection, and the amount starts from nothing.
             menu.planned = 0;
+            menu.speed_warning = None;
             menu.phase = Phase::PickCity {
                 fleet: fleet.identity,
             };
@@ -1714,6 +1768,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             // Pressing the button again cancels the selection. A barrage already under way for this
             // fleet returned above, so this never aborts one; that stays on ABORT.
             menu.phase = Phase::Closed;
+            menu.speed_warning = None;
             menu.planned = 0;
             menu.notice = None;
             menu.last_refresh = None;
@@ -1736,6 +1791,7 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 fleet: fleet.identity,
                 city,
             };
+            menu.speed_warning = None;
         }
     }
     true
