@@ -133,10 +133,12 @@ gap keeps every miss visibly clear of the ship, the near band is 0.75 hull
 widths deep and walking corrections reach about 2.6 hull widths. No burst is
 placed under any hull, so only real shells overlap a hull. One in ten salvos is a
 wide walking correction farther out. All tracers
-use the original approach angle, mirrored inward for edge targets whose
-outward slant would push the real shell's spawn outside the level arena (which
-previously clamped the entry to the wall and made edge shells fall almost
-vertically). The raid log counts ground bursts near the ships. The barrage opens with a few wide ranging rounds before the real shells
+use the original approach angle. Real shells aimed at edge targets spawn
+off-level along that same slanted line; the PreTask out-of-bounds cleanup
+(`SomethingPreTask`, call site `0x14028712f`) is detoured to skip only the
+active raid's tracked plain-shell bodies, so their off-level entry survives to
+impact while every other out-of-bounds body keeps the stock kill. The raid log
+counts ground bursts near the ships. The barrage opens with a few wide ranging rounds before the real shells
 begin. Before the first ranging cluster, one warning round uses the
 same 0.60 s descent as every other cosmetic shell. It waits above the viewport while the
 whistle builds, enters around 2.34 s, and lands at 2.94 s, 0.5 s before its

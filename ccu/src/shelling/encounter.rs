@@ -17,7 +17,7 @@ use crate::patchy::{PatchSession, ReturnType, Trampoline};
 use crate::{
     memory::readable_span,
     native::{read, roster, CLOCK, OFF_ACTIVE, OFF_STATE, SCENE_FLAGS},
-    native_layout::{Creature, Link, Node},
+    native_layout::{Body, Creature, Link, Node},
     ship_health::health_summary as ship_health_summary,
     sound,
 };
@@ -82,13 +82,6 @@ const OPAQUE_STATE: i32 = 3;
 const CREATURE_BOUNDS_WIDTH: usize = 0x1848;
 const CREATURE_BOUNDS_HEIGHT: usize = 0x184c;
 const _: () = assert!(CREATURE_BOUNDS_HEIGHT + size_of::<f32>() <= size_of::<Creature>());
-/// Level arena bounds (`lvlHighXHighY` = `0x1403c2bc0`, `lvlLowXLowY` = `0x1403c2bc8`).
-/// `SCR_MISSILE_SpawnDefenders` places the 4th defender (`i = 3`) only 200 units inside the arena
-/// edge (`2000 - 3 * 600`), so a slanted shell origin can otherwise land outside the level bounds
-/// and be despawned on its first physics tick.
-const LEVEL_HIGH_XY: usize = 0x1_403c_2bc0;
-const LEVEL_LOW_XY: usize = 0x1_403c_2bc8;
-const LEVEL_BOUND_MARGIN: f32 = 64.0;
 const MAX_DEFENDERS: usize = 4; // Native setup limit.
 const MAX_GROUND_ROUNDS: u32 = 180;
 const WIDE_MISS_INTERVAL: u32 = 10;
@@ -172,9 +165,6 @@ struct Flight {
     opening: bool,
     depth: Depth,
     point: Point,
-    /// Approach side for this round: the barrage bearing, mirrored inward for edge targets
-    /// whose slanted entry would fall outside the level arena.
-    direction: f32,
     fired_at: f64,
     lands_at: f64,
     cue: u32,
@@ -335,6 +325,44 @@ enum State {
 
 static RAID: Mutex<State> = Mutex::new(State::Idle);
 
+/// Live real-shell bodies spawned by the active raid. The stock PreTask out-of-bounds cleanup
+/// (`SomethingPreTask` around `0x14028712f`) kills any global body more than 500 units outside the
+/// level bounds; our shells intentionally spawn above/off the arena so every round keeps the
+/// barrage's single approach angle. The cleanup hook skips only these tracked shell bodies.
+static RAID_SHELL_BODIES: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+fn track_shell_body(body: usize) {
+    if let Ok(mut bodies) = RAID_SHELL_BODIES.lock() {
+        if !bodies.contains(&body) && bodies.len() < MAX_REAL_SHELLS as usize {
+            bodies.push(body);
+        }
+    }
+}
+
+fn clear_shell_bodies() {
+    if let Ok(mut bodies) = RAID_SHELL_BODIES.lock() {
+        bodies.clear();
+    }
+}
+
+/// Whether the stock out-of-bounds cleanup should leave `body` alive. Runs from the PreTask kill
+/// call site only for a body already past the arena margin.
+///
+/// # Safety
+/// Called on the game thread from the native body loop with `body` a live global Body.
+unsafe extern "C" fn skip_raid_shell_out_of_bounds(body: usize) -> u8 {
+    let tracked = RAID_SHELL_BODIES
+        .try_lock()
+        .ok()
+        .is_some_and(|bodies| bodies.contains(&body));
+    if !tracked {
+        return 0;
+    }
+    let logic = read::<i32>(body + offset_of!(Body, logic));
+    let bullet = read::<u8>(body + offset_of!(Body, bullet));
+    u8::from(logic == 100 && bullet != 0)
+}
+
 /// v0.3.39 diagnostics for a raid that never reaches its end condition: the game clock of the last
 /// report, how many have been written, and their limits.
 static RAID_DIAG_AT: AtomicU64 = AtomicU64::new(0);
@@ -405,6 +433,7 @@ unsafe fn start_inner(
             .iter()
             .map(|&fleet| read::<i64>(fleet + offset_of!(Node, id)))
             .collect();
+        clear_shell_bodies();
         *raid = State::Loading(volume, fleet_ids);
     }
     let clear: unsafe extern "C" fn(usize) = std::mem::transmute(LINK_VEC_CLEAR);
@@ -541,6 +570,28 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
             .detour_trampoline(call, 5, kill_radio)
             .map_err(|err| err.to_string())?;
     }
+
+    // PreTask's out-of-bounds cleanup kills bodies more than 500 units outside the level bounds.
+    // That call site is `mov rax,[rbx]; mov rcx,rbx; call [rax+0x48]` (9 bytes). Ask our helper
+    // (with RCX = body) and skip only tracked raid shells; every other body keeps the stock call.
+    let mut bounds_kill = Trampoline::new();
+    let keep = bounds_kill.new_label();
+    bounds_kill.preserved_call(
+        skip_raid_shell_out_of_bounds as *const (),
+        &[0x48, 0x89, 0xd9], // mov rcx,rbx
+        &[],
+        ReturnType::Rax,
+    );
+    bounds_kill.bytes(&[0x84, 0xc0]); // test al,al
+    bounds_kill.jump_if(Condition::NotEqual, keep);
+    bounds_kill.bytes(&[0x48, 0x8b, 0x03]); // mov rax,[rbx]
+    bounds_kill.bytes(&[0x48, 0x8b, 0xcb]); // mov rcx,rbx
+    bounds_kill.bytes(&[0xff, 0x50, 0x48]); // call qword ptr [rax+0x48]
+    bounds_kill.bind(keep).map_err(|err| err.to_string())?;
+    bounds_kill.absolute_jump(0x1_4028_7138);
+    session
+        .detour_trampoline(0x1_4028_712f, 9, bounds_kill)
+        .map_err(|err| err.to_string())?;
 
     presentation::install(session)
 }
@@ -1016,15 +1067,12 @@ unsafe fn barrage_tick(now: f64) -> u8 {
                 .frame
                 .as_ref()
                 .map_or(point, |frame| frame.depth_point(point, depth, &raid.hulls));
-            let top = sky_top(point);
-            let direction = approach_direction(point, top, raid.incoming_direction);
-            let descent = descent_seconds(top, point, direction);
+            let descent = descent_seconds(sky_top(point), point, raid.incoming_direction);
             raid.flights.push(Flight {
                 near_miss,
                 opening: true,
                 depth,
                 point,
-                direction,
                 // Same descent speed as every other shell; the round waits above
                 // the viewport while the whistle plays.
                 fired_at: impact_at - descent,
@@ -1144,9 +1192,7 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
     // At the engine's shell speed ceiling, like the real shells. A whistling
     // round keeps that descent but lands when the 3.44 s cue ends, so it waits
     // above the viewport until the last stretch.
-    let top = sky_top(point);
-    let direction = approach_direction(point, top, raid.incoming_direction);
-    let descent = descent_seconds(top, point, direction);
+    let descent = descent_seconds(sky_top(point), point, raid.incoming_direction);
     let (fired_at, lands_at) = if whistle {
         let lands_at = now + INCOMING_WHISTLE_SECONDS;
         (lands_at - descent, lands_at)
@@ -1162,7 +1208,6 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         opening: false,
         depth,
         point,
-        direction,
         fired_at,
         lands_at,
         cue,
@@ -1179,37 +1224,6 @@ fn sky_top(target: Point) -> f32 {
     presentation::sky_entry_y()
         .filter(|&top| top < target[1] - 200.0)
         .unwrap_or(target[1] - SHELL_FALLBACK_RISE)
-}
-
-/// Pick the approach side for one round while keeping its slanted entry inside the level arena.
-///
-/// A wall-side defender whose global barrage bearing points outward would have its real shell
-/// spawn clamped to `LEVEL_LOW_XY..LEVEL_HIGH_XY`, collapsing the descent to nearly vertical.
-/// Mirroring that round to the opposite side keeps the full approach angle and still spawns the
-/// shell inside the arena. Interior targets keep the barrage's shared bearing.
-unsafe fn approach_direction(target: Point, top: f32, incoming: f32) -> f32 {
-    let [low_x, _]: Point = read(LEVEL_LOW_XY);
-    let [high_x, _]: Point = read(LEVEL_HIGH_XY);
-    let [offset_x, offset_y] = approach_offset(incoming);
-    if !low_x.is_finite()
-        || !high_x.is_finite()
-        || high_x - low_x <= 2.0 * LEVEL_BOUND_MARGIN
-        || offset_y >= 0.0
-    {
-        return incoming;
-    }
-    let rise = (target[1] - top).max(1.0);
-    let drift = offset_x * (rise / -offset_y);
-    let low = low_x + LEVEL_BOUND_MARGIN;
-    let high = high_x - LEVEL_BOUND_MARGIN;
-    let inside = |x: f32| x >= low && x <= high;
-    if inside(target[0] + drift) {
-        incoming
-    } else if inside(target[0] - drift) {
-        -incoming
-    } else {
-        incoming
-    }
 }
 
 /// Longest possible descent: the path from the frame top to `target`, at the engine's shell
@@ -1272,36 +1286,26 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     ];
     let target = [position[0] + jitter[0], position[1] + jitter[1]];
     // Enter from just above the framed viewport, on the same line the cosmetic tracers use, so a
-    // real shell and a miss of the same salvo read as one battery. Edge targets mirror inward
-    // when the global bearing would leave the arena.
+    // real shell and a miss of the same salvo read as one battery. The origin is allowed outside
+    // the level arena: every round keeps the barrage's single approach angle, and the PreTask
+    // out-of-bounds cleanup is taught to leave our tracked shell bodies alone.
     let top = sky_top(target);
     let rise = target[1] - top;
-    let direction = approach_direction(target, top, raid.incoming_direction);
-    let [offset_x, offset_y] = approach_offset(direction);
+    let [offset_x, offset_y] = approach_offset(raid.incoming_direction);
     if offset_y >= 0.0 {
         raid.shells[index] -= 1;
         return false;
     }
     let sideways = (raid.sample() as f32 - 0.5) * 2.0 * SHELL_SPAWN_SCATTER;
-    let mut origin = [target[0] + offset_x * (rise / -offset_y) + sideways, top];
-    // Keep the spawn point inside the live level arena bounds so the engine never despawns shells
-    // aimed at an edge-mounted defender (e.g. defender slot 3, spawned 200 units from the wall).
-    let [low_x, low_y]: [f32; 2] = read(LEVEL_LOW_XY);
-    let [high_x, _high_y]: [f32; 2] = read(LEVEL_HIGH_XY);
-    if low_x.is_finite() && high_x.is_finite() && high_x - low_x > 2.0 * LEVEL_BOUND_MARGIN {
-        origin[0] = origin[0].clamp(low_x + LEVEL_BOUND_MARGIN, high_x - LEVEL_BOUND_MARGIN);
-    }
-    if low_y.is_finite() && low_y + LEVEL_BOUND_MARGIN < target[1] - 200.0 {
-        origin[1] = origin[1].max(low_y + LEVEL_BOUND_MARGIN);
-    }
-    // At the engine's shell speed ceiling, measured from the actual clamped entry point.
+    let origin = [target[0] + offset_x * (rise / -offset_y) + sideways, top];
+    // At the engine's shell speed ceiling, measured from the actual entry point.
     let path = f64::from((target[0] - origin[0]).hypot(target[1] - origin[1]));
     let flight = (path / SHELL_MAX_SPEED).clamp(FLIGHT_SECONDS_MIN, FLIGHT_SECONDS_MAX);
     // The shell is spent either way, so a failed spawn can never stall the barrage.
     raid.shells[index] -= 1;
     raid.last_target = Some(index);
     raid.target_next_at[index] = now + PER_SHIP_REAL_GAP * (0.8 + 0.4 * raid.sample());
-    if shell::spawn(origin, target, flight).is_none() {
+    let Some(body) = shell::spawn(origin, target, flight) else {
         raid.failed_shells += 1;
         if !SHELL_FAILURE_LOGGED.swap(true, Ordering::Relaxed) {
             log::warn!(
@@ -1309,7 +1313,8 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
             );
         }
         return false;
-    }
+    };
+    track_shell_body(body);
     raid.spawned_shells += 1;
     raid.last_landing = Some(now + flight);
     true
@@ -1369,6 +1374,7 @@ extern "C" fn after_teardown() {
         KILL_SUPPRESSION_UNTIL.store((now + KILL_RADIO_TAIL_SECONDS).to_bits(), Ordering::Relaxed);
     }
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
+    clear_shell_bodies();
     let suppressed = SUPPRESSED_KILL_CUES.load(Ordering::Relaxed);
     let raid = RAID
         .lock()
@@ -1548,6 +1554,7 @@ unsafe extern "C" fn draw_tracer() {
         return;
     };
     let time = raid.time;
+    let direction = raid.incoming_direction;
     let mut slots = raid.flights.iter().copied();
     let flights: [Option<Flight>; MAX_IN_FLIGHT] = std::array::from_fn(|_| slots.next());
     drop(state);
@@ -1557,7 +1564,7 @@ unsafe extern "C" fn draw_tracer() {
     for flight in flights.into_iter().flatten() {
         let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
         if fraction.is_finite() && flight.point.iter().all(|n| n.is_finite()) {
-            sky.tracer(flight.point, flight.direction, fraction, flight.depth);
+            sky.tracer(flight.point, direction, fraction, flight.depth);
         }
     }
 }

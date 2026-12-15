@@ -1,3 +1,7 @@
+# 0.4.24
+
+- Keep every shell on the barrage's single attack angle near map edges instead of mirroring it: real shells now spawn off-level along the same approach line, and the PreTask out-of-bounds cleanup call site (`0x14028712f`) skips only the active raid's tracked shell bodies so they survive until impact.
+
 # 0.4.23
 
 - Keep the 1 px targeting arrow from the firing fleet to the selected target city after a city is chosen (not just while picking with the cursor).
