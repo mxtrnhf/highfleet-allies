@@ -1,3 +1,7 @@
+# 0.4.19
+
+- Abort an active barrage and hand off to the shelling spectator view as soon as the firing fleet comes within 1 km of the target city and the city has a hostile garrison. Only already-launched rounds resolve in the raid; unlaunched rounds stay in BASE BLEED stock. The raid keeps the barrage's firing distance and fire-control multiplier fixed at FIRE, so moving closer during shelling never changes hit odds.
+
 # 0.4.18
 
 - Thin the artillery targeting arrow to a 1 px stroke like native `MISSILE_MARK`.

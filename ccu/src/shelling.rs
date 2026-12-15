@@ -145,6 +145,9 @@ const RIGHT_CANCEL_SWALLOW_MS: u64 = 200;
 const NOTICE_MS: u64 = 2_500;
 /// A moving fleet cannot open a barrage at or above this speed.
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
+/// A barrage whose firing fleet closes to this distance from its target city hands off to the
+/// shelling spectator view immediately, before vanilla city combat can start.
+const CLOSE_RANGE_ABORT_KM: f32 = 1.0;
 const SOUND_GAP_MS: usize = 6_800;
 const SOUND_JITTER_MS: usize = 1_000;
 const OPENING_SHOT_GAP_MS: u64 = 85;
@@ -1277,6 +1280,58 @@ pub(crate) unsafe fn tick() {
             menu.notice(wall_now, "BASE BLEED STOCK UNAVAILABLE");
             visual::clear();
             return;
+        }
+        if active && barrage.start_clock.is_some() {
+            let close_distance = live_fleet(barrage.fleet)
+                .and_then(|fleet| rd::<[f32; 2]>(fleet + MAP_POSITION))
+                .filter(|position| position.iter().all(|value| value.is_finite()))
+                .map(|position| {
+                    (position[0] - barrage.city[0]).hypot(position[1] - barrage.city[1])
+                })
+                .filter(|distance| *distance <= CLOSE_RANGE_ABORT_KM);
+            if let Some(distance) = close_distance {
+                let city = barrage.city;
+                let fleets = strike::garrison_fleets(city);
+                if !fleets.is_empty() {
+                    let rounds = barrage.spent_rounds;
+                    let volume = encounter::Bombardment {
+                        target_side: -1.0,
+                        rounds,
+                        distance_km: barrage.distance_km,
+                        seed: barrage.seed,
+                        incoming_direction: if barrage.origin[0] <= city[0] {
+                            -1.0
+                        } else {
+                            1.0
+                        },
+                        hit_multiplier: barrage.hit_multiplier,
+                        campaign: true,
+                    };
+                    log::info!(
+                        "CCU: shelling aborted at {distance:.2} km: {rounds} of {} rounds launched, opening shelling view at {:.0} km firing range",
+                        barrage.rounds,
+                        barrage.distance_km
+                    );
+                    menu.barrage = None;
+                    menu.phase = Phase::Closed;
+                    menu.target_selected_at = None;
+                    visual::clear();
+                    drop(menu);
+                    if rounds != 0 && encounter::start(&fleets, volume) {
+                        return;
+                    }
+                    let message = if rounds == 0 {
+                        "BARRAGE ABORTED"
+                    } else {
+                        "BOMBARDMENT COULD NOT START"
+                    };
+                    log::info!("CCU: close-range shelling handoff failed: {message} at {city:?}");
+                    if let Ok(mut menu) = MENU.try_lock() {
+                        menu.notice(wall_now, message);
+                    }
+                    return;
+                }
+            }
         }
         match remaining(barrage, clock) {
             Some(left) if active && left <= 0.0 => {
