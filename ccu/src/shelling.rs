@@ -139,6 +139,9 @@ const TARGET_ESTIMATE_THRESHOLD_CHOICES: usize = 14;
 /// How often the contact lamp rescans the map cities; independent of the shelling menu.
 const LAMP_REFRESH_MS: u64 = 100;
 const CLICK_DEBOUNCE_MS: u64 = 120;
+/// One physical right-click can arrive as two `ClickFunc` notifications close together.
+/// Swallow the paired event after canceling targeting so the second one cannot move the fleet.
+const RIGHT_CANCEL_SWALLOW_MS: u64 = 200;
 const NOTICE_MS: u64 = 2_500;
 /// A moving fleet cannot open a barrage at or above this speed.
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
@@ -185,6 +188,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     last_clock: None,
     last_refresh: None,
     last_control_click: None,
+    right_cancel_at: None,
     target_selected_at: None,
     target_skulls: 1,
     target_estimate_tenths: 0,
@@ -390,6 +394,9 @@ struct Menu {
     last_clock: Option<f64>,
     last_refresh: Option<Instant>,
     last_control_click: Option<Instant>,
+    /// Instant a right-click canceled active artillery targeting; short paired click events
+    /// immediately after it are swallowed too so the native map move cannot fire.
+    right_cancel_at: Option<Instant>,
     /// Wall-clock instant the previewed city was selected; drives the strategic-map target
     /// card's border grow and typewriter reveal. Cleared outside `Phase::Preview`.
     target_selected_at: Option<Instant>,
@@ -1762,13 +1769,34 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
         menu.target_selected_at = None;
         return owned;
     }
+    let now = Instant::now();
+    if button as u32 == 2 {
+        if menu.selecting() {
+            // Right-click cancels the active artillery target selection like native missile
+            // targeting (`Gui_ResetButtonDefaults`); consume the click so MAP_MAP cannot move
+            // the fleet.
+            menu.phase = Phase::Closed;
+            menu.speed_warning = None;
+            menu.target_selected_at = None;
+            menu.planned = 0;
+            menu.notice = None;
+            menu.last_refresh = None;
+            menu.right_cancel_at = Some(now);
+            return true;
+        }
+        if menu.right_cancel_at.is_some_and(|at| {
+            now.saturating_duration_since(at).as_millis() < RIGHT_CANCEL_SWALLOW_MS.into()
+        }) {
+            return true;
+        }
+        return owned;
+    }
     if button as u32 != 1 {
         return owned;
     }
     if !owned && (name != MAP_MARKER || matches!(menu.phase, Phase::Closed)) {
         return false;
     }
-    let now = Instant::now();
     if owned {
         if menu
             .last_control_click

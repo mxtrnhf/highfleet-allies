@@ -1,3 +1,8 @@
+# 0.4.18
+
+- Thin the artillery targeting arrow to a 1 px stroke like native `MISSILE_MARK`.
+- Right-clicking while artillery targeting is active cancels the target selection and swallows the click (including the paired short click event) so the fleet is not ordered to move, mirroring native missile-targeting cancel.
+
 # 0.4.17
 
 - Match native `MISSILE_MARK`'s arrow origin exactly: `Vec2_WorldToScreen(fleet+0x150, false, 1.0)` with no high-zoom `1.3` divisor and no fisheye display mapping. v0.4.16's divisor/mapping shifted the origin and changed the arrow angle at max/pre-max zoom.

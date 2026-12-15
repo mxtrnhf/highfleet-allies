@@ -73,7 +73,8 @@ const MAP_ZOOM_MODE: usize = 0x1_403c_11cc;
 const CURSOR_BODY: usize = 0x1_403c_0d40;
 const VIEW_CENTER: usize = 0x1_4801_fd10;
 const AIM_COLOR: u32 = 0xffff_ffff;
-const AIM_LINE_WIDTH: f32 = 2.0;
+/// Match the native `MISSILE_MARK` line stroke: one screen pixel thin.
+const AIM_LINE_WIDTH: f32 = 1.0;
 const AIM_HEAD_LENGTH: f32 = 18.0;
 const BURST_FRACTION: f64 = 0.06;
 const MIN_BURST_SECONDS: f64 = 15.0;
