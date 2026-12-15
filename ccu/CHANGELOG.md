@@ -1,3 +1,7 @@
+# 0.4.17
+
+- Match native `MISSILE_MARK`'s arrow origin exactly: `Vec2_WorldToScreen(fleet+0x150, false, 1.0)` with no high-zoom `1.3` divisor and no fisheye display mapping. v0.4.16's divisor/mapping shifted the origin and changed the arrow angle at max/pre-max zoom.
+
 # 0.4.16
 
 - Fix the artillery targeting arrow pointing away from the cursor: native `MISSILE_MARK` is drawn in `Gui_RenderElementPass` after `ps_main` in raw screen coordinates, so the pre-fisheye arrow tip was barrel-warped relative to the cursor. Hook the post-`ps_main` `MAPMODE_FLEET` flush (`0x14030da75`) and draw the arrow there; its origin is the fisheye-display-mapped fleet anchor so it still meets the range-ring centre, and its tip uses the unwarped cursor position.

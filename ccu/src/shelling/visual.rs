@@ -1124,33 +1124,21 @@ pub(super) unsafe fn ring_contains(centre: [f32; 2], radius: f32, point: [f32; 2
     (point[0] - centre[0]).hypot(point[1] - centre[1]) <= radius * scale
 }
 
-/// Maps a pre-fisheye screen point to where it is displayed after the `ps_fisheye` pass.
+/// Origin of the native `MISSILE_MARK` arrow: `Vec2_WorldToScreen(fleet+0x150, false, 1.0)`.
+/// The native GUI-pass arrow always projects the fleet anchor with divisor `1.0` and does not
+/// apply the high-zoom `1.3` divisor or the `ps_fisheye` warp; matching that projection is what
+/// keeps our arrow's angle identical to vanilla at every map zoom level.
 ///
-/// The shader samples the pre-fisheye target at `f(output)`, where normalized coordinates are
-/// `f(u,v) = (0.9*u*(1 + 0.09*v^2), 0.9*v*(1 + 0.09*u^2))`; we invert that small fixed-point
-/// map by iteration. Used to anchor the post-`ps_main` targeting arrow on the visible fleet
-/// marker/range-ring centre while its tip uses the unwarped cursor screen position.
-pub(super) fn fisheye_display(pre_fisheye: [f32; 2]) -> [f32; 2] {
-    if !pre_fisheye.iter().all(|value| value.is_finite()) {
-        return pre_fisheye;
-    }
-    let input_x = (pre_fisheye[0] / SCREEN_WIDTH - 0.5) * 2.0;
-    let input_y = (pre_fisheye[1] / SCREEN_HEIGHT - 0.5) * 2.0;
-    let target_x = input_x / 0.9;
-    let target_y = input_y / 0.9;
-    let mut x = target_x;
-    let mut y = target_y;
-    for _ in 0..6 {
-        x = target_x / (1.0 + 0.09 * y * y);
-        y = target_y / (1.0 + 0.09 * x * x);
-    }
-    if !x.is_finite() || !y.is_finite() {
-        return pre_fisheye;
-    }
-    [
-        (x * 0.5 + 0.5) * SCREEN_WIDTH,
-        (y * 0.5 + 0.5) * SCREEN_HEIGHT,
-    ]
+/// # Safety
+/// Call on the Steam 1.163 campaign render seam with `fleet` a live escadra revalidated in this
+/// callback.
+pub(super) unsafe fn native_arrow_origin(fleet: usize) -> Option<[f32; 2]> {
+    let mut point = rd::<[f32; 2]>(fleet + FLEET_POSITION)
+        .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
+    let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
+        std::mem::transmute(WORLD_TO_SCREEN);
+    project(&mut point, false, 1.0);
+    point.iter().all(|value| value.is_finite()).then_some(point)
 }
 
 /// The cursor in the same screen space the arrow and the ring are drawn in.
@@ -1170,9 +1158,9 @@ pub(super) unsafe fn cursor_tip() -> Option<[f32; 2]> {
 }
 
 /// Draws a fleet-to-cursor arrow with the same screen-space layout as native `MISSILE_MARK`.
-/// `origin` is already the displayed fleet marker screen position, and the tip is the raw cursor
-/// screen position; both are post-`ps_main` coordinates. The native line calls take only
-/// mod-owned points.
+/// `origin` is the native raw fleet projection from [`native_arrow_origin`], and the tip is the
+/// raw cursor screen position; both are post-`ps_main` coordinates. The native line calls take
+/// only mod-owned points.
 ///
 /// # Safety
 /// Call only at the post-`ps_main` map seam, with the live cursor owned by the game thread.

@@ -212,9 +212,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   arrow instead follows native `MISSILE_MARK`, which is a `Gui_RenderElementPass`
   element drawn after `ps_main` in raw screen coordinates: a second trampoline hooks
   the post-`ps_main` `MAPMODE_FLEET` flush (`0x14030da75`) and draws the arrow there.
-  Its origin is the pre-fisheye ring centre passed through the `ps_fisheye`
-  display mapping so it still meets the visible ring, while its tip is the raw
-  cursor screen position, keeping the arrow tip exactly on the cursor. The range
+  Its origin is the exact native arrow projection
+  `Vec2_WorldToScreen(fleet+0x150, false, 1.0)` (no high-zoom `1.3` divisor and no
+  fisheye mapping, matching vanilla at every zoom level), while its tip is the raw
+  cursor screen position, keeping the arrow tip on the cursor. The range
   ring origin mirrors the native `displayLables` range circles: the escadra's
   logical map anchor (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the
   current zoom divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius

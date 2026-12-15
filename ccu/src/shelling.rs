@@ -829,9 +829,10 @@ unsafe extern "C" fn on_map_frame() {
 }
 
 /// Runs after `ps_main` and the `MAPMODE_FLEET` re-draw, before that flush. Draws the
-/// fleet-to-cursor targeting arrow in raw screen coordinates: the fleet origin is the displayed
-/// (post-fisheye) marker position and the tip is the live cursor position, so the arrow meets
-/// the cursor exactly as native `MISSILE_MARK` does.
+/// fleet-to-cursor targeting arrow in raw screen coordinates: the fleet origin is the native
+/// `MISSILE_MARK` projection (`Vec2_WorldToScreen(fleet+0x150, false, 1.0)`, no high-zoom
+/// divisor or fisheye mapping) and the tip is the live cursor position, so both the angle and
+/// cursor endpoint match native `MISSILE_MARK`.
 unsafe extern "C" fn on_map_overlay_post() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
@@ -851,10 +852,9 @@ unsafe extern "C" fn on_map_overlay_post() {
     else {
         return;
     };
-    let Some(pre_fisheye_origin) = visual::marker_screen_position(fleet) else {
+    let Some(origin) = visual::native_arrow_origin(fleet) else {
         return;
     };
-    let origin = visual::fisheye_display(pre_fisheye_origin);
     visual::draw_targeting_arrow(origin);
 }
 
