@@ -1,3 +1,9 @@
+# 0.4.26
+
+- Fix the lanyard being impossible to grab: accept the handle press from a `GetAsyncKeyState` polling fallback in addition to `Input_PushEvent`, store the press point with the event, and log grab/arm transitions for diagnosis. The handle is now grabbable whenever the selected target is in range and the fleet is below the speed limit; pulling with zero/faulty rounds retracts the lanyard and reports the usual plan notice instead of locking the handle.
+- Draw the rope as a chain of short alternating woven segments instead of one straight stroke.
+- Reel the handle back up under the panel when the artillery selection is cancelled, when the barrage starts, or when the preview closes, instead of disappearing instantly.
+
 # 0.4.25
 
 - Replace the preview's **FIRE** button with an artillery lanyard hanging under the fleet/artillery panel: it drops into view when a target city is selected and swings as a physical block-on-rope pendulum as the map camera pans.

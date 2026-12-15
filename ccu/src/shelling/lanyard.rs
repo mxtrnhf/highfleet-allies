@@ -13,6 +13,8 @@ use std::{
     time::Instant,
 };
 
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+
 use crate::{
     memory::rd,
     patchy::{PatchSession, ReturnType, Trampoline},
@@ -29,7 +31,7 @@ const MIN_RADIUS: f32 = 28.0;
 const HANDLE_LENGTH: f32 = 48.0;
 const HANDLE_WIDTH: f32 = 24.0;
 const HANDLE_BORDER: f32 = 4.0;
-const HANDLE_HIT_MARGIN: f32 = 6.0;
+const HANDLE_HIT_MARGIN: f32 = 8.0;
 /// Minimum downward drag from the grab point and rope extension before a pull fires.
 const PULL_TRIGGER_PX: f32 = 64.0;
 const PULL_MIN_EXTENSION_PX: f32 = 32.0;
@@ -46,12 +48,20 @@ const MAX_ANCHOR_ACCEL: f32 = 1200.0;
 
 const ROPE_COLOR: u32 = 0xffc7bda2;
 const ROPE_GRABBED_COLOR: u32 = 0xffffffff;
-const ROPE_WIDTH: f32 = 3.0;
 const HANDLE_OUTLINE: u32 = 0xff171614;
 const HANDLE_READY: u32 = 0xffd8ceb0;
 const HANDLE_GRABBED: u32 = 0xffffffff;
 const HANDLE_LOCKED: u32 = 0xff77736a;
 const HANDLE_NOTCH: u32 = 0xff35332e;
+const ROPE_SEGMENT_COLORS: [u32; 2] = [0xffc7bda2, 0xffa99f84];
+const ROPE_SEGMENTS: usize = 16;
+const ROPE_SEGMENT_GAP_PX: f32 = 1.2;
+const ROPE_WEAVE_OFFSET: f32 = 1.15;
+const ROPE_SEGMENT_WIDTH: f32 = 3.0;
+/// Retract speeds in px/s: starts slow and whips the handle back up under the panel.
+const RETRACT_MIN_SPEED: f32 = 260.0;
+const RETRACT_ACCEL_SPEED: f32 = 2600.0;
+const RETRACT_STRAIGHTEN: f32 = 5.0;
 
 /// `TARGET_SCREEN_X` / `_Y` and the smooth map zoom scalar, for panning swing.
 const TARGET_SCREEN_X: usize = 0x1_4807_5ce8;
@@ -64,6 +74,7 @@ enum Mode {
     Dropping,
     Free,
     Grabbed,
+    Retracting,
 }
 
 struct Lanyard {
@@ -81,6 +92,7 @@ struct Lanyard {
     grab_pointer_y: f32,
     grab_offset: [f32; 2],
     last_tick: Option<Instant>,
+    last_lmb_down: bool,
 }
 
 impl Lanyard {
@@ -100,6 +112,7 @@ impl Lanyard {
             grab_pointer_y: 0.0,
             grab_offset: [0.0; 2],
             last_tick: None,
+            last_lmb_down: false,
         }
     }
 
@@ -108,6 +121,16 @@ impl Lanyard {
             self.anchor[0] + self.angle.sin() * self.radius,
             self.anchor[1] + self.angle.cos() * self.radius,
         ]
+    }
+
+    fn handle_hit(&self, point: [f32; 2]) -> bool {
+        let centre = self.bob();
+        let direction = [self.angle.sin(), self.angle.cos()];
+        let relative = [point[0] - centre[0], point[1] - centre[1]];
+        let along = relative[0] * direction[0] + relative[1] * direction[1];
+        let across = relative[0] * -direction[1] + relative[1] * direction[0];
+        along.abs() <= HANDLE_LENGTH * 0.5 + HANDLE_HIT_MARGIN
+            && across.abs() <= HANDLE_WIDTH * 0.5 + HANDLE_HIT_MARGIN
     }
 
     fn reset_hidden(&mut self) {
@@ -121,6 +144,7 @@ impl Lanyard {
         self.last_anchor = None;
         self.anchor_vel = [0.0; 2];
         self.last_pan_target = None;
+        self.last_lmb_down = false;
     }
 }
 
@@ -142,6 +166,8 @@ const SCREEN_HALF_Y: usize = 0x1_4801_fd14;
 
 static PRESS_PENDING: AtomicBool = AtomicBool::new(false);
 static PRESS_OWNED: AtomicBool = AtomicBool::new(false);
+static PRESS_X: AtomicU32 = AtomicU32::new(0);
+static PRESS_Y: AtomicU32 = AtomicU32::new(0);
 
 /// Geometry of the handle as last drawn/updated, so the window-thread input hook can hit-test it.
 static HIT_VALID: AtomicBool = AtomicBool::new(false);
@@ -229,6 +255,8 @@ unsafe extern "C" fn on_push_event(_hge: usize, event_type: u32, key: u32, _flag
     if !handle_contains_stored(point) {
         return 0;
     }
+    PRESS_X.store(point[0].to_bits(), Relaxed);
+    PRESS_Y.store(point[1].to_bits(), Relaxed);
     PRESS_PENDING.store(true, Relaxed);
     PRESS_OWNED.store(true, Relaxed);
     1
@@ -243,13 +271,6 @@ pub(super) unsafe fn update(visible: bool) -> bool {
     let Ok(mut state) = LANYARD.try_lock() else {
         return false;
     };
-    if !visible {
-        state.reset_hidden();
-        state.last_tick = Some(now);
-        HIT_VALID.store(false, Relaxed);
-        PRESS_PENDING.store(false, Relaxed);
-        return false;
-    }
     let dt = state
         .last_tick
         .map(|last| {
@@ -259,7 +280,25 @@ pub(super) unsafe fn update(visible: bool) -> bool {
         })
         .unwrap_or(0.0);
     state.last_tick = Some(now);
-    if state.mode == Mode::Hidden {
+    if !visible {
+        match state.mode {
+            Mode::Hidden => {
+                state.reset_hidden();
+                HIT_VALID.store(false, Relaxed);
+                PRESS_PENDING.store(false, Relaxed);
+                return false;
+            }
+            Mode::Retracting => {}
+            _ => {
+                // Cancelled or the barrage started: reel the rope/handle back up under the panel.
+                state.mode = Mode::Retracting;
+                state.armed = false;
+                state.recovering = false;
+                state.radius_vel = 0.0;
+                PRESS_PENDING.store(false, Relaxed);
+            }
+        }
+    } else if state.mode == Mode::Hidden {
         state.mode = Mode::Dropping;
         state.armed = false;
         state.angle = 0.0;
@@ -270,6 +309,15 @@ pub(super) unsafe fn update(visible: bool) -> bool {
         state.last_anchor = None;
         state.anchor_vel = [0.0; 2];
         state.last_pan_target = None;
+        state.last_lmb_down = false;
+        PRESS_PENDING.store(false, Relaxed);
+    } else if state.mode == Mode::Retracting {
+        state.mode = Mode::Dropping;
+        state.radius = state.radius.min(REST_LENGTH);
+        state.radius_vel = 0.0;
+        state.angle = 0.0;
+        state.omega = 0.0;
+        state.recovering = false;
         PRESS_PENDING.store(false, Relaxed);
     }
     let anchor = {
@@ -336,20 +384,73 @@ pub(super) unsafe fn update(visible: bool) -> bool {
     }
 
     let pointer = visual::cursor_tip();
-    let pressed = PRESS_PENDING.swap(false, Relaxed);
+    let lmb_down = (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0;
+    let event_press = PRESS_PENDING.swap(false, Relaxed);
+    let poll_press =
+        lmb_down && !state.last_lmb_down && pointer.is_some_and(|point| state.handle_hit(point));
+    state.last_lmb_down = lmb_down;
+    let pressed = visible && (event_press || poll_press);
+    let held = PRESS_OWNED.load(Relaxed) || lmb_down;
 
-    if pressed && state.armed && state.mode == Mode::Free {
-        if let Some(point) = pointer {
-            let bob = state.bob();
-            state.mode = Mode::Grabbed;
-            state.recovering = false;
-            state.radius_vel = 0.0;
-            state.omega = 0.0;
-            state.grab_pointer_y = point[1];
-            state.grab_offset = [bob[0] - point[0], bob[1] - point[1]];
+    if pressed {
+        if event_press {
+            PRESS_OWNED.store(true, Relaxed);
+        }
+        let press_point = if event_press {
+            let stored = [
+                f32::from_bits(PRESS_X.load(Relaxed)),
+                f32::from_bits(PRESS_Y.load(Relaxed)),
+            ];
+            stored
+                .iter()
+                .all(|value| value.is_finite())
+                .then_some(stored)
+                .or(pointer)
+        } else {
+            pointer
+        };
+        let mode_name = match state.mode {
+            Mode::Hidden => "hidden",
+            Mode::Dropping => "dropping",
+            Mode::Free => "free",
+            Mode::Grabbed => "grabbed",
+            Mode::Retracting => "retracting",
+        };
+        match press_point {
+            Some(point) if state.armed && state.mode == Mode::Free => {
+                let bob = state.bob();
+                state.mode = Mode::Grabbed;
+                state.recovering = false;
+                state.radius_vel = 0.0;
+                state.omega = 0.0;
+                state.grab_pointer_y = point[1];
+                state.grab_offset = [bob[0] - point[0], bob[1] - point[1]];
+                log::info!(
+                    "CCU: lanyard grabbed at ({:.0},{:.0}), handle ({:.0},{:.0})",
+                    point[0],
+                    point[1],
+                    bob[0],
+                    bob[1]
+                );
+            }
+            Some(point) => {
+                log::info!(
+                    "CCU: lanyard press ignored at ({:.0},{:.0}): armed={} mode={mode_name}",
+                    point[0],
+                    point[1],
+                    state.armed
+                );
+            }
+            None => {
+                log::info!(
+                    "CCU: lanyard press without pointer: armed={} mode={mode_name}",
+                    state.armed
+                );
+            }
         }
     }
 
+    let mut fired = false;
     match state.mode {
         Mode::Dropping => {
             if dt > 0.0 {
@@ -365,8 +466,12 @@ pub(super) unsafe fn update(visible: bool) -> bool {
             }
         }
         Mode::Grabbed => {
-            if !PRESS_OWNED.load(Relaxed) || !state.armed || pointer.is_none() {
-                state.mode = Mode::Free;
+            if !held || !state.armed || pointer.is_none() || !visible {
+                state.mode = if visible {
+                    Mode::Free
+                } else {
+                    Mode::Retracting
+                };
                 state.recovering = state.radius > REST_LENGTH;
                 state.radius_vel = 0.0;
             } else if let Some(point) = pointer {
@@ -412,9 +517,10 @@ pub(super) unsafe fn update(visible: bool) -> bool {
                 let down = point[1] - state.grab_pointer_y;
                 let extension = state.radius - REST_LENGTH;
                 if state.armed && down >= PULL_TRIGGER_PX && extension >= PULL_MIN_EXTENSION_PX {
-                    state.reset_hidden();
-                    HIT_VALID.store(false, Relaxed);
-                    return true;
+                    state.mode = Mode::Retracting;
+                    state.armed = false;
+                    state.radius_vel = 0.0;
+                    fired = true;
                 }
             }
         }
@@ -472,6 +578,18 @@ pub(super) unsafe fn update(visible: bool) -> bool {
                 }
             }
         }
+        Mode::Retracting => {
+            if dt > 0.0 {
+                let progress = (1.0 - state.radius / REST_LENGTH).clamp(0.0, 1.0);
+                let speed = RETRACT_MIN_SPEED + RETRACT_ACCEL_SPEED * progress * progress;
+                state.radius -= speed * dt;
+                state.angle *= (-RETRACT_STRAIGHTEN * dt).exp();
+                state.omega = 0.0;
+                if state.radius <= HANDLE_LENGTH * 0.5 + 2.0 {
+                    state.reset_hidden();
+                }
+            }
+        }
         Mode::Hidden => {}
     }
 
@@ -494,7 +612,7 @@ pub(super) unsafe fn update(visible: bool) -> bool {
     } else {
         HIT_VALID.store(false, Relaxed);
     }
-    false
+    fired
 }
 
 /// Hides the lanyard immediately, e.g. when leaving the campaign map.
@@ -509,14 +627,65 @@ pub(super) fn reset() {
 
 pub(super) fn set_armed(armed: bool) {
     if let Ok(mut state) = LANYARD.try_lock() {
-        state.armed = armed;
-        if !armed && state.mode == Mode::Grabbed {
-            // Keep the press owned until release; physics releases the handle.
+        if state.armed != armed {
+            state.armed = armed;
+            log::info!("CCU: lanyard armed={armed}");
         }
     }
 }
 
 // --- drawing --------------------------------------------------------------------------------
+
+/// Draws the rope as a chain of short alternating woven segments rather than one straight stroke.
+unsafe fn draw_segmented_rope(
+    anchor: [f32; 2],
+    top: [f32; 2],
+    direction: [f32; 2],
+    _perpendicular: [f32; 2],
+    rope_color: u32,
+) {
+    let delta = [top[0] - anchor[0], top[1] - anchor[1]];
+    let length = delta[0].hypot(delta[1]);
+    if !length.is_finite() || length < 1.0 {
+        return;
+    }
+    let normal = [-direction[1], direction[0]];
+    let grabbed = rope_color == ROPE_GRABBED_COLOR;
+    let count = ROPE_SEGMENTS.max(1);
+    let joint = |index: usize| -> [f32; 2] {
+        let fraction = index as f32 / count as f32;
+        let base = [
+            anchor[0] + delta[0] * fraction,
+            anchor[1] + delta[1] * fraction,
+        ];
+        let weave = if index == 0 || index == count {
+            0.0
+        } else if index.is_multiple_of(2) {
+            ROPE_WEAVE_OFFSET
+        } else {
+            -ROPE_WEAVE_OFFSET
+        };
+        [base[0] + normal[0] * weave, base[1] + normal[1] * weave]
+    };
+    for index in 0..count {
+        let a = joint(index);
+        let b = joint(index + 1);
+        let segment = [b[0] - a[0], b[1] - a[1]];
+        let segment_length = segment[0].hypot(segment[1]);
+        if !segment_length.is_finite() || segment_length <= 2.0 * ROPE_SEGMENT_GAP_PX {
+            continue;
+        }
+        let shrink = ROPE_SEGMENT_GAP_PX / segment_length;
+        let from = [a[0] + segment[0] * shrink, a[1] + segment[1] * shrink];
+        let to = [b[0] - segment[0] * shrink, b[1] - segment[1] * shrink];
+        let color = if grabbed {
+            rope_color
+        } else {
+            ROPE_SEGMENT_COLORS[index % ROPE_SEGMENT_COLORS.len()]
+        };
+        visual::screen_line(from, to, ROPE_SEGMENT_WIDTH, color);
+    }
+}
 
 /// Draws the rope and handle at the post-`ps_main` screen seam.
 pub(super) unsafe fn draw() {
@@ -563,7 +732,7 @@ pub(super) unsafe fn draw() {
     } else {
         ROPE_COLOR
     };
-    visual::screen_line(anchor, top, ROPE_WIDTH, rope_color);
+    draw_segmented_rope(anchor, top, direction, perpendicular, rope_color);
     // Small anchor eyelet just under the panel edge.
     let eye_left = [
         anchor[0] - perpendicular[0] * 9.0,

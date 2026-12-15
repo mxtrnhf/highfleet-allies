@@ -26,8 +26,11 @@ lanyard handle on a rope from under the fleet/artillery panel; the handle hangs
 as a dotted primitive block-on-rope pendulum and swings when the map camera
 pans. To fire, grab the handle with the left mouse button and pull it down past
 the trigger distance (a plain click does nothing). The handle stays locked
-unless the firing conditions are met: the target is in range, the plan has
-rounds and stock, and the fleet's map speed is below **100 km/h**. While the
+unless the target is in range and the fleet's map speed is below **100 km/h**;
+pulling with zero rounds or missing stock retracts the lanyard and reports the
+usual plan notice instead of firing. The rope is drawn as short alternating
+woven segments and reels back up under the panel when the selection is
+cancelled or the barrage starts. While the
 previewed fleet is at or above the limit, the strategic map shows a blinking
 red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's `vcr_16`
 CP1251 font, even before firing. Target and round selection still work while

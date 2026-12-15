@@ -1533,18 +1533,12 @@ pub(crate) unsafe fn tick() {
     } else {
         0
     };
-    let lanyard_armed = if let (true, Some(fleet), Display::Preview { city, rounds }) =
+    let lanyard_armed = if let (true, Some(fleet), Display::Preview { city, .. }) =
         (previewing, fleet.as_ref(), phase)
     {
-        let rounds = rounds.min(fleet.battery.round_limit(stock));
         let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-        let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
-        rounds > 0
+        distance <= estimate::range_km()
             && !too_fast(fleet.speed_mps)
-            && matches!(
-                estimate(distance, rounds, hit_multiplier),
-                Some(Estimate::InRange { .. })
-            )
             && clock.is_finite()
             && hgbb_stock::profile().is_some()
     } else {
