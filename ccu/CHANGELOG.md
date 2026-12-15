@@ -1,3 +1,7 @@
+# 0.4.20
+
+- Raise the close-range shelling handoff threshold from 1 km to 2 km. Vanilla fleet encounters trigger at 1.0 km in `UpdateStrategicFleet` (`CheckMapMotionEncounter`), so the 1 km handoff raced the native map tick and lost, opening normal pre-combat instead of the shelling raid.
+
 # 0.4.19
 
 - Abort an active barrage and hand off to the shelling spectator view as soon as the firing fleet comes within 1 km of the target city and the city has a hostile garrison. Only already-launched rounds resolve in the raid; unlaunched rounds stay in BASE BLEED stock. The raid keeps the barrage's firing distance and fire-control multiplier fixed at FIRE, so moving closer during shelling never changes hit odds.

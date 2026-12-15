@@ -146,8 +146,10 @@ const NOTICE_MS: u64 = 2_500;
 /// A moving fleet cannot open a barrage at or above this speed.
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
 /// A barrage whose firing fleet closes to this distance from its target city hands off to the
-/// shelling spectator view immediately, before vanilla city combat can start.
-const CLOSE_RANGE_ABORT_KM: f32 = 1.0;
+/// shelling spectator view immediately. Vanilla fleet encounters trigger at 1.0 km
+/// (`CheckMapMotionEncounter`, called from `UpdateStrategicFleet`); staying outside that radius
+/// lets our GUI-tick handoff start the shelling raid before the native map tick queues combat.
+const CLOSE_RANGE_ABORT_KM: f32 = 2.0;
 const SOUND_GAP_MS: usize = 6_800;
 const SOUND_JITTER_MS: usize = 1_000;
 const OPENING_SHOT_GAP_MS: u64 = 85;

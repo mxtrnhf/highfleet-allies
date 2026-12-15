@@ -185,12 +185,15 @@ part counts and HP; a template can lose parts and still show 100% HP.
 
 - One barrage runs at a time. A second fleet's **FIRE** reports that another
   barrage is under way.
-- If the firing fleet flies within **1 km** of the target city while the barrage
+- If the firing fleet flies within **2 km** of the target city while the barrage
   is active and the city has a hostile garrison, the map barrage aborts
   immediately and the shelling spectator view opens instead, before ordinary
-  city combat can take over. Rounds already launched resolve in that raid;
-  unlaunched rounds stay in BASE BLEED stock. The raid reuses the barrage's
-  firing distance and fire-control multiplier from the FIRE order.
+  city combat can take over. The 2 km margin sits outside the native 1.0 km
+  fleet-encounter trigger (`CheckMapMotionEncounter` in `UpdateStrategicFleet`)
+  so the handoff wins the race against the native map tick. Rounds already
+  launched resolve in that raid; unlaunched rounds stay in BASE BLEED stock.
+  The raid reuses the barrage's firing distance and fire-control multiplier from
+  the FIRE order.
 - A barrage does not alter the firing fleet's speed, route, move orders or
   altitude. The user can maneuver throughout firing and while the last
   rounds are airborne. FIRE is refused at a map speed of 100 km/h or more
