@@ -204,10 +204,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
 - Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
-  renderer's flush (`0x14030d935`) immediately before the bloom and
-  `ShaderMapPostProcessing` CRT pass (`0x14030d9b0`), so the range ring, targeting
-  arrow, speed-limit warning and shell/impact visuals receive the same CRT
-  post-process as the map. The range ring and targeting-arrow origin mirror the
+  renderer's stage-`0x3d` flush (`0x14030d620`), submitting into the pre-fisheye
+  render target before the original flush. The `ShaderMapPostProcessing`
+  `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, targeting arrow,
+  speed-limit warning and shell/impact visuals together with the native map
+  markers and range circles, and `ps_main` (`0x14030d9b0`) adds the CRT pass.
+  The range ring and targeting-arrow origin mirror the
   native `displayLables` range circles: the escadra's logical map anchor
   (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the current zoom
   divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius projected
@@ -368,9 +370,9 @@ part counts and HP; a template can lose parts and still show 100% HP.
 - `Escadra` and `Location` share the `Mark` position at `+0x150/+0x154`.
   `Escadra_ApplyMapModeFields` (`0x1400f92b0`) sets the current altitude
   at `+0x168` to 9000; `+0x368` is the requested altitude, not the current one.
-- The map renderer's flush call (`0x14030d935` → `0x140083b50`) runs immediately
-  before the map post-process and observes the firing fleet's position after its
-  movement update. It follows the original fleet identity
+- The map renderer's stage-`0x3d` flush call (`0x14030d620` → `0x140083b50`) runs
+  before the fisheye/CRT post-passes and observes the firing fleet's position after
+  its movement update. It follows the original fleet identity
   through selection changes, interpolates new tracer launches between
   observations, and never changes an airborne tracer's launch point.
 - The preview adds no hook sites. It uses the ally DLL's existing game-thread

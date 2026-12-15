@@ -52,10 +52,12 @@ const SECONDS_PER_HOUR: f64 = 3_600.0;
 const GET_PROPERTY_LINKED_OBJECT: usize = 0x1_4021_b070;
 const GET_STATS: usize = 0x1_4028_1e00;
 const COPY_STRING: usize = 0x1_4000_56e0;
-/// The map renderer's flush immediately before the bloom and CRT map post-process
-/// (`VideoTask_RenderMapScene`, `0x14030d9b0`). Drawing here receives the same map post-process as
-/// the map itself, instead of sitting at M11 (`0x14030dae4`) after it.
-const MAP_FRAME_SEAM: usize = 0x1_4030_d935;
+/// The map renderer's flush at the stage 0x3d boundary (`VideoTask_RenderMapScene`,
+/// `0x14030d620`). Drawing before this call submits into the pre-fisheye render target
+/// (`0x14800ee78`), which the native marker and `displayLables` range-circle draws also use; the
+/// following `ps_fisheye` pass (`0x14030d68d`) then warps our geometry together with the map
+/// markers before `ps_main` (`0x14030d9b0`) applies the CRT pass.
+const MAP_FRAME_SEAM: usize = 0x1_4030_d620;
 const FLUSH: usize = 0x1_4008_3b50;
 
 const ESCADRA_CLASS: u16 = 0x147;
@@ -643,8 +645,8 @@ pub extern "C" fn hf_ccu_shelling_v1() -> *const ShellingApi {
 /// The fixed seam must remain mapped; patchy rejects a conflicting patch.
 pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     let mut map_frame = Trampoline::new();
-    map_frame.absolute_call(FLUSH as *const ());
     map_frame.preserved_call(on_map_frame as *const (), &[], &[], ReturnType::None);
+    map_frame.absolute_call(FLUSH as *const ());
     map_frame.relative_jump(MAP_FRAME_SEAM + 5);
     session
         .detour_trampoline(MAP_FRAME_SEAM, 5, map_frame)
@@ -652,8 +654,8 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     encounter::install(session)
 }
 
-/// Runs after the map simulation and the map's own draws, before the map post-process, on the
-/// game thread.
+/// Runs after the map simulation and the map's own draws, before the map's fisheye and CRT
+/// post-processes, on the game thread.
 unsafe extern "C" fn on_map_frame() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
@@ -684,8 +686,8 @@ unsafe extern "C" fn on_map_frame() {
             speed_warning,
         )
     };
-    // SAFETY: the seam runs on the game thread with the native renderer active, before the map
-    // post-process. The menu snapshot holds no lock across renderer calls.
+    // SAFETY: the seam runs on the game thread with the native renderer active, before the map's
+    // fisheye/CRT post-processes. The menu snapshot holds no lock across renderer calls.
     let selected_targeting =
         targeting_fleet.filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0);
     let selected_fleet = selected_targeting.and_then(|fleet| live_fleet(fleet));

@@ -1,3 +1,7 @@
+# 0.4.9
+
+- Draw the strategic-map shelling visuals before the map's full-screen `ps_fisheye` pass instead of after it: hook the stage `0x3d` flush at `0x14030d620` and submit into the pre-fisheye target before the original flush. The native white marker and `displayLables` range circles are warped by `ps_fisheye` about the screen centre; matching that pass removes the remaining ring/arrow displacement and pan drift while keeping the CRT `ps_main` pass.
+
 # 0.4.8
 
 - Center the artillery range ring and targeting-arrow origin the way the native range circles in `displayLables` are centered: project the escadra's logical map anchor (`fleet + 0x150`) with `Vec2_WorldToScreen` and the current zoom divisor (`1.3` in high zoom, `1.0` otherwise), without the per-ship map body cache or `Gfx_WorldToScreenShaken` parallax offset. Also project the ring radius with the same divisor so its screen size matches the native projected range circles.
