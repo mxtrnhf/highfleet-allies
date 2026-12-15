@@ -905,7 +905,26 @@ const PANEL_SHAKE_RESUME: usize = 0x1_4026_c8a4;
 /// map-mode panel motion by `Gui_ApplyMapModePanelShake`.
 const FAST_SHAKE_X: usize = 0x1_4807_5cf0;
 const FAST_SHAKE_Y: usize = 0x1_4807_5cf4;
+const TARGET_SCREEN_X: usize = 0x1_4807_5ce8;
+const TARGET_SCREEN_Y: usize = 0x1_4807_5cec;
+const MAP_ZOOM_LEVEL: usize = 0x1_403c_11c4;
+const SHAKEN_PANELS: [(&[u8], f32); 9] = [
+    (b"MAPMODE_RADAR_PNL", 1.0 / 1.5),
+    (b"MAPMODE_IRST", 1.0 / 1.5),
+    (b"MAPMODE_ELINT_PNL", 1.0 / 1.7),
+    (b"MAPMODE_FLEET", 0.5),
+    (b"MAPMODE_CARGO_PANEL", 0.5),
+    (b"MAPMODE_INSTRUMENTS", 0.5),
+    (b"MAPMODE_WIRES", 0.5),
+    (b"MAPMODE_CARGO_OVER", 0.5),
+    (b"MAPMODE_RADIO_HANDSET", 1.0),
+];
 static NATIVE_FLEET_PANEL_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+/// Our copy of the native smoothed panel-shake target (`ZOOM*TARGET_SCREEN + 10*FAST_SHAKE`).
+/// The native function also runs, but the CCU call-site callback reapplies the same formula so
+/// the burst shake is guaranteed to move the panels even if the native pass is skipped or only
+/// partially finds its panels.
+static PANEL_SHAKE_CACHE: Mutex<Option<[f32; 2]>> = Mutex::new(None);
 
 #[derive(Clone, Copy)]
 struct NativeShakeBurst {
@@ -1015,14 +1034,56 @@ pub(crate) fn fleet_panel_native_shake() -> [f32; 2] {
     ]
 }
 
-/// Runs after `Gui_ApplyMapModePanelShake`: records the live `MAPMODE_FLEET` shake for the
-/// lanyard anchor. The native function has already moved every cockpit panel.
+/// Runs after `Gui_ApplyMapModePanelShake`: reapplies the native smoothed shake formula from
+/// `FAST_SHAKE_X/Y` to the nine map-mode panels and records the `MAPMODE_FLEET` offset for the
+/// lanyard anchor.
 unsafe extern "C" fn after_native_panel_shake() {
     if rd::<u8>(CAMPAIGN_MAP).unwrap_or(0) == 0 {
         NATIVE_FLEET_PANEL_SHAKE[0].store(0, Relaxed);
         NATIVE_FLEET_PANEL_SHAKE[1].store(0, Relaxed);
+        if let Ok(mut cache) = PANEL_SHAKE_CACHE.try_lock() {
+            *cache = None;
+        }
         return;
     }
+    let Ok(mut cache) = PANEL_SHAKE_CACHE.try_lock() else {
+        return;
+    };
+    let zoom = rd::<f32>(MAP_ZOOM_LEVEL).unwrap_or(1.0);
+    let target_x = rd::<f32>(TARGET_SCREEN_X).unwrap_or(0.0);
+    let target_y = rd::<f32>(TARGET_SCREEN_Y).unwrap_or(0.0);
+    let fast_x = rd::<f32>(FAST_SHAKE_X).unwrap_or(0.0);
+    let fast_y = rd::<f32>(FAST_SHAKE_Y).unwrap_or(0.0);
+    if !(zoom.is_finite()
+        && target_x.is_finite()
+        && target_y.is_finite()
+        && fast_x.is_finite()
+        && fast_y.is_finite())
+    {
+        return;
+    }
+    let target = [
+        zoom * target_x + fast_x * 10.0,
+        zoom * target_y + fast_y * 10.0,
+    ];
+    let previous = cache.unwrap_or(target);
+    let delta = [target[0] - previous[0], target[1] - previous[1]];
+    *cache = Some([previous[0] + delta[0] * 0.1, previous[1] + delta[1] * 0.1]);
+    let length_sq = delta[0] * delta[0] + delta[1] * delta[1];
+    let length = if length_sq > 0.0 {
+        length_sq.sqrt()
+    } else {
+        0.0
+    };
+    if !length.is_finite() || length <= 0.0001 {
+        return;
+    }
+    // Native `Gui_ApplyMapModePanelShake`: normalize delta, scale by sqrt(length), then apply
+    // the per-panel factor.
+    let shake = [
+        (delta[0] / length) * length.sqrt(),
+        (delta[1] / length) * length.sqrt(),
+    ];
     let Some(head) = rd::<usize>(gui::GUI_LIST) else {
         return;
     };
@@ -1044,23 +1105,23 @@ unsafe extern "C" fn after_native_panel_shake() {
         let Some(element) = rd::<usize>(node + 0x10) else {
             break;
         };
-        if element != 0
-            && rd::<i32>(element + ELEMENT_ACTIVE).is_some_and(|state| state >= 2)
-            && identifier_is(element + gui::GUI_NAME, b"MAPMODE_FLEET")
-        {
-            let base_x = rd::<f32>(element + PANEL_BASE_X).unwrap_or(0.0);
-            let base_y = rd::<f32>(element + PANEL_BASE_Y).unwrap_or(0.0);
-            let native_x = rd::<f32>(element + POSITION_X)
-                .map(|x| x - base_x)
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.0);
-            let native_y = rd::<f32>(element + POSITION_Y)
-                .map(|y| y - base_y)
-                .filter(|value| value.is_finite())
-                .unwrap_or(0.0);
-            NATIVE_FLEET_PANEL_SHAKE[0].store(native_x.to_bits(), Relaxed);
-            NATIVE_FLEET_PANEL_SHAKE[1].store(native_y.to_bits(), Relaxed);
-            return;
+        if element != 0 && rd::<i32>(element + ELEMENT_ACTIVE).is_some_and(|state| state >= 2) {
+            let name = element + gui::GUI_NAME;
+            if let Some(&(panel_name, factor)) = SHAKEN_PANELS
+                .iter()
+                .find(|&&(expected, _)| identifier_is(name, expected))
+            {
+                let base_x = rd::<f32>(element + PANEL_BASE_X).unwrap_or(0.0);
+                let base_y = rd::<f32>(element + PANEL_BASE_Y).unwrap_or(0.0);
+                let offset_x = shake[0] * factor;
+                let offset_y = shake[1] * factor;
+                write_f32(element + POSITION_X, base_x + offset_x);
+                write_f32(element + POSITION_Y, base_y + offset_y);
+                if panel_name == b"MAPMODE_FLEET" {
+                    NATIVE_FLEET_PANEL_SHAKE[0].store(offset_x.to_bits(), Relaxed);
+                    NATIVE_FLEET_PANEL_SHAKE[1].store(offset_y.to_bits(), Relaxed);
+                }
+            }
         }
         node = next;
     }

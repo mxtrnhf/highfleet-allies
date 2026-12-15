@@ -1,3 +1,7 @@
+# 0.4.31
+
+- Make the native shake actually move the cockpit panels: the post-`Gui_ApplyMapModePanelShake` callback now reapplies the exact native smoothed formula (`target = ZOOM*TARGET_SCREEN + 10*FAST_SHAKE`, `cached += 0.1*delta`, `delta/sqrt(|delta|)` with the nine per-panel factors) to the panel positions after the native call, so the `FAST_SHAKE` burst is no longer lost even if the native pass skips or partially resolves its panels. The `MAPMODE_FLEET` offset recorded for the lanyard anchor is the actually applied offset.
+
 # 0.4.30
 
 - Fix the lanyard tripping during slow/small drags: replace the noisy per-frame acceleration check with a short time-windowed downward speed measurement (`>= 600 px/s` over ~30 ms) at the travel/extension threshold, so only an actual yank fires.

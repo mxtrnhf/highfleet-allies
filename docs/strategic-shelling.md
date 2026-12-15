@@ -226,9 +226,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   `FAST_SHAKE` plus a radial slow-shake source (`0x148075d00/d04`). `Nuke_Detonate` (kind 4)
   returns from `Body_Explode` before that block and has no direct `FAST_SHAKE` write.
 - CCU now uses that same accumulator for the first loud shelling shot: an initial random-angle
-  200 impulse plus a 0.65 s decaying per-frame random impulse burst (22% scale) to survive the two
-  `UpdateZoom` calls inside `SomethingInputTask` (the single impulse vanished in one frame). The
-  hook at `0x14026c89f` records the resulting `MAPMODE_FLEET` offset for the lanyard anchor.
+  200 impulse plus a 0.65 s decaying per-frame random impulse burst (22% scale). The call-site
+  hook at `0x14026c89f` runs the native panel-shake pass and then reapplies the same smoothed
+  formula directly to the nine panel positions, so the cockpit panels visibly shake and the
+  recorded `MAPMODE_FLEET` offset for the lanyard anchor matches what was drawn.
 
 
 - One barrage runs at a time. Trying to fire from a second fleet's preview
