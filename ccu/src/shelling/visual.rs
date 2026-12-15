@@ -110,6 +110,9 @@ const SPEED_WARNING_COLOR: u32 = 0xffff_0000;
 /// NUL-terminated.
 const SPEED_WARNING_TEXT: &[u8] =
     b"\xD1\xC1\xD0\xCE\xD1\xDC\x20\xD1\xCA\xCE\xD0\xCE\xD1\xD2\xDC\x00";
+/// `ОБСТРЕЛ ПРЕРВАН` ("shelling interrupted") in CP1251 with NUL terminator.
+const INTERRUPTED_WARNING_TEXT: &[u8] =
+    b"\xCE\xC1\xD1\xD2\xD0\xC5\xCB\x20\xCF\xD0\xC5\xD0\xC2\xC0\xCD\x00";
 /// Gap between the target card's top border and the centered vcr_16 warning above it.
 const SPEED_WARNING_GAP: f32 = 6.0;
 const SPEED_WARNING_LINE_HEIGHT: f32 = 18.0;
@@ -550,6 +553,25 @@ impl SpeedWarningClock {
 
 static SPEED_WARNING_CLOCK: Mutex<SpeedWarningClock> = Mutex::new(SpeedWarningClock::new());
 
+/// Blink clock for the red `ОБСТРЕЛ ПРЕРВАН` notice shown above the shelling status box while an
+/// interrupted barrage's launched shells are still resolving.
+struct InterruptedWarningClock {
+    elapsed: f32,
+    last_tick: Option<Instant>,
+}
+
+impl InterruptedWarningClock {
+    const fn new() -> Self {
+        Self {
+            elapsed: 0.0,
+            last_tick: None,
+        }
+    }
+}
+
+static INTERRUPTED_WARNING_CLOCK: Mutex<InterruptedWarningClock> =
+    Mutex::new(InterruptedWarningClock::new());
+
 pub(crate) fn begin(
     origin: [f32; 2],
     target: [f32; 2],
@@ -770,6 +792,76 @@ unsafe fn draw_speed_warning(center_x: f32, card_top: f32, elapsed: f32) {
         0.0,
     );
     style(SPEED_WARNING_FONT.as_ptr(), old_scale, old_blend, old_color);
+}
+
+/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning centered above the shelling status box.
+///
+/// # Safety
+/// Call on the game thread at the post-`ps_main` campaign render seam, with the HGE resource
+/// manager and native renderer live.
+pub(super) unsafe fn draw_interrupted_warning(center_x: f32, box_top: f32) {
+    let elapsed = {
+        let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
+            return;
+        };
+        let now = Instant::now();
+        if let Some(last) = clock.last_tick {
+            clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+        }
+        clock.last_tick = Some(now);
+        clock.elapsed
+    };
+    if !elapsed.is_finite() || elapsed < 0.0 {
+        return;
+    }
+    let visible = ((elapsed / SPEED_WARNING_BLINK_SECONDS).floor() as u32).is_multiple_of(2);
+    if !visible {
+        return;
+    }
+    let manager = read::<usize>(MEDIA_RES);
+    if manager == 0 {
+        return;
+    }
+    let get_font: GetFontFn = std::mem::transmute(GET_FONT);
+    let font = get_font(manager as *mut u8, SPEED_WARNING_FONT.as_ptr());
+    if font.is_null() || !plausible(font as usize) {
+        return;
+    }
+    let base = font as usize;
+    let (Some(old_scale), Some(old_color), Some(old_blend)) = (
+        rd::<f32>(base + FONT_SCALE),
+        rd::<u32>(base + FONT_COLOR),
+        rd::<i32>(base + FONT_BLEND),
+    ) else {
+        return;
+    };
+    let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
+    style(SPEED_WARNING_FONT.as_ptr(), 1.0, 2, SPEED_WARNING_COLOR);
+    let render: RenderTextFn = std::mem::transmute(FONT_RENDER);
+    let x = center_x.round();
+    let y = (box_top - SPEED_WARNING_LINE_HEIGHT - SPEED_WARNING_GAP)
+        .clamp(0.0, SCREEN_HEIGHT - SPEED_WARNING_LINE_HEIGHT)
+        .round();
+    render(
+        font,
+        x,
+        y,
+        2,
+        INTERRUPTED_WARNING_TEXT.as_ptr().cast(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        0.0,
+        0.0,
+    );
+    style(SPEED_WARNING_FONT.as_ptr(), old_scale, old_blend, old_color);
+}
+
+/// Resets the blinking `ОБСТРЕЛ ПРЕРВАН` warning clock when the warning is hidden.
+pub(super) fn clear_interrupted_warning() {
+    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
+        clock.elapsed = 0.0;
+        clock.last_tick = None;
+    }
 }
 
 /// Submits one native world-space line. Width and colour are screen-space HGE quad properties.

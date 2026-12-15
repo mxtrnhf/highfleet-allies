@@ -1,3 +1,7 @@
+# 0.4.38
+
+- Show the red flashing CP1251 `ОБСТРЕЛ ПРЕРВАН` warning above the shelling status box whenever a barrage is interrupted (speed limit, second АРТ.УДАР, or ABORT) and its launched shells are still resolving, using the same `vcr_16` blink style as the speed warning.
+
 # 0.4.37
 
 - Make shelling aborts preserve the launched rounds: the speed-limit abort, pressing **АРТ.УДАР** again, and **ABORT** now stop future launches and shrink the firing window to the rounds already launched, leaving unlaunched rounds in stock while the launched shells keep their map trajectories, impacts, and normal end-of-barrage shelling sequence (the spawned raid is resolved with the launched count). Unlaunched state no longer clears the map visualization.

@@ -271,7 +271,7 @@ part counts and HP; a template can lose parts and still show 100% HP.
   Bursts of two to five big-far cannon reports with stock clipped transients
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
-- Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
+- While an interrupted barrage's launched shells are still resolving, the post-`ps_main` overlay draws the red flashing `ОБСТРЕЛ ПРЕРВАН` warning centered above the shelling status box in `vcr_16`. Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
   renderer's stage-`0x3d` flush (`0x14030d620`), submitting into the pre-fisheye
   render target before the original flush. The `ShaderMapPostProcessing`
   `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, speed-limit warning,

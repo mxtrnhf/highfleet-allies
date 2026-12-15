@@ -15,7 +15,7 @@ use std::{
     mem::{offset_of, size_of},
     ops::Range,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering::Relaxed},
         Mutex,
     },
     time::{Duration as WallDuration, Instant},
@@ -186,6 +186,8 @@ static BUTTON_GUI: AtomicUsize = AtomicUsize::new(0);
 static CANCEL_GUI: AtomicUsize = AtomicUsize::new(0);
 static ROUND_GUI: [AtomicUsize; ROUND_CONTROLS.len()] =
     [const { AtomicUsize::new(0) }; ROUND_CONTROLS.len()];
+/// Painted shelling status box centre in the top-left 1920x1080 frame.
+static STATUS_BOX_CENTER: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 static MENU: Mutex<Menu> = Mutex::new(Menu {
     phase: Phase::Closed,
     planned: 0,
@@ -203,6 +205,7 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     target_estimate_retyped_at: None,
     target_estimate_updated_at: None,
     target_adjust_at: None,
+    interrupted_at: None,
 });
 
 struct Fleet {
@@ -427,6 +430,9 @@ struct Menu {
     /// Wall-clock instant of the most recent shell-count adjustment; `EST.HIT` holds until
     /// [`TARGET_ESTIMATE_SETTLE`] has passed without another touch.
     target_adjust_at: Option<Instant>,
+    /// When the player interrupted a barrage; drives the red flashing `ОБСТРЕЛ ПРЕРВАН` label
+    /// above the shelling status box.
+    interrupted_at: Option<Instant>,
 }
 
 fn random_estimate_threshold_tenths() -> u32 {
@@ -869,10 +875,35 @@ unsafe extern "C" fn on_map_frame() {
 /// cursor endpoint match native `MISSILE_MARK`.
 unsafe extern "C" fn on_map_overlay_post() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
+        visual::clear_interrupted_warning();
         return;
     }
     draw_overlay_arrow();
     lanyard::draw();
+    draw_interrupted_warning();
+}
+
+unsafe fn draw_interrupted_warning() {
+    let show = match MENU.try_lock() {
+        Ok(menu) => {
+            let tail = menu.barrage.as_ref().is_some_and(|barrage| barrage.aborted);
+            let recent = menu.interrupted_at.is_some_and(|at| {
+                Instant::now().saturating_duration_since(at).as_millis() < NOTICE_MS.into()
+            });
+            tail || recent
+        }
+        Err(_) => return,
+    };
+    if !show {
+        visual::clear_interrupted_warning();
+        return;
+    }
+    let center_x = f32::from_bits(STATUS_BOX_CENTER[0].load(Relaxed));
+    let center_y = f32::from_bits(STATUS_BOX_CENTER[1].load(Relaxed));
+    if !(center_x.is_finite() && center_y.is_finite()) {
+        return;
+    }
+    visual::draw_interrupted_warning(center_x, center_y - BUTTON_HEIGHT * 0.5);
 }
 
 unsafe fn draw_overlay_arrow() {
@@ -1276,6 +1307,7 @@ pub(crate) unsafe fn tick() {
             menu.barrage = None;
             menu.speed_warning = None;
             menu.target_selected_at = None;
+            menu.interrupted_at = None;
         }
         return;
     }
@@ -1308,6 +1340,7 @@ pub(crate) unsafe fn tick() {
         menu.speed_warning = None;
         menu.target_selected_at = None;
         menu.last_refresh = None;
+        menu.interrupted_at = None;
         lanyard::reset();
         visual::clear();
     }
@@ -1666,6 +1699,10 @@ pub(crate) unsafe fn tick() {
                 Display::Preview { .. } => PREVIEW_WIDTH,
             }
         };
+        let center_x = 960.0 + BUTTON_RIGHT - width * 0.5;
+        let center_y = 540.0 + BUTTON_Y;
+        STATUS_BOX_CENTER[0].store(center_x.to_bits(), Relaxed);
+        STATUS_BOX_CENTER[1].store(center_y.to_bits(), Relaxed);
         paint_button(
             BUTTON,
             &BUTTON_GUI,
@@ -1975,6 +2012,7 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
     menu.barrage = Some(barrage);
     menu.target_selected_at = None;
     menu.speed_warning = None;
+    menu.interrupted_at = None;
     Some(weight)
 }
 
@@ -2009,6 +2047,7 @@ unsafe fn interrupt_barrage(menu: &mut Menu, clock: f64, reason: &str) -> bool {
         Some(_) => barrage.spent_rounds.min(total_rounds),
         None => 0,
     };
+    menu.interrupted_at = Some(Instant::now());
     if launched == 0 {
         log::info!("CCU: barrage interrupted ({reason}) before any round launched");
         menu.barrage = None;
