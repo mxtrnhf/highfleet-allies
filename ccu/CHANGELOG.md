@@ -1,3 +1,9 @@
+# 0.4.41
+
+- Halve the shelling hit-model balance coefficient from 0.02 to 0.01.
+- Make firing-fleet speed affect accuracy: the hit chance is multiplied by `4 / clamp(speed_kmh, 1, 100)`, fixed with the firing order and applied in both the map preview and the shelling raid.
+- Raise the BASE BLEED shell price in the bundled Ammo Extended config from 5 to 15 gold (`ammo_extended 3.0.1-allies.4`).
+
 # 0.4.40
 
 - Clear a stale shelling raid state when back on the strategic map, so quitting the shelling spectator view to the title screen and loading a save no longer makes the next close-range `BOMBARDMENT COULD NOT START` handoff fail.

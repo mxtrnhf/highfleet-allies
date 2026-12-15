@@ -1,6 +1,6 @@
 [package]
 name = "ammo_extended"
-version = "3.0.1-allies.3"
+version = "3.0.1-allies.4"
 edition = "2021"
 license = "MIT"
 description = "HighFleet Allies build of logdot/ammo-extended for Steam 1.163."

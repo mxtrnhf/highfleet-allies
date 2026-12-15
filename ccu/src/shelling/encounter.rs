@@ -136,6 +136,9 @@ pub(super) struct Bombardment {
     /// Fire-control multiplier fixed by the map order. The tactical raid reuses it so the visible
     /// shell count matches the preview.
     pub hit_multiplier: f64,
+    /// Firing fleet speed in km/h fixed by the map order; the tactical raid uses the same speed
+    /// accuracy factor as the preview.
+    pub speed_kmh: f64,
     pub seed: u64,
     /// Horizontal incoming side from the firing fleet's strategic bearing (-1.0 = left, +1.0 = right).
     pub incoming_direction: f32,
@@ -661,6 +664,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         volume.distance_km,
         &sizes,
         volume.hit_multiplier,
+        volume.speed_kmh,
     );
     let resolved: u32 = shells.iter().sum();
     if resolved > MAX_REAL_SHELLS {
@@ -685,10 +689,11 @@ unsafe extern "C" fn after_setup() -> u8 {
         strike::preserve_garrison_damage(ship);
     }
     log::info!(
-        "CCU: shelling barrage plan: {} rounds at {:.0} km (fire control x{:.2}), {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull sizes {sizes:?} m",
+        "CCU: shelling barrage plan: {} rounds at {:.0} km (fire control x{:.2}, {:.1} km/h), {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull sizes {sizes:?} m",
         volume.rounds,
         volume.distance_km,
         volume.hit_multiplier,
+        volume.speed_kmh,
         planned,
         defenders.len(),
         ground_left,
@@ -1514,6 +1519,7 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
         raid.volume.distance_km,
         &combined_sizes,
         raid.volume.hit_multiplier,
+        raid.volume.speed_kmh,
     );
     let resolved: u32 = combined_counts.iter().sum();
     if resolved > MAX_REAL_SHELLS {

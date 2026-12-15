@@ -285,6 +285,15 @@ fn too_fast(speed_mps: f32) -> bool {
     speed_mps.is_finite() && speed_mps * 3.6 >= MAX_FIRING_SPEED_KMH
 }
 
+/// Fleet map speed in km/h for the hit model; invalid readings become stationary.
+fn speed_kmh(speed_mps: f32) -> f64 {
+    if speed_mps.is_finite() {
+        f64::from((speed_mps * 3.6).abs())
+    } else {
+        0.0
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 struct Battery {
     reload_rate: f64,
@@ -336,6 +345,9 @@ struct Barrage {
     /// Fire-control multiplier fixed when the order is given; the tactical raid resolves its
     /// per-ship chances with the same value.
     hit_multiplier: f64,
+    /// Firing fleet speed in km/h fixed when the order is given; the hit model divides accuracy
+    /// by `clamp(speed, 1, 100)` via a `4 / speed` factor.
+    speed_kmh: f64,
     /// Map-display hit chance for the reference hull; the raid does not consume it.
     hit_chance: f64,
     effective_hits: u32,
@@ -617,7 +629,7 @@ unsafe extern "C" fn test_preview(distance_km: f32, rounds: u32, out: *mut Shell
     if out.is_null() || !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
         return 0;
     }
-    let Some(solution) = estimate::estimate(distance_km, rounds, 1.0) else {
+    let Some(solution) = estimate::estimate(distance_km, rounds, 1.0, 0.0) else {
         return 0;
     };
     let range_km = estimate::range_km();
@@ -692,6 +704,7 @@ unsafe extern "C" fn test_start(
             incoming_direction,
             target_side,
             hit_multiplier: 1.0,
+            speed_kmh: 0.0,
             campaign: false,
         },
     )
@@ -1054,11 +1067,11 @@ unsafe fn begin_firing(barrage: &mut Barrage, clock: f64) {
     barrage.start_clock = Some(clock);
     let battery = &barrage.battery;
     log::info!(
-        "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits (x{:.2} fire control) at {:?}",
+        "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits (x{:.2} fire control, {:.1} km/h) at {:?}",
         barrage.firing_seconds / 60.0,
         barrage.rounds, battery.mounts, battery.barrels,
         f64::from(barrage.rounds) * barrage.hit_chance,
-        barrage.hit_multiplier, barrage.city,
+        barrage.hit_multiplier, barrage.speed_kmh, barrage.city,
     );
     visual::begin(
         barrage.origin,
@@ -1150,13 +1163,19 @@ unsafe fn fleet_radar_snapshot(fleet: usize) -> Option<([f32; 2], Radar)> {
     Some((position, radar))
 }
 
-fn estimate_hits_tenths(position: [f32; 2], radar: &Radar, city: [f32; 2], rounds: u32) -> u32 {
+fn estimate_hits_tenths(
+    position: [f32; 2],
+    radar: &Radar,
+    city: [f32; 2],
+    rounds: u32,
+    speed_kmh: f64,
+) -> u32 {
     if rounds == 0 {
         return 0;
     }
     let distance = (position[0] - city[0]).hypot(position[1] - city[1]);
     let hit_multiplier = radar.hit_multiplier(position, city);
-    match estimate(distance, rounds, hit_multiplier) {
+    match estimate(distance, rounds, hit_multiplier, speed_kmh) {
         Some(Estimate::InRange { expected_hits, .. }) if expected_hits.is_finite() => {
             (expected_hits.clamp(0.0, 99_999.9) * 10.0).round() as u32
         }
@@ -1175,7 +1194,8 @@ unsafe fn target_estimated_hits_tenths(fleet: usize, city: [f32; 2], rounds: u32
     let Some((position, radar)) = fleet_radar_snapshot(fleet) else {
         return 0;
     };
-    estimate_hits_tenths(position, &radar, city, rounds)
+    let speed_mps: f32 = read(fleet + MAP_SPEED);
+    estimate_hits_tenths(position, &radar, city, rounds, speed_kmh(speed_mps))
 }
 
 /// Snapshot the active friendly fleet and the rounds its working 180 mm mounts can fire.
@@ -1414,6 +1434,7 @@ pub(crate) unsafe fn tick() {
                             1.0
                         },
                         hit_multiplier: barrage.hit_multiplier,
+                        speed_kmh: barrage.speed_kmh,
                         campaign: true,
                     };
                     log::info!(
@@ -1457,6 +1478,7 @@ pub(crate) unsafe fn tick() {
                         1.0
                     },
                     hit_multiplier: barrage.hit_multiplier,
+                    speed_kmh: barrage.speed_kmh,
                     campaign: true,
                 };
                 menu.barrage = None;
@@ -1610,7 +1632,7 @@ pub(crate) unsafe fn tick() {
         rounds > 0
             && !too_fast(fleet.speed_mps)
             && matches!(
-                estimate(distance, rounds, hit_multiplier),
+                estimate(distance, rounds, hit_multiplier, speed_kmh(fleet.speed_mps)),
                 Some(Estimate::InRange { .. })
             )
             && clock.is_finite()
@@ -1647,7 +1669,7 @@ pub(crate) unsafe fn tick() {
                     }
                     let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
                     let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
-                    match estimate(distance, rounds, hit_multiplier) {
+                    match estimate(distance, rounds, hit_multiplier, speed_kmh(fleet.speed_mps)) {
                         Some(Estimate::OutOfRange {
                             distance_km,
                             range_km,
@@ -1953,8 +1975,9 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
     }
     let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
     let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+    let firing_speed_kmh = speed_kmh(fleet.speed_mps);
     if !matches!(
-        estimate(distance, rounds, hit_multiplier),
+        estimate(distance, rounds, hit_multiplier, firing_speed_kmh),
         Some(Estimate::InRange { .. })
     ) {
         menu.notice(now, "OUT OF RANGE");
@@ -1981,8 +2004,12 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
         return None;
     };
     let firing_seconds = fleet.battery.firing_seconds(rounds);
-    let hit_chance =
-        estimate::round_hit_chance(distance, estimate::REFERENCE_SHIP_M, hit_multiplier);
+    let hit_chance = estimate::round_hit_chance(
+        distance,
+        estimate::REFERENCE_SHIP_M,
+        hit_multiplier,
+        firing_speed_kmh,
+    );
     let seed = clock.to_bits()
         ^ (fleet.identity.1 as u64).rotate_left(17)
         ^ u64::from(city[0].to_bits()).rotate_left(32)
@@ -2002,6 +2029,7 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
         spent_rounds: 0,
         distance_km: distance,
         hit_multiplier,
+        speed_kmh: firing_speed_kmh,
         hit_chance,
         effective_hits: 0,
         // One rangefinding round opens the barrage; the loud report and the
@@ -2292,8 +2320,13 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
             menu.target_selected_at = Some(now);
             menu.target_city = Some(city);
             menu.target_skulls = 1 + pick(2) as u8;
-            let initial_tenths =
-                estimate_hits_tenths(fleet.position, &fleet.radar, city, menu.planned);
+            let initial_tenths = estimate_hits_tenths(
+                fleet.position,
+                &fleet.radar,
+                city,
+                menu.planned,
+                speed_kmh(fleet.speed_mps),
+            );
             menu.target_estimate_tenths = initial_tenths;
             menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();
             menu.target_estimate_retyped_at = None;

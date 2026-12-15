@@ -7,7 +7,7 @@ Leave `"enable": true` in `Modloader/config/ccu.json` before starting the game.
 
 In any city supplies room, hover the painted BASE BLEED crate (Ammo Extended places
 the shelf panel there) and click it, choose the number of shells with the
-slider, then click **BUY**. Each shell costs **5 gold**. The first visit to a
+slider, then click **BUY**. Each shell costs **15 gold**. The first visit to a
 city stocks 12,500 shells; the city keeps the remainder across visits and saves,
 and the owned shells live in the profile item list. BASE BLEED carries calibre 250, so
 it never appears in tactical ammunition selectors or gun reserves.
@@ -63,21 +63,26 @@ arrival schedule or hit odds.
 ## Hit model
 
 One shell's chance of landing on a ship is proportional to the ship's size in
-metres and inversely proportional to the firing distance in kilometres. This
-is a **balance proposal**, not measured ballistics:
+metres, inversely proportional to the firing distance in kilometres, and reduced
+by the firing fleet's speed. This is a **balance proposal**, not measured
+ballistics:
 
 ```latex
-p = \min\left(1,\; 0.02 \cdot M \cdot \frac{L}{D}\right)
+p = \min\left(1,\; 0.01 \cdot M \cdot \frac{4}{V} \cdot \frac{L}{D}\right)
 ```
 
 `L` is the target hull's longer bounding-box side in metres, `D` the firing
-distance in kilometres, and `M` the fire-control multiplier. One world unit is
-treated as one metre: the game never
-shows a length in metres, and 1 unit ≈ 1 m is the scale that makes world
-gravity (9.82 u/s²) and the ships' airspeeds physical. With the current
-coefficient a 120 m hull takes about 2.4 shells per 100 rounds at 100 km, 4.8 at
-50 km and 24 at 10 km, and the chance saturates at about 2.4 km. A 264 m hull
-takes about 10.6 shells per 100 rounds at 50 km and a 50 m hull about 2.
+distance in kilometres, `V` the firing fleet's map speed in km/h clamped to
+`1..=100` (so stationary counts as 1 km/h and the speed factor is `4 / V`), and
+`M` the fire-control multiplier. One world unit is treated as one metre: the
+game never shows a length in metres, and 1 unit ≈ 1 m is the scale that makes
+world gravity (9.82 u/s²) and the ships' airspeeds physical. With the current
+coefficient a stationary 120 m hull takes about 4.8 shells per 100 rounds at
+100 km, 9.6 at 50 km and 48 at 10 km, and the chance saturates at about 4.8 km;
+at 50 km/h those values are 0.096, 0.192 and 0.96. A 264 m hull takes about 21.1
+shells per 100 rounds at 50 km and a 50 m hull about 4 when stationary. The
+firing speed is fixed when the fire order is issued, like the distance and fire
+control; later fleet movement only changes tracer origins.
 
 The fleet's ground radar sets `M`. It is `1` normally and `1.25` when the firing
 fleet has a working fire-control radar (`teleTracking` above zero), the radar is
@@ -514,7 +519,7 @@ cities alone.
 - With the option off, or on a fleet with only 130 mm or 203 mm guns, no
   preview control should appear. Select a different fleet with 180 mm guns
   and check that it appears.
-- Buy several shells with the slider. Check that each shell costs 5 gold, adds
+- Buy several shells with the slider. Check that each shell costs 15 gold, adds
   to the owned BASE BLEED count, and removes the same amount from the city's initial
   12,500. Cancel should make no changes. After a save and reload, check both
   counts and confirm BASE BLEED stays out of tactical selectors.
