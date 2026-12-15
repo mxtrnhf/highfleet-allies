@@ -1,3 +1,14 @@
+# 0.4.2
+
+- The map-fleet contact lamp now scans the campaign's city locations every
+  100 ms, independent of the shelling menu and target selection: it glows when
+  any city is within 100 km of the selected fleet and inside that fleet's
+  ground-mode FCR picture. The lamp no longer requires a city to be selected
+  for an artillery strike; pure radio, air mode, sector misses, and cities
+  beyond 100 km keep it dark.
+- Brighten the reused `Mapmode2.png` orange glow and update an older installed
+  `CCU_LAMP_GLOW.png` when the DLL starts.
+
 # 0.4.1
 
 - Light the LED/contact lamp added to `Mapmode2.png` (sheet 3857,3860) on the

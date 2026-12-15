@@ -9,8 +9,8 @@
 //!   shared crate sprite instead.
 //! * `CCU_LAMP_GLOW` is the orange glow cropped from `Mapmode2.png`'s
 //!   `ecm_alarm` art (sheet rect 2526,3970,123,93; 32x32 crop around the lamp at
-//!   2587,4016 with a circular alpha fade) and reused over the map-fleet
-//!   contact lamp at sheet (3857, 3860).
+//!   2587,4016 with a circular alpha fade and a brightness boost) and reused
+//!   over the map-fleet contact lamp at sheet (3857, 3860).
 //!
 //! `Media/Tex_Extra` is a plain 2D texture folder (not the 4096 atlas scan), and
 //! `Extra.res` is already included from `media.res` line 1.
@@ -37,10 +37,28 @@ const LAMP_GLOW_MARKER: &[u8] = b"Animation CCU_LAMP_GLOW";
 pub(crate) fn install_media() {
     install_png(HGBB_ICON_PNG_PATH, HGBB_ICON_PNG);
     install_png(HGBB_BLANK_PNG_PATH, HGBB_BLANK_PNG);
-    install_png(LAMP_GLOW_PNG_PATH, LAMP_GLOW_PNG);
+    install_owned_png(LAMP_GLOW_PNG_PATH, LAMP_GLOW_PNG);
     install_res_block(HGBB_ICON_MARKER, HGBB_ICON_RES, "HGBB_ICON");
     install_res_block(HGBB_BLANK_MARKER, HGBB_BLANK_RES, "HGBB_BLANK");
     install_res_block(LAMP_GLOW_MARKER, LAMP_GLOW_RES, "CCU_LAMP_GLOW");
+}
+
+/// Write one mod-owned PNG, updating an older copy with different bytes.
+fn install_owned_png(path: &str, content: &[u8]) {
+    match std::fs::read(path) {
+        Ok(existing) if existing == content => {}
+        Ok(_) => match std::fs::write(path, content) {
+            Ok(()) => log::info!("CCU: updated {path}"),
+            Err(error) => log::warn!("CCU: could not update {path}: {error}"),
+        },
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            match std::fs::write(path, content) {
+                Ok(()) => log::info!("CCU: installed {path}"),
+                Err(error) => log::warn!("CCU: could not install {path}: {error}"),
+            }
+        }
+        Err(error) => log::warn!("CCU: could not read {path}: {error}"),
+    }
 }
 
 /// Write one PNG next to the game's extra textures if it is missing.

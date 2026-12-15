@@ -21,7 +21,7 @@ use std::{
 };
 
 use crate::patchy::{PatchSession, ReturnType, Trampoline};
-use highfleet::general::SentinelListNode;
+use highfleet::{general::SentinelListNode, v1_163::profile::Profile};
 
 use crate::{
     gui, hgbb_stock,
@@ -44,6 +44,7 @@ const PLAYER_ESCADRA: usize = 0x1_43a1_3eb0;
 const PROFILE_FLEETS_BEGIN: usize = 0x1f8;
 const PROFILE_FLEETS_END: usize = 0x200;
 const MAX_PROFILE_FLEETS: usize = 256;
+const MAX_PROFILE_LOCATIONS: usize = 4096;
 /// Campaign hour clock (`hourCount_`); barrages and shell flight use map time, so
 /// time compression advances them. `GAME_CLOCK` (0x143a119c0) is real game time.
 const CAMPAIGN_HOUR_CLOCK: usize = 0x1_43a1_19c8;
@@ -118,6 +119,8 @@ const _: () = {
 };
 const MAP_MARKER: &str = "MAP_LOCATION";
 const PREVIEW_REFRESH_MS: u64 = 200;
+/// How often the contact lamp rescans the map cities; independent of the shelling menu.
+const LAMP_REFRESH_MS: u64 = 100;
 const CLICK_DEBOUNCE_MS: u64 = 120;
 const NOTICE_MS: u64 = 2_500;
 const SOUND_GAP_MS: usize = 6_800;
@@ -145,9 +148,10 @@ const ROUND_BUTTON_Y: f32 = BUTTON_Y - BUTTON_HEIGHT - BUTTON_GAP;
 const COCKPIT_CONTROL_STAGE: i32 = 67;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
-/// Whether the map-fleet contact lamp should glow: the preview target is within shelling range
-/// (100 km) and is inside the selected fleet's ground-mode FCR picture.
+/// Whether the map-fleet contact lamp should glow: at least one city is within shelling range
+/// (100 km) and inside the selected fleet's ground-mode FCR picture.
 static LAMP_ON: AtomicBool = AtomicBool::new(false);
+static LAMP_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
 static BUTTON_GUI: AtomicUsize = AtomicUsize::new(0);
 static FIRE_GUI: AtomicUsize = AtomicUsize::new(0);
 static CANCEL_GUI: AtomicUsize = AtomicUsize::new(0);
@@ -403,16 +407,89 @@ pub(crate) fn lamp_on() -> bool {
     ENABLED.load(Relaxed) && LAMP_ON.load(Relaxed)
 }
 
-/// The lamp predicate for one preview snapshot: the target city is within the 100 km shelling
-/// range and inside the firing fleet's ground-mode FCR picture.
-fn lamp_contact(fleet: &Fleet, planned: (usize, i64), city: [f32; 2]) -> bool {
-    if fleet.identity != planned {
+/// One city's lamp condition: within the 100 km shelling range and scanned by the ground-mode FCR.
+fn lamp_target(origin: [f32; 2], city: [f32; 2], radar: &Radar) -> bool {
+    let distance = (origin[0] - city[0]).hypot(origin[1] - city[1]);
+    distance.is_finite() && distance <= estimate::range_km() && radar.ground_fcr_scans(origin, city)
+}
+
+/// The profile's live location vector (`m_locations`), or `None` when unreadable.
+///
+/// # Safety
+/// Call on the game thread during the live strategic map. The returned slice bounds are only
+/// valid for the current callback.
+unsafe fn profile_locations() -> Option<Range<usize>> {
+    let get_profile: GetProfileFn = std::mem::transmute(GET_PROFILE);
+    let profile = get_profile();
+    if !plausible(profile) {
+        return None;
+    }
+    let base = profile + offset_of!(Profile, locations);
+    let begin = rd::<usize>(base)?;
+    let end = rd::<usize>(base + size_of::<usize>())?;
+    let bytes = end.checked_sub(begin)?;
+    (plausible(begin)
+        && bytes.is_multiple_of(size_of::<usize>())
+        && bytes / size_of::<usize>() <= MAX_PROFILE_LOCATIONS
+        && (bytes == 0 || readable_span(begin, bytes)))
+    .then_some(begin..end)
+}
+
+/// Whether any profile city is within 100 km and scanned by the selected fleet's ground-mode FCR.
+/// Independent of the shelling menu and of the selected target.
+///
+/// # Safety
+/// Call on the game thread during the live strategic map.
+unsafe fn lamp_contact() -> bool {
+    let fleet: usize = read(PLAYER_ESCADRA);
+    let Some((origin, radar)) = fleet_radar_snapshot(fleet) else {
+        return false;
+    };
+    if !radar.on || !radar.ground_on || radar.fcr_range_km.min(radar.detection_range_km) <= 0.0 {
         return false;
     }
-    let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-    distance.is_finite()
-        && distance <= estimate::range_km()
-        && fleet.radar.ground_fcr_scans(fleet.position, city)
+    let Some(locations) = profile_locations() else {
+        return false;
+    };
+    for slot in locations.step_by(size_of::<usize>()) {
+        let location: usize = read(slot);
+        if !plausible(location)
+            || !readable_span(location, MAP_POSITION + size_of::<[f32; 2]>())
+            || read::<u16>(location + NODE_CODE) != LOCATION_CLASS
+        {
+            continue;
+        }
+        let city: [f32; 2] = read(location + MAP_POSITION);
+        if city.iter().all(|coordinate| coordinate.is_finite()) && lamp_target(origin, city, &radar)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Refreshes the contact lamp at most every [`LAMP_REFRESH_MS`] while the map is active.
+///
+/// # Safety
+/// Call on the game thread with the campaign map live.
+unsafe fn refresh_lamp(active: bool) {
+    if !active {
+        LAMP_ON.store(false, Relaxed);
+        if let Ok(mut last) = LAMP_REFRESH.try_lock() {
+            *last = None;
+        }
+        return;
+    }
+    let now = Instant::now();
+    let Ok(mut last) = LAMP_REFRESH.try_lock() else {
+        return;
+    };
+    if last.is_some_and(|at| now.duration_since(at).as_millis() < LAMP_REFRESH_MS.into()) {
+        return;
+    }
+    *last = Some(now);
+    drop(last);
+    LAMP_ON.store(lamp_contact(), Relaxed);
 }
 
 /// Shipworks uses the same distance-only balance model as the campaign map.
@@ -815,13 +892,11 @@ unsafe fn fleet_ships(fleet: usize) -> Option<Vec<usize>> {
     (entry == head).then_some(ships)
 }
 
-/// Snapshot the active friendly fleet and the rounds its working 180 mm mounts can fire.
+/// The selected fleet's map position and radar snapshot.
 ///
 /// # Safety
-/// Call only on the input thread during the live strategic map. The selected fleet
-/// and its property links remain owned by the game and valid for this synchronous read.
-unsafe fn selected_fleet() -> Option<Fleet> {
-    let fleet: usize = read(PLAYER_ESCADRA);
+/// Call on the game thread during the live strategic map.
+unsafe fn fleet_radar_snapshot(fleet: usize) -> Option<([f32; 2], Radar)> {
     if !plausible(fleet) || !readable_span(fleet, ESCADRA_RADAR_SPAN) {
         return None;
     }
@@ -838,6 +913,17 @@ unsafe fn selected_fleet() -> Option<Fleet> {
         detection_range_km: finite_km(read(fleet + MAP_TELE_RADAR)),
         fcr_range_km: finite_km(read(fleet + MAP_TELE_TRACKING)),
     };
+    Some((position, radar))
+}
+
+/// Snapshot the active friendly fleet and the rounds its working 180 mm mounts can fire.
+///
+/// # Safety
+/// Call only on the input thread during the live strategic map. The selected fleet
+/// and its property links remain owned by the game and valid for this synchronous read.
+unsafe fn selected_fleet() -> Option<Fleet> {
+    let fleet: usize = read(PLAYER_ESCADRA);
+    let (position, radar) = fleet_radar_snapshot(fleet)?;
     let mut battery = Battery::default();
     for ship in fleet_ships(fleet)? {
         if !is_ship(ship) {
@@ -957,6 +1043,7 @@ pub(crate) unsafe fn tick() {
     }
     crate::objective_text::clear_of_hud();
     let active = map_ready();
+    refresh_lamp(active);
     let Ok(mut menu) = MENU.try_lock() else {
         return;
     };
@@ -971,7 +1058,6 @@ pub(crate) unsafe fn tick() {
         menu.barrage = None;
         menu.phase = Phase::Closed;
         menu.last_refresh = None;
-        LAMP_ON.store(false, Relaxed);
         visual::clear();
     }
     if let Some(barrage) = menu.barrage.as_mut() {
@@ -986,7 +1072,6 @@ pub(crate) unsafe fn tick() {
             menu.barrage = None;
             menu.phase = Phase::Closed;
             menu.notice(wall_now, "HGBB STOCK UNAVAILABLE");
-            LAMP_ON.store(false, Relaxed);
             visual::clear();
             return;
         }
@@ -1008,7 +1093,6 @@ pub(crate) unsafe fn tick() {
                 };
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
-                LAMP_ON.store(false, Relaxed);
                 drop(menu);
                 // The raid resolves the real shell count from the defenders' own hull sizes, so a
                 // preview with no expected hit still opens the scene.
@@ -1031,7 +1115,6 @@ pub(crate) unsafe fn tick() {
             None if barrage.start_clock.is_some() => {
                 menu.barrage = None;
                 menu.phase = Phase::Closed;
-                LAMP_ON.store(false, Relaxed);
                 visual::clear();
                 menu.notice(wall_now, "BARRAGE LOST");
             }
@@ -1100,17 +1183,6 @@ pub(crate) unsafe fn tick() {
     }
     let fleet = if active { selected_fleet() } else { None };
     menu.check_fleet(fleet.as_ref());
-    let lamp = match (fleet.as_ref(), &menu.phase) {
-        (
-            Some(fleet),
-            Phase::Preview {
-                fleet: planned,
-                city,
-            },
-        ) => lamp_contact(fleet, *planned, *city),
-        _ => false,
-    };
-    LAMP_ON.store(lamp, Relaxed);
     let selected_barrage = menu.barrage.as_ref().filter(|barrage| {
         fleet
             .as_ref()

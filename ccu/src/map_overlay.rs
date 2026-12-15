@@ -73,9 +73,9 @@ const COUNTER_ICON_OFFSET: [f32; 2] = [67.25, -1.5];
 const COUNTER_ICON_SCALE: f32 = 0.5;
 /// `0xFFC2B7A5` as the sprite's RGBA multiplier: the white shell takes the panel's beige.
 const COUNTER_ICON_TINT: [f32; 4] = [0.760_784_3, 0.717_647_1, 0.647_058_8, 1.0];
-/// `Animation CCU_LAMP_GLOW` from `Media/Tex_Extra/Extra.res`: the orange glow cropped from
-/// `Mapmode2.png`'s `ecm_alarm` art, drawn over the contact lamp when the ground FCR sees the
-/// selected target city within shelling range.
+/// `Animation CCU_LAMP_GLOW` from `Media/Tex_Extra/Extra.res`: the bold orange glow cropped
+/// from `Mapmode2.png`'s `ecm_alarm` art, drawn over the contact lamp when any city is within
+/// 100 km and scanned by the selected fleet's ground-mode FCR.
 const LAMP_GLOW: &CStr = c"CCU_LAMP_GLOW";
 const LAMP_GUID: &CStr = c"CCU_LAMP";
 /// Lamp centre in the top-left-origin virtual 1920x1080 frame. The lamp is sheet (3857, 3860)
@@ -974,8 +974,8 @@ unsafe fn apply_knob_angles() {
     }
 }
 
-/// Shows the orange contact-lamp glow only while the selected target city is within 100 km and
-/// scanned by the selected fleet's ground-mode FCR.
+/// Shows the orange contact-lamp glow while any city is within 100 km and scanned by the
+/// selected fleet's ground-mode FCR, independent of the shelling selection.
 unsafe fn update_lamp() {
     let child = find_active(LAMP_GUID);
     if child == 0 {
