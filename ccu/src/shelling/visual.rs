@@ -57,9 +57,10 @@ const MAP_SHIP_CELL_Y: usize = 0x94;
 const MAX_MAP_BODIES: usize = 64;
 /// The escadra's own map position, the same `+0x150` the fleet icon body is moved to every frame.
 const FLEET_POSITION: usize = 0x150;
-/// The line style and width the missile radius uses: `style = 3`, `width = 5`, solid, zoom-scaled.
+/// The line style matches the missile radius (`style = 3`, solid, zoom-scaled); CCU uses a
+/// thinner 2 px stroke than the native 5 px missile ring so the range circle stays unobtrusive.
 const RING_STYLE: u32 = 3;
-const RING_WIDTH: i32 = 5;
+const RING_WIDTH: i32 = 2;
 /// The missile radius's own colours: `0xffdd2727` while the target is out of reach, `0xffffffff`
 /// once it is inside the launch range.
 const RING_OUT_OF_RANGE: u32 = 0xffdd_2727;

@@ -1,3 +1,7 @@
+# 0.4.13
+
+- Thin the strategic-map artillery range circle from a 5 px stroke to a 2 px stroke.
+
 # 0.4.12
 
 - Gate the strategic-map target card's grow/typewriter clock to the two closest zoom levels: selecting a city while zoomed out no longer starts the border build until the player zooms in, and zooming out pauses it.
