@@ -1,3 +1,9 @@
+# 0.4.21
+
+- Fix shells near the tactical frame edges falling almost vertically: edge defenders whose global barrage approach pointed outward had their real-shell spawn clamped to the level arena wall, collapsing the horizontal drift. Edge-target rounds now mirror to the inward approach side (and their cosmetic tracers use the same per-flight bearing), preserving the full angle.
+- Move the strategic-map `EST.HIT` target card 10 px farther from the city centre (38 px gap).
+- Move `СБРОСЬ СКОРОСТЬ` on top of the target card, centered horizontally above it; render it in red and blink it at 0.4 s on/off intervals instead of the old static yellow label.
+
 # 0.4.20
 
 - Raise the close-range shelling handoff threshold from 1 km to 2 km. Vanilla fleet encounters trigger at 1.0 km in `UpdateStrategicFleet` (`CheckMapMotionEncounter`), so the 1 km handoff raced the native map tick and lost, opening normal pre-combat instead of the shelling raid.

@@ -105,15 +105,16 @@ const FONT_COLOR: usize = 0x1020;
 const FONT_BLEND: usize = 0x1028;
 /// A VCR face from `Media/Fnt/fonts.res`; its glyph table covers CP1251 uppercase Cyrillic.
 const SPEED_WARNING_FONT: &CStr = c"vcr_16";
-const SPEED_WARNING_COLOR: u32 = 0xffff_de00;
+const SPEED_WARNING_COLOR: u32 = 0xffff_0000;
 /// `СБРОСЬ СКОРОСТЬ` encoded as CP1251 bytes (the byte-indexed HGE glyph table) and
 /// NUL-terminated.
 const SPEED_WARNING_TEXT: &[u8] =
     b"\xD1\xC1\xD0\xCE\xD1\xDC\x20\xD1\xCA\xCE\xD0\xCE\xD1\xD2\xDC\x00";
-/// Screen-pixel offset above the projected target city, and the half-width reserved for the
-/// vcr_16 label when clamping to the 1920x1080 frame.
-const SPEED_WARNING_OFFSET_Y: f32 = 44.0;
-const SPEED_WARNING_HALF_WIDTH: f32 = 160.0;
+/// Gap between the target card's top border and the centered vcr_16 warning above it.
+const SPEED_WARNING_GAP: f32 = 6.0;
+const SPEED_WARNING_LINE_HEIGHT: f32 = 18.0;
+/// Warning blink half-period: visible for this long, hidden for the same span.
+const SPEED_WARNING_BLINK_SECONDS: f32 = 0.4;
 const SCREEN_WIDTH: f32 = 1920.0;
 const SCREEN_HEIGHT: f32 = 1080.0;
 /// Target-city terminal card: sized like half a desktop context menu, anchored beside the
@@ -123,7 +124,7 @@ const SCREEN_HEIGHT: f32 = 1080.0;
 /// map zoom levels), so selecting a city while zoomed out does not start the build early.
 const TARGET_CARD_WIDTH: f32 = 160.0;
 const TARGET_CARD_HEIGHT: f32 = 60.0;
-const TARGET_CARD_GAP: f32 = 28.0;
+const TARGET_CARD_GAP: f32 = 38.0;
 const TARGET_CARD_MARGIN: f32 = 8.0;
 /// Old-terminal growth: the rectangle holds five discrete size levels rather than easing
 /// continuously through every intermediate pixel width/height.
@@ -531,6 +532,24 @@ impl TargetCardClock {
 
 static TARGET_CARD_CLOCK: Mutex<TargetCardClock> = Mutex::new(TargetCardClock::new());
 
+/// Visible-time clock for the centered `СБРОСЬ СКОРОСТЬ` warning. It resets whenever the
+/// warning or the target card is hidden, then reveals one CP1251 character per card type step.
+struct SpeedWarningClock {
+    elapsed: f32,
+    last_tick: Option<Instant>,
+}
+
+impl SpeedWarningClock {
+    const fn new() -> Self {
+        Self {
+            elapsed: 0.0,
+            last_tick: None,
+        }
+    }
+}
+
+static SPEED_WARNING_CLOCK: Mutex<SpeedWarningClock> = Mutex::new(SpeedWarningClock::new());
+
 pub(crate) fn begin(
     origin: [f32; 2],
     target: [f32; 2],
@@ -673,7 +692,7 @@ unsafe fn projection_divisor() -> f32 {
     }
 }
 
-/// Draws the Russian "too fast to shell" warning above the target city on the strategic map.
+/// Draws the blinking red Russian "too fast to shell" warning centered above the target card.
 ///
 /// The message is encoded as CP1251 because `hgeFont::Render` indexes its 256-glyph table by raw
 /// byte, and `vcr_16` carries the CP1251 uppercase Cyrillic glyphs. The shared font's scale,
@@ -682,9 +701,13 @@ unsafe fn projection_divisor() -> f32 {
 /// # Safety
 /// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
 /// HGE resource manager and native renderer live.
-pub(super) unsafe fn draw_speed_warning(city: [f32; 2]) {
-    let screen = project(city);
-    if !screen.iter().all(|value| value.is_finite()) {
+unsafe fn draw_speed_warning(center_x: f32, card_top: f32, elapsed: f32) {
+    let visible = if elapsed.is_finite() && elapsed >= 0.0 {
+        ((elapsed / SPEED_WARNING_BLINK_SECONDS).floor() as u32).is_multiple_of(2)
+    } else {
+        true
+    };
+    if !visible {
         return;
     }
     let manager = read::<usize>(MEDIA_RES);
@@ -707,14 +730,9 @@ pub(super) unsafe fn draw_speed_warning(city: [f32; 2]) {
     let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
     style(SPEED_WARNING_FONT.as_ptr(), 1.0, 2, SPEED_WARNING_COLOR);
     let render: RenderTextFn = std::mem::transmute(FONT_RENDER);
-    let x = screen[0]
-        .clamp(
-            SPEED_WARNING_HALF_WIDTH,
-            SCREEN_WIDTH - SPEED_WARNING_HALF_WIDTH,
-        )
-        .round();
-    let y = (screen[1] - SPEED_WARNING_OFFSET_Y)
-        .clamp(0.0, SCREEN_HEIGHT - 24.0)
+    let x = center_x.round();
+    let y = (card_top - SPEED_WARNING_LINE_HEIGHT - SPEED_WARNING_GAP)
+        .clamp(0.0, SCREEN_HEIGHT - SPEED_WARNING_LINE_HEIGHT)
         .round();
     render(
         font,
@@ -866,11 +884,16 @@ pub(super) unsafe fn draw_target_card(
     estimated_hits_tenths: u32,
     estimate_retyped_at: Option<Instant>,
     skulls: u8,
+    speed_warning: bool,
 ) {
     let visible = matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2);
     if !visible {
         if let Ok(mut clock) = TARGET_CARD_CLOCK.try_lock() {
             clock.last_tick = None;
+        }
+        if let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() {
+            warning.elapsed = 0.0;
+            warning.last_tick = None;
         }
         return;
     }
@@ -906,6 +929,23 @@ pub(super) unsafe fn draw_target_card(
     let max_top = SCREEN_HEIGHT - TARGET_CARD_HEIGHT - TARGET_CARD_MARGIN;
     let top = (screen[1] - TARGET_CARD_HEIGHT * 0.5)
         .clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
+    if speed_warning {
+        let now = Instant::now();
+        let warning_elapsed = {
+            let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() else {
+                return;
+            };
+            if let Some(last) = warning.last_tick {
+                warning.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+            }
+            warning.last_tick = Some(now);
+            warning.elapsed
+        };
+        draw_speed_warning(left + TARGET_CARD_WIDTH * 0.5, top, warning_elapsed);
+    } else if let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() {
+        warning.elapsed = 0.0;
+        warning.last_tick = None;
+    }
 
     let grow_step =
         ((elapsed / TARGET_CARD_GROW_STEP_SECONDS).floor() as u32).min(TARGET_CARD_GROW_STEPS);

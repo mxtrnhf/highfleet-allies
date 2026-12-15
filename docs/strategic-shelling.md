@@ -24,8 +24,8 @@ count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 10
 rounds or the available stock, whichever is lower. **FIRE** starts the barrage
 only while the fleet's map speed is below **100 km/h**; at or above the limit
 the press is refused, the panel reports `TOO FAST TO SHELL`, and the strategic
-map shows `СБРОСЬ СКОРОСТЬ` above the target city in the game's
-`vcr_16` CP1251 font while the fleet stays fast. Target and round selection
+map shows a blinking red `СБРОСЬ СКОРОСТЬ` centered above the target card in
+the game's `vcr_16` CP1251 font while the fleet stays fast. Target and round selection
 still work while moving. **CANCEL** leaves the preview. During a barrage
 **ABORT** leaves unlaunched rounds in stock.
 
@@ -132,8 +132,10 @@ gap keeps every miss visibly clear of the ship, the near band is 0.75 hull
 widths deep and walking corrections reach about 2.6 hull widths. No burst is
 placed under any hull, so only real shells overlap a hull. One in ten salvos is a
 wide walking correction farther out. All tracers
-use the original approach angle. The raid log counts ground bursts near the
-ships. The barrage opens with a few wide ranging rounds before the real shells
+use the original approach angle, mirrored inward for edge targets whose
+outward slant would push the real shell's spawn outside the level arena (which
+previously clamped the entry to the wall and made edge shells fall almost
+vertically). The raid log counts ground bursts near the ships. The barrage opens with a few wide ranging rounds before the real shells
 begin. Before the first ranging cluster, one warning round uses the
 same 0.60 s descent as every other cosmetic shell. It waits above the viewport while the
 whistle builds, enters around 2.34 s, and lands at 2.94 s, 0.5 s before its
@@ -198,8 +200,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   altitude. The user can maneuver throughout firing and while the last
   rounds are airborne. FIRE is refused at a map speed of 100 km/h or more
   (`Mark::velocity` at `+0x158` is metres per second; km/h is x 3.6); the
-  target and shell count remain selectable, and the warning stays anchored
-  above the target city while the fleet remains too fast.
+  target and shell count remain selectable, and the blinking red warning stays
+  centered above the target card while the fleet remains too fast.
 - Barrage time uses the campaign clock (`hourCount_`, `0x143a119c8`), so time
   compression advances the countdown. Leaving the map early or aborting discards
   the barrage; no delayed normal-combat hit remains.
@@ -231,10 +233,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   ring origin mirrors the native `displayLables` range circles: the escadra's
   logical map anchor (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the
   current zoom divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius
-  projected by the same divisor. Text is the speed-limit warning above the target city plus the target
-  terminal card beside the selected city. The target card is visible only at the two closest
-  strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`): a white border-only empty rectangle
-  (160 x 60 px, placed 28 px from the city centre) grows from its centre in five discrete
+  projected by the same divisor. Text is the target terminal card beside the selected
+  city plus the blinking red speed-limit warning centered above the card. The target card is
+  visible only at the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`): a
+  white border-only empty rectangle (160 x 60 px, placed 38 px from the city centre) grows from its centre in five discrete
   terminal-like steps over 0.325 s, then types `EST.HIT:<decimal>` and `CIV.DMG:` with one or
   two random `Midground2` `sign_angry` sad-face icons, one character cell every 55 ms in
   `vcr_14`. The card's animation clock only advances while the two closest zoom levels are

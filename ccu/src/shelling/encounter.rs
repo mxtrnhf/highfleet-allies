@@ -172,6 +172,9 @@ struct Flight {
     opening: bool,
     depth: Depth,
     point: Point,
+    /// Approach side for this round: the barrage bearing, mirrored inward for edge targets
+    /// whose slanted entry would fall outside the level arena.
+    direction: f32,
     fired_at: f64,
     lands_at: f64,
     cue: u32,
@@ -1013,12 +1016,15 @@ unsafe fn barrage_tick(now: f64) -> u8 {
                 .frame
                 .as_ref()
                 .map_or(point, |frame| frame.depth_point(point, depth, &raid.hulls));
-            let descent = descent_seconds(sky_top(point), point, raid.incoming_direction);
+            let top = sky_top(point);
+            let direction = approach_direction(point, top, raid.incoming_direction);
+            let descent = descent_seconds(top, point, direction);
             raid.flights.push(Flight {
                 near_miss,
                 opening: true,
                 depth,
                 point,
+                direction,
                 // Same descent speed as every other shell; the round waits above
                 // the viewport while the whistle plays.
                 fired_at: impact_at - descent,
@@ -1138,7 +1144,9 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
     // At the engine's shell speed ceiling, like the real shells. A whistling
     // round keeps that descent but lands when the 3.44 s cue ends, so it waits
     // above the viewport until the last stretch.
-    let descent = descent_seconds(sky_top(point), point, raid.incoming_direction);
+    let top = sky_top(point);
+    let direction = approach_direction(point, top, raid.incoming_direction);
+    let descent = descent_seconds(top, point, direction);
     let (fired_at, lands_at) = if whistle {
         let lands_at = now + INCOMING_WHISTLE_SECONDS;
         (lands_at - descent, lands_at)
@@ -1154,6 +1162,7 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         opening: false,
         depth,
         point,
+        direction,
         fired_at,
         lands_at,
         cue,
@@ -1170,6 +1179,37 @@ fn sky_top(target: Point) -> f32 {
     presentation::sky_entry_y()
         .filter(|&top| top < target[1] - 200.0)
         .unwrap_or(target[1] - SHELL_FALLBACK_RISE)
+}
+
+/// Pick the approach side for one round while keeping its slanted entry inside the level arena.
+///
+/// A wall-side defender whose global barrage bearing points outward would have its real shell
+/// spawn clamped to `LEVEL_LOW_XY..LEVEL_HIGH_XY`, collapsing the descent to nearly vertical.
+/// Mirroring that round to the opposite side keeps the full approach angle and still spawns the
+/// shell inside the arena. Interior targets keep the barrage's shared bearing.
+unsafe fn approach_direction(target: Point, top: f32, incoming: f32) -> f32 {
+    let [low_x, _]: Point = read(LEVEL_LOW_XY);
+    let [high_x, _]: Point = read(LEVEL_HIGH_XY);
+    let [offset_x, offset_y] = approach_offset(incoming);
+    if !low_x.is_finite()
+        || !high_x.is_finite()
+        || high_x - low_x <= 2.0 * LEVEL_BOUND_MARGIN
+        || offset_y >= 0.0
+    {
+        return incoming;
+    }
+    let rise = (target[1] - top).max(1.0);
+    let drift = offset_x * (rise / -offset_y);
+    let low = low_x + LEVEL_BOUND_MARGIN;
+    let high = high_x - LEVEL_BOUND_MARGIN;
+    let inside = |x: f32| x >= low && x <= high;
+    if inside(target[0] + drift) {
+        incoming
+    } else if inside(target[0] - drift) {
+        -incoming
+    } else {
+        incoming
+    }
 }
 
 /// Longest possible descent: the path from the frame top to `target`, at the engine's shell
@@ -1232,10 +1272,12 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
     ];
     let target = [position[0] + jitter[0], position[1] + jitter[1]];
     // Enter from just above the framed viewport, on the same line the cosmetic tracers use, so a
-    // real shell and a miss of the same salvo read as one battery.
+    // real shell and a miss of the same salvo read as one battery. Edge targets mirror inward
+    // when the global bearing would leave the arena.
     let top = sky_top(target);
     let rise = target[1] - top;
-    let [offset_x, offset_y] = approach_offset(raid.incoming_direction);
+    let direction = approach_direction(target, top, raid.incoming_direction);
+    let [offset_x, offset_y] = approach_offset(direction);
     if offset_y >= 0.0 {
         raid.shells[index] -= 1;
         return false;
@@ -1506,7 +1548,6 @@ unsafe extern "C" fn draw_tracer() {
         return;
     };
     let time = raid.time;
-    let direction = raid.incoming_direction;
     let mut slots = raid.flights.iter().copied();
     let flights: [Option<Flight>; MAX_IN_FLIGHT] = std::array::from_fn(|_| slots.next());
     drop(state);
@@ -1516,7 +1557,7 @@ unsafe extern "C" fn draw_tracer() {
     for flight in flights.into_iter().flatten() {
         let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
         if fraction.is_finite() && flight.point.iter().all(|n| n.is_finite()) {
-            sky.tracer(flight.point, direction, fraction, flight.depth);
+            sky.tracer(flight.point, flight.direction, fraction, flight.depth);
         }
     }
 }

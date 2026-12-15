@@ -790,11 +790,6 @@ unsafe extern "C" fn on_map_frame() {
             }
         }
     }
-    if selected_targeting.is_some() {
-        if let Some(city) = speed_warning {
-            visual::draw_speed_warning(city);
-        }
-    }
     // Terminal card next to the selected artillery target. Its grow/typewriter state follows
     // the selection instant and only advances at the two closest zoom levels. The estimate
     // holds while the player is adjusting shell count, then updates only when it differs from
@@ -832,7 +827,14 @@ unsafe extern "C" fn on_map_frame() {
                 }
             }
         }
-        visual::draw_target_card(city, selected_at, displayed_tenths, retyped_at, skulls);
+        visual::draw_target_card(
+            city,
+            selected_at,
+            displayed_tenths,
+            retyped_at,
+            skulls,
+            speed_warning.is_some(),
+        );
     }
     // The barrage visualization continues even when a different fleet is selected.
     if let Some(fleet) = firing_fleet {
