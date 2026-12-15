@@ -688,10 +688,13 @@ unsafe extern "C" fn on_map_frame() {
     // post-process. The menu snapshot holds no lock across renderer calls.
     let selected_targeting =
         targeting_fleet.filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0);
-    let targeting_origin = selected_targeting.and_then(|fleet| firing_fleet_position(fleet));
-    // The arrow belongs to picking a city; once one is picked it goes away.
+    let selected_fleet = selected_targeting.and_then(|fleet| live_fleet(fleet));
+    let targeting_origin = selected_fleet.and_then(|fleet| visual::drawn_fleet_position(fleet));
+    // The arrow belongs to picking a city; once one is picked it goes away. Its origin is the
+    // fleet's screen-space marker position, the same point the native missile ring uses.
     if picking {
-        if let Some(origin) = targeting_origin {
+        if let Some(origin) = selected_fleet.and_then(|fleet| visual::marker_screen_position(fleet))
+        {
             visual::draw_targeting_arrow(origin);
         }
     }
@@ -699,9 +702,9 @@ unsafe extern "C" fn on_map_frame() {
     // its own strategic missile launch radius: red while the target is out of reach, white once it
     // is inside the range.
     if selecting {
-        if let Some(fleet) = selected_targeting.and_then(|fleet| live_fleet(fleet)) {
+        if let Some(fleet) = selected_fleet {
             let range = estimate::range_km();
-            if let Some(centre) = visual::ring_centre(fleet) {
+            if let Some(centre) = visual::marker_screen_position(fleet) {
                 let in_range = match target_city {
                     // A picked city: the ring says whether its firing solution is in range.
                     Some(city) => targeting_origin.is_some_and(|origin| {

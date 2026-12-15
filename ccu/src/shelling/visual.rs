@@ -68,6 +68,11 @@ const RING_IN_RANGE: u32 = 0xffff_ffff;
 const CLIP_MIN: f32 = f32::from_bits(0xff7f_ffff);
 const CLIP_MAX: f32 = f32::from_bits(0x7f7f_ffff);
 const WORLD_TO_SCREEN: usize = 0x1_401a_dfc0;
+/// `Player_GetAimPoint(fleet, out)` (`0x1400f4fd0`): the screen-space centre the native strategic
+/// missile range ring uses. Zoomed out it projects `fleet + 0x150`; in high zoom it returns the
+/// lead `(0, 0)` `MapShipBody`'s cached screen position at `+0xa40`, written by
+/// `Hud_MarkerRenderLayerTimeFade` after the high-zoom `Gfx_WorldToScreenShaken` parallax offset.
+const PLAYER_AIM_POINT: usize = 0x1_400f_4fd0;
 const MAP_ZOOM_MODE: usize = 0x1_403c_11cc;
 const CURSOR_BODY: usize = 0x1_403c_0d40;
 const VIEW_CENTER: usize = 0x1_4801_fd10;
@@ -701,33 +706,49 @@ unsafe fn flagship_map_body(fleet: usize) -> Option<usize> {
 
 /// Where a fleet is drawn on the map, in world coordinates.
 ///
-/// While the fleet is airborne the game draws per-ship map bodies steered by
-/// `MapShipBody_FollowRoute` (`0x1401186a0`), so those trail the fleet's logical position
-/// (`+0x150`); the lead `(0, 0)` body is the ship to follow. Once the fleet has landed the game
-/// empties the list and the escadra circle is drawn at `+0x150`.
+/// Mirrors `Player_GetAimPoint`: zoomed out, the fleet is drawn as the escadra circle at its
+/// logical position (`+0x150`). In high zoom the game draws the lead `(0, 0)` per-ship
+/// `MapShipBody` steered by `MapShipBody_FollowRoute` (`0x1401186a0`), so that body is followed.
 ///
 /// # Safety
 /// Call with `fleet` a live escadra revalidated in this callback; every pointer is read once and
 /// never retained.
 pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
-    if let Some(body) = flagship_map_body(fleet) {
-        if let Some(position) = rd::<[f32; 2]>(body + offset_of!(Body, position_x))
-            .filter(|pos| pos.iter().all(|value| value.is_finite()))
-        {
-            return Some(position);
+    if read::<i32>(MAP_ZOOM_MODE) == 1 {
+        if let Some(body) = flagship_map_body(fleet) {
+            if let Some(position) = rd::<[f32; 2]>(body + offset_of!(Body, position_x))
+                .filter(|pos| pos.iter().all(|value| value.is_finite()))
+            {
+                return Some(position);
+            }
         }
     }
     rd::<[f32; 2]>(fleet + FLEET_POSITION).filter(|pos| pos.iter().all(|value| value.is_finite()))
 }
 
-/// The screen point the shelling radius is centred on: the fleet's drawn ship/fleet position,
-/// projected the way the native map draws it (`1.3` in high zoom, `1.0` otherwise).
+/// The screen point the white fleet marker is drawn at, shared by the shelling ring and the
+/// targeting arrow origin.
+///
+/// Uses the game's native `Player_GetAimPoint` (`0x1400f4fd0`): in high zoom that is the lead
+/// `(0, 0)` map body's cached screen position at `+0xa40`, which includes the pan-dependent
+/// `Gfx_WorldToScreenShaken` (`0x140216bb0`) parallax offset applied by
+/// `Hud_MarkerRenderLayerTimeFade`; when there is no map body, fall back to projecting the logical
+/// fleet position, which has no parallax offset.
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
 /// this callback.
-pub(super) unsafe fn ring_centre(fleet: usize) -> Option<[f32; 2]> {
-    let point = project(drawn_fleet_position(fleet)?);
+pub(super) unsafe fn marker_screen_position(fleet: usize) -> Option<[f32; 2]> {
+    let mut centre = [0.0f32; 2];
+    let aim: unsafe extern "win64" fn(usize, *mut [f32; 2]) -> *mut [f32; 2] =
+        std::mem::transmute(PLAYER_AIM_POINT);
+    aim(fleet, &mut centre);
+    if centre.iter().all(|value| value.is_finite()) && (centre[0] != 0.0 || centre[1] != 0.0) {
+        return Some(centre);
+    }
+    let world = rd::<[f32; 2]>(fleet + FLEET_POSITION)
+        .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
+    let point = project(world);
     point.iter().all(|value| value.is_finite()).then_some(point)
 }
 
@@ -761,18 +782,15 @@ pub(super) unsafe fn cursor_tip() -> Option<[f32; 2]> {
 }
 
 /// Draws a fleet-to-cursor arrow with the same screen-space layout as `MISSILE_MARK`.
+/// `origin` is already the fleet's screen-space marker position from `marker_screen_position`.
 ///
 /// # Safety
-/// Call only on the Steam 1.163 campaign render seam, with the live cursor and map projection
-/// owned by the game thread. The native projection takes only a mod-owned point.
+/// Call only on the Steam 1.163 campaign render seam, with the live cursor owned by the game
+/// thread. The native line calls take only mod-owned points.
 pub(super) unsafe fn draw_targeting_arrow(origin: [f32; 2]) {
     let Some(tip) = cursor_tip() else {
         return;
     };
-
-    // Match Gfx_DrawWorldLine's campaign projection (0x140248d02), then keep the
-    // arrowhead's size in screen pixels, as in the native MISSILE_MARK pass (0x1401522c2).
-    let origin = project(origin);
 
     let dx = tip[0] - origin[0];
     let dy = tip[1] - origin[1];

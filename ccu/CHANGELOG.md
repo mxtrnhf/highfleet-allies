@@ -1,3 +1,7 @@
+# 0.4.7
+
+- Anchor the artillery range ring and targeting-arrow origin to the game's native `Player_GetAimPoint` screen position. In high zoom this uses the lead per-ship body's cached marker screen position, including the pan-dependent `Gfx_WorldToScreenShaken` parallax offset; outside high zoom it uses the projected logical fleet position. This removes the ring/arrow drift when panning the strategic map.
+
 # 0.4.6
 
 - Change the map speed warning to `СБРОСЬ СКОРОСТЬ` and raise it slightly above the target city.
