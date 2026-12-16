@@ -2,6 +2,7 @@
 //! Native evidence and the damage contract: `docs/strategic-shelling.md`.
 //! Barrages consume strategic HGBB stock and do not damage city infrastructure.
 
+mod airborne;
 mod encounter;
 mod estimate;
 mod lanyard;
@@ -55,16 +56,15 @@ const GET_STATS: usize = 0x1_4028_1e00;
 const COPY_STRING: usize = 0x1_4000_56e0;
 /// The map renderer's flush at the stage 0x3d boundary (`VideoTask_RenderMapScene`,
 /// `0x14030d620`). Drawing before this call submits into the pre-fisheye render target
-/// (`0x14800ee78`), which the native marker and `displayLables` range-circle draws also use; the
-/// following `ps_fisheye` pass (`0x14030d68d`) then warps our geometry together with the map
+/// (`0x14800ee78`), which the native white marker, missile arrow/range ring and `displayLables`
+/// range circles also use; the following `ps_fisheye` pass (`0x14030d68d`) then warps our
+/// geometry (ring, targeting arrow, target card, shell tracers and impacts) together with the map
 /// markers before `ps_main` (`0x14030d9b0`) applies the CRT pass.
 const MAP_FRAME_SEAM: usize = 0x1_4030_d620;
 /// Flush at the end of the `MAPMODE_FLEET` re-draw (`VideoTask_RenderMapScene`,
-/// `0x14030da75`). Submitting our targeting arrow before this call draws it into the
-/// post-`ps_main` target with raw screen coordinates, matching native `MISSILE_MARK` in
-/// `Gui_RenderElementPass` and staying aligned with the cursor (which is also drawn after
-/// `ps_main`). The earlier pre-fisheye seam warped only the arrow tip, leaving it offset from
-/// the cursor.
+/// `0x14030da75`). Used only for the post-`ps_main` lanyard overlay in raw screen coordinates;
+/// map-anchored shelling visuals (ring, targeting arrow, target card) belong to the pre-fisheye
+/// seam above so they warp with the white marker and native map markers.
 const MAP_OVERLAY_SEAM: usize = 0x1_4030_da75;
 const FLUSH: usize = 0x1_4008_3b50;
 
@@ -151,6 +151,8 @@ const NOTICE_MS: u64 = 2_500;
 const MAX_FIRING_SPEED_KMH: f32 = 100.0;
 /// At this many launched shells the target city retaliates with a denial event on arrival.
 const CITY_EVENT_ROUNDS: u32 = 1000;
+/// Each full multiple of this many planned shells adds one upset face to the target card.
+const SHELLS_PER_FACE: u32 = 1000;
 /// hf_events packs opt into this trigger to supply the random city-retaliation events.
 const CITY_EVENT_TRIGGER: &CStr = c"shelling_retaliation";
 /// A barrage whose firing fleet closes to this distance from its target city hands off to the
@@ -202,7 +204,6 @@ static MENU: Mutex<Menu> = Mutex::new(Menu {
     right_cancel_at: None,
     target_selected_at: None,
     target_city: None,
-    target_skulls: 1,
     target_estimate_tenths: 0,
     target_estimate_threshold_tenths: TARGET_ESTIMATE_MIN_TENTHS,
     target_estimate_retyped_at: None,
@@ -233,10 +234,11 @@ struct Radar {
 }
 
 impl Radar {
-    /// Whether the fleet's ground-mode FCR scans `target`: radar on, ground mode set, FCR
-    /// tracking range present, and inside the selected sector when sector mode is active.
-    fn ground_fcr_scans(&self, origin: [f32; 2], target: [f32; 2]) -> bool {
-        if !self.on || !self.ground_on {
+    /// Whether the fleet's FCR scans `target` in the matching domain: ground mode for a landed
+    /// target, air mode (`ground_on == false`) for an airborne target. The tracking range and
+    /// sector rules are the same in both modes.
+    fn fcr_scans(&self, origin: [f32; 2], target: [f32; 2], target_airborne: bool) -> bool {
+        if !self.on || self.ground_on == target_airborne {
             return false;
         }
         // `teleRadar` is the scope/detection radius and `teleTracking` the FCR radius. Both are
@@ -263,11 +265,18 @@ impl Radar {
         true
     }
 
-    /// The fire-control multiplier for a target. A town must be inside the fleet's ground-mode
-    /// FCR picture: radar on, ground mode set, FCR tracking range present, and inside the selected
-    /// sector when sector mode is active.
-    fn hit_multiplier(&self, origin: [f32; 2], target: [f32; 2]) -> f64 {
-        if self.ground_fcr_scans(origin, target) {
+    /// Whether the fleet's ground-mode FCR scans a city for the contact lamp. Cities are
+    /// treated as landed targets, so air-mode radar does not light the lamp.
+    fn ground_fcr_scans(&self, origin: [f32; 2], target: [f32; 2]) -> bool {
+        self.fcr_scans(origin, target, false)
+    }
+
+    /// The fire-control multiplier for a target in its current domain. A landed town or garrison
+    /// needs ground mode; an airborne garrison needs air mode. Both still require radar on, FCR
+    /// tracking range present, and the target inside the selected sector when sector mode is
+    /// active.
+    fn hit_multiplier(&self, origin: [f32; 2], target: [f32; 2], target_airborne: bool) -> f64 {
+        if self.fcr_scans(origin, target, target_airborne) {
             estimate::RADAR_HIT_MULTIPLIER
         } else {
             1.0
@@ -287,6 +296,14 @@ fn finite_km(value: f32) -> f32 {
 /// Whether the fleet's map speed is at or above the firing-limit threshold (100 km/h).
 fn too_fast(speed_mps: f32) -> bool {
     speed_mps.is_finite() && speed_mps * 3.6 >= MAX_FIRING_SPEED_KMH
+}
+
+/// Whether `target` lies inside the flat 100 km shelling envelope from `origin`.
+fn target_in_range(origin: [f32; 2], target: [f32; 2]) -> bool {
+    let dx = target[0] - origin[0];
+    let dy = target[1] - origin[1];
+    let distance = dx.hypot(dy);
+    distance.is_finite() && distance <= estimate::range_km()
 }
 
 /// Fleet map speed in km/h for the hit model; invalid readings become stationary.
@@ -343,20 +360,11 @@ struct Barrage {
     battery: Battery,
     rounds: u32,
     spent_rounds: u32,
-    /// Firing distance in kilometres, fixed when the order is given. The raid resolves the real
-    /// shell count from it and the defenders' hull sizes.
-    distance_km: f32,
-    /// Fire-control multiplier fixed when the order is given; the tactical raid resolves its
-    /// per-ship chances with the same value.
-    hit_multiplier: f64,
+    /// Launch-time accuracy snapshots, one per round that has left the barrel. The tactical raid
+    /// resolves the real per-ship shell count from these.
+    shots: Vec<estimate::RoundShot>,
     /// Whether this barrage has already fired its 1000-round city denial event.
     city_event_triggered: bool,
-    /// Firing fleet speed in km/h fixed when the order is given; the hit model divides accuracy
-    /// by `clamp(speed, 1, 100)` via a `4 / speed` factor.
-    speed_kmh: f64,
-    /// Map-display hit chance for the reference hull; the raid does not consume it.
-    hit_chance: f64,
-    effective_hits: u32,
     next_report: Instant,
     loud_report_pending: bool,
     opening_reports_left: u32,
@@ -434,8 +442,6 @@ struct Menu {
     target_selected_at: Option<Instant>,
     /// City whose target card is shown; preserved during an active or interrupted barrage.
     target_city: Option<[f32; 2]>,
-    /// Random 1 or 2 skull icons chosen once per city selection for the `CIV.DMG` row.
-    target_skulls: u8,
     /// Last rendered `EST.HIT` value in tenths of a hit.
     target_estimate_tenths: u32,
     /// Random deadband (1.1..=2.4 hits, in tenths) required before `EST.HIT` updates again.
@@ -746,16 +752,21 @@ unsafe extern "C" fn test_start(
         "CCU: Shipworks shelling test: {rounds} rounds at {distance_km:.0} km, {} target fleets",
         fleets.len()
     );
+    let shot = estimate::RoundShot {
+        launch_clock: 0.0,
+        impact_clock: estimate::flight_seconds(distance_km) / SECONDS_PER_HOUR,
+        distance_km,
+        speed_kmh: 0.0,
+        hit_multiplier: 1.0,
+        target_airborne: false,
+    };
     encounter::start_from_test(
         fleets,
         encounter::Bombardment {
-            rounds,
-            distance_km,
+            shots: vec![shot; rounds as usize],
             seed,
             incoming_direction,
             target_side,
-            hit_multiplier: 1.0,
-            speed_kmh: 0.0,
             campaign: false,
         },
     )
@@ -842,11 +853,6 @@ unsafe extern "C" fn on_map_frame() {
                     (
                         city,
                         selected_at,
-                        if menu.planned >= CITY_EVENT_ROUNDS {
-                            menu.target_skulls
-                        } else {
-                            0
-                        },
                         menu.planned,
                         menu.target_estimate_tenths,
                         menu.target_estimate_threshold_tenths,
@@ -887,26 +893,31 @@ unsafe extern "C" fn on_map_frame() {
             if let Some(centre) = visual::marker_screen_position(fleet) {
                 let in_range = match target_city {
                     // A picked city: the ring says whether its firing solution is in range.
-                    Some(city) => targeting_origin.is_some_and(|origin| {
-                        (origin[0] - city[0]).hypot(origin[1] - city[1]) <= range
-                    }),
+                    Some(city) => {
+                        targeting_origin.is_some_and(|origin| target_in_range(origin, city))
+                    }
                     // Still picking: red only while the arrow reaches outside the ring.
-                    None => visual::cursor_tip()
+                    None => visual::cursor_pre_fisheye_tip()
                         .is_some_and(|tip| visual::ring_contains(centre, range, tip)),
                 };
                 visual::draw_range_ring(centre, range, in_range);
             }
         }
     }
-    // Terminal card next to the selected artillery target. Its grow/typewriter state follows
-    // the selection instant and only advances at the two closest zoom levels. The estimate
-    // holds while the player is adjusting shell count, then updates only when it differs from
-    // the shown value by a fresh random 1.1..=2.4-hit deadband; the border and labels never
-    // regrow or retype, and the random damage-face count stays fixed for the selection.
+    // The targeting arrow is drawn in the same pre-fisheye target as the white marker and the
+    // range ring, so `ps_fisheye` warps it with them; its cursor tip is inverse-mapped back into
+    // this target so it still lands exactly on the unwarped cursor.
+    draw_overlay_arrow();
+    // Terminal card next to the selected artillery target. Its typewriter state follows the
+    // selection instant and only advances at the two closest zoom levels. The estimate holds
+    // while the player is adjusting shell count, then updates only when it differs from the
+    // shown value by a fresh random 1.1..=2.4-hit deadband; the static labels never retype, and
+    // the damage-face count follows every full 1000 planned shells. `CIV.DMG:` and faces are
+    // shown and start animating only once the target is in range and at least 1000 shells are
+    // selected; dropping below 1000 runs the reverse decode-away animation.
     if let Some((
         city,
         selected_at,
-        skulls,
         planned,
         mut displayed_tenths,
         threshold_tenths,
@@ -916,9 +927,10 @@ unsafe extern "C" fn on_map_frame() {
     )) = target_card
     {
         let mut retyped_at = retyped_at;
+        let target_airborne = strike::garrison_airborne(city);
         if !barrage_running {
             if let Some(fleet) = selected_fleet {
-                let candidate = target_estimated_hits_tenths(fleet, city, planned);
+                let candidate = target_estimated_hits_tenths(fleet, city, planned, target_airborne);
                 let now = Instant::now();
                 let settled = adjusted_at
                     .is_none_or(|at| now.saturating_duration_since(at) >= TARGET_ESTIMATE_SETTLE);
@@ -946,33 +958,43 @@ unsafe extern "C" fn on_map_frame() {
                 }
             }
         }
+        let range_state = selected_fleet
+            .and_then(|fleet| fleet_radar_snapshot(fleet))
+            .map(|(position, _)| target_in_range(position, city));
+        let in_range = range_state == Some(true);
+        let out_of_range = !barrage_running && range_state == Some(false);
+        let card_warning = if out_of_range {
+            visual::CardWarning::OutOfRange
+        } else if speed_warning.is_some() {
+            visual::CardWarning::TooFast
+        } else {
+            visual::CardWarning::None
+        };
+        let show_civ_damage = in_range && planned >= SHELLS_PER_FACE;
         visual::draw_target_card(
             city,
             selected_at,
             displayed_tenths,
             retyped_at,
-            skulls,
-            speed_warning.is_some(),
+            show_civ_damage.then_some(planned / SHELLS_PER_FACE),
+            card_warning,
             interrupted,
         );
     }
     // The barrage visualization continues even when a different fleet is selected.
     if let Some(fleet) = firing_fleet {
-        visual::draw_with_clock(read(CAMPAIGN_HOUR_CLOCK), firing_fleet_position(fleet));
+        visual::draw_with_clock(read(CAMPAIGN_HOUR_CLOCK), firing_fleet_marker(fleet));
     }
 }
 
-/// Runs after `ps_main` and the `MAPMODE_FLEET` re-draw, before that flush. Draws the
-/// fleet-to-cursor targeting arrow in raw screen coordinates: the fleet origin is the native
-/// `MISSILE_MARK` projection (`Vec2_WorldToScreen(fleet+0x150, false, 1.0)`, no high-zoom
-/// divisor or fisheye mapping) and the tip is the live cursor position, so both the angle and
-/// cursor endpoint match native `MISSILE_MARK`.
+/// Runs after `ps_main` and the `MAPMODE_FLEET` re-draw, before that flush. Draws the lanyard in
+/// raw post-`ps_main` screen coordinates; the map-anchored shelling arrow is drawn pre-fisheye in
+/// `on_map_frame`.
 unsafe extern "C" fn on_map_overlay_post() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         visual::clear_interrupted_warning();
         return;
     }
-    draw_overlay_arrow();
     lanyard::draw();
 }
 
@@ -993,10 +1015,10 @@ unsafe fn draw_overlay_arrow() {
     else {
         return;
     };
-    let Some(origin) = visual::native_arrow_origin(fleet) else {
+    let Some(origin) = visual::marker_screen_position(fleet) else {
         return;
     };
-    match target_city.and_then(|city| visual::native_arrow_projection(city)) {
+    match target_city.and_then(|city| visual::target_screen_position(city)) {
         Some(tip) => visual::draw_arrow(origin, tip),
         None => visual::draw_targeting_arrow(origin),
     }
@@ -1023,18 +1045,19 @@ unsafe fn campaign_fleet_slots() -> Option<Range<usize>> {
     .then_some(begin..end)
 }
 
-/// Read the original battery's visual map position, not the newly selected fleet's position.
+/// Read the original battery's drawn marker (world position and high-zoom parallax depth), not
+/// the newly selected fleet's marker.
 ///
-/// Uses `visual::drawn_fleet_position` (`fleet + 0x150` when zoomed out, flagship body in high
-/// zoom) so the targeting arrow, range ring and shell launch origins all agree on the escadra
-/// circle centre.
+/// Uses `visual::drawn_fleet_marker` (`fleet + 0x150` when zoomed out, flagship body in high
+/// zoom) so the targeting arrow, range ring and shell launch origins all agree on the drawn white
+/// fleet marker.
 ///
 /// # Safety
 /// Called on the live map seam. Revalidate against the current selection or campaign roster
-/// before reading the captured address; only scalar position is returned to the visual plan.
-unsafe fn firing_fleet_position(identity: (usize, i64)) -> Option<[f32; 2]> {
+/// before reading the captured address; only scalar position/depth is returned to the visual plan.
+unsafe fn firing_fleet_marker(identity: (usize, i64)) -> Option<visual::FleetMarker> {
     let fleet = live_fleet(identity)?;
-    visual::drawn_fleet_position(fleet)
+    visual::drawn_fleet_marker(fleet)
 }
 
 /// The live escadra behind a planned fleet identity, or `None` once it is gone or no longer part of
@@ -1077,6 +1100,25 @@ fn remaining(barrage: &Barrage, clock: f64) -> Option<f64> {
     )
 }
 
+/// Current launch-time accuracy parameters for `barrage`: live distance, firing speed in km/h
+/// and FCR multiplier in the target's current domain. Falls back to the drawn firing origin with
+/// no fire control if the fleet snapshot cannot be read.
+///
+/// # Safety
+/// Called on the game thread with `barrage.fleet` revalidated as a live escadra.
+unsafe fn launch_solution(barrage: &Barrage, target_airborne: bool) -> (f32, f64, f64) {
+    if let Some(fleet) = live_fleet(barrage.fleet) {
+        if let Some((position, radar)) = fleet_radar_snapshot(fleet) {
+            let distance = (position[0] - barrage.city[0]).hypot(position[1] - barrage.city[1]);
+            let speed_mps: f32 = read(fleet + MAP_SPEED);
+            let multiplier = radar.hit_multiplier(position, barrage.city, target_airborne);
+            return (distance, speed_kmh(speed_mps), multiplier);
+        }
+    }
+    let distance = (barrage.origin[0] - barrage.city[0]).hypot(barrage.origin[1] - barrage.city[1]);
+    (distance, 0.0, 1.0)
+}
+
 /// # Safety
 /// Called on the game thread for the current barrage. No stock pointer survives
 /// the callback; the profile identity is checked before each debit.
@@ -1087,6 +1129,16 @@ unsafe fn charge_launched(barrage: &mut Barrage, clock: f64) -> bool {
     if !clock.is_finite() || clock < start {
         return false;
     }
+    // Mid-flight scrambles still update the target state stored on rounds that have not impacted
+    // yet; once a round reaches its impact clock that snapshot is frozen.
+    if barrage.shots.iter().any(|shot| clock < shot.impact_clock) {
+        let airborne = strike::garrison_airborne(barrage.city);
+        for shot in &mut barrage.shots {
+            if clock < shot.impact_clock {
+                shot.target_airborne = airborne;
+            }
+        }
+    }
     let elapsed = (clock - start) * SECONDS_PER_HOUR;
     let period = barrage.firing_seconds / f64::from(barrage.rounds);
     let launched = estimate::launched_rounds(elapsed, period, barrage.rounds);
@@ -1096,6 +1148,32 @@ unsafe fn charge_launched(barrage: &mut Barrage, clock: f64) -> bool {
     }
     if hgbb_stock::spend(barrage.profile, debit).is_none() {
         return false;
+    }
+    let target_airborne = strike::garrison_airborne(barrage.city);
+    let (distance_km, speed_kmh, hit_multiplier) = launch_solution(barrage, target_airborne);
+    let impact_clock = clock + estimate::flight_seconds(distance_km) / SECONDS_PER_HOUR;
+    let shot = estimate::RoundShot {
+        launch_clock: clock,
+        impact_clock,
+        distance_km,
+        speed_kmh,
+        hit_multiplier,
+        target_airborne,
+    };
+    let first_index = barrage.spent_rounds;
+    if first_index == 0 {
+        log::info!(
+            "CCU: shelling first shot: {:.0} km, {:.1} km/h, fire control x{:.2}, target airborne={target_airborne}",
+            shot.distance_km,
+            shot.speed_kmh,
+            shot.hit_multiplier,
+        );
+    }
+    for index in first_index..launched {
+        barrage.shots.push(shot);
+        if estimate::reference_round_hits(barrage.seed, index, &shot) {
+            visual::record_round(index, true);
+        }
     }
     barrage.spent_rounds = launched;
     if !barrage.city_event_triggered && barrage.spent_rounds >= CITY_EVENT_ROUNDS {
@@ -1113,24 +1191,24 @@ fn countdown_text(seconds: f64) -> String {
     }
 }
 
-/// Starts the barrage's map visualization: the firing plan, its resolved hits and its per-round
-/// flight all begin at `clock`. FIRE calls this immediately, so shells leave the battery on the
-/// press; the tick keeps a fallback for a barrage whose clock was not usable at that moment.
+/// Starts the barrage's map visualization: the firing plan and its per-round flight begin at
+/// `clock`. FIRE calls this immediately, so shells leave the battery on the press; the tick keeps
+/// a fallback for a barrage whose clock was not usable at that moment. Effective map hits are no
+/// longer pre-rolled: each launched `RoundShot` records its own result as it leaves the battery.
 ///
 /// # Safety
 /// Called on the game thread for the current barrage. `visual::begin` only copies the coordinates
-/// and hit indices it is given.
+/// and composition it is given.
 unsafe fn begin_firing(barrage: &mut Barrage, clock: f64) {
-    let effective = estimate::effective_rounds(barrage.seed, barrage.rounds, barrage.hit_chance);
-    barrage.effective_hits = effective.len() as u32;
     barrage.start_clock = Some(clock);
     let battery = &barrage.battery;
     log::info!(
-        "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels, {:.2} expected hits (x{:.2} fire control, {:.1} km/h) at {:?}",
+        "CCU: shelling barrage started: {:.0} min, {} rounds, {} mounts, {} barrels at {:?}",
         barrage.firing_seconds / 60.0,
-        barrage.rounds, battery.mounts, battery.barrels,
-        f64::from(barrage.rounds) * barrage.hit_chance,
-        barrage.hit_multiplier, barrage.speed_kmh, barrage.city,
+        barrage.rounds,
+        battery.mounts,
+        battery.barrels,
+        barrage.city,
     );
     visual::begin(
         barrage.origin,
@@ -1143,7 +1221,6 @@ unsafe fn begin_firing(barrage: &mut Barrage, clock: f64) {
             battery.sound_weight,
             barrage.firing_seconds,
         ),
-        effective,
     );
 }
 
@@ -1228,12 +1305,13 @@ fn estimate_hits_tenths(
     city: [f32; 2],
     rounds: u32,
     speed_kmh: f64,
+    target_airborne: bool,
 ) -> u32 {
     if rounds == 0 {
         return 0;
     }
     let distance = (position[0] - city[0]).hypot(position[1] - city[1]);
-    let hit_multiplier = radar.hit_multiplier(position, city);
+    let hit_multiplier = radar.hit_multiplier(position, city, target_airborne);
     match estimate(distance, rounds, hit_multiplier, speed_kmh) {
         Some(Estimate::InRange { expected_hits, .. }) if expected_hits.is_finite() => {
             (expected_hits.clamp(0.0, 99_999.9) * 10.0).round() as u32
@@ -1249,12 +1327,24 @@ fn estimate_hits_tenths(
 ///
 /// # Safety
 /// Call on the live map seam with `fleet` a live escadra revalidated in this callback.
-unsafe fn target_estimated_hits_tenths(fleet: usize, city: [f32; 2], rounds: u32) -> u32 {
+unsafe fn target_estimated_hits_tenths(
+    fleet: usize,
+    city: [f32; 2],
+    rounds: u32,
+    target_airborne: bool,
+) -> u32 {
     let Some((position, radar)) = fleet_radar_snapshot(fleet) else {
         return 0;
     };
     let speed_mps: f32 = read(fleet + MAP_SPEED);
-    estimate_hits_tenths(position, &radar, city, rounds, speed_kmh(speed_mps))
+    estimate_hits_tenths(
+        position,
+        &radar,
+        city,
+        rounds,
+        speed_kmh(speed_mps),
+        target_airborne,
+    )
 }
 
 /// Snapshot the active friendly fleet and the rounds its working 180 mm mounts can fire.
@@ -1481,25 +1571,23 @@ pub(crate) unsafe fn tick() {
                 let city = barrage.city;
                 let fleets = strike::garrison_fleets(city);
                 if !fleets.is_empty() {
-                    let rounds = barrage.spent_rounds;
+                    let shots = std::mem::take(&mut barrage.shots);
+                    let rounds = u32::try_from(shots.len()).unwrap_or(u32::MAX);
+                    let firing_range = shots.last().map_or(0.0, |shot| shot.distance_km.max(0.0));
                     let volume = encounter::Bombardment {
-                        target_side: -1.0,
-                        rounds,
-                        distance_km: barrage.distance_km,
+                        shots,
                         seed: barrage.seed,
                         incoming_direction: if barrage.origin[0] <= city[0] {
                             -1.0
                         } else {
                             1.0
                         },
-                        hit_multiplier: barrage.hit_multiplier,
-                        speed_kmh: barrage.speed_kmh,
+                        target_side: -1.0,
                         campaign: true,
                     };
                     log::info!(
-                        "CCU: shelling aborted at {distance:.2} km: {rounds} of {} rounds launched, opening shelling view at {:.0} km firing range",
+                        "CCU: shelling aborted at {distance:.2} km: {rounds} of {} rounds launched, opening shelling view at {firing_range:.0} km firing range",
                         barrage.rounds,
-                        barrage.distance_km
                     );
                     menu.barrage = None;
                     menu.phase = Phase::Closed;
@@ -1527,17 +1615,14 @@ pub(crate) unsafe fn tick() {
             Some(left) if active && left <= 0.0 => {
                 let city = barrage.city;
                 let volume = encounter::Bombardment {
-                    target_side: -1.0,
-                    rounds: barrage.rounds,
-                    distance_km: barrage.distance_km,
+                    shots: std::mem::take(&mut barrage.shots),
                     seed: barrage.seed,
                     incoming_direction: if barrage.origin[0] <= city[0] {
                         -1.0
                     } else {
                         1.0
                     },
-                    hit_multiplier: barrage.hit_multiplier,
-                    speed_kmh: barrage.speed_kmh,
+                    target_side: -1.0,
                     campaign: true,
                 };
                 menu.barrage = None;
@@ -1647,7 +1732,15 @@ pub(crate) unsafe fn tick() {
         Phase::Preview { city, .. } => Some(city),
         _ => None,
     };
-    if still_too_fast && preview_city.is_some() {
+    let preview_airborne = match preview_city {
+        Some(city) => strike::garrison_airborne(city),
+        None => false,
+    };
+    let preview_in_range = fleet
+        .as_ref()
+        .zip(preview_city)
+        .is_some_and(|(fleet, city)| target_in_range(fleet.position, city));
+    if still_too_fast && preview_in_range {
         menu.speed_warning = preview_city;
     } else {
         menu.speed_warning = None;
@@ -1687,7 +1780,9 @@ pub(crate) unsafe fn tick() {
     {
         let rounds = rounds.min(fleet.battery.round_limit(stock));
         let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-        let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+        let hit_multiplier = fleet
+            .radar
+            .hit_multiplier(fleet.position, city, preview_airborne);
         rounds > 0
             && !too_fast(fleet.speed_mps)
             && matches!(
@@ -1727,7 +1822,9 @@ pub(crate) unsafe fn tick() {
                         return "0 ROUNDS | SELECT AN AMOUNT".into();
                     }
                     let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-                    let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+                    let hit_multiplier = fleet
+                        .radar
+                        .hit_multiplier(fleet.position, city, preview_airborne);
                     match estimate(distance, rounds, hit_multiplier, speed_kmh(fleet.speed_mps)) {
                         Some(Estimate::OutOfRange {
                             distance_km,
@@ -1751,13 +1848,14 @@ pub(crate) unsafe fn tick() {
                             };
                             let fire_control = if hit_multiplier > 1.0 { " | FCR" } else { "" };
                             format!(
-                                "{} BASE BLEED | ETA {:.1}M | {:.1} HITS ON {reference:.0}M SHIP{}{}",
+                                "{} BASE BLEED | ETA {:.1}M | {:.1} HITS ON {width:.0}X{height:.0}M HULL{}{}",
                                 rounds,
                                 first_impact_minutes,
                                 expected_hits,
                                 chance,
                                 fire_control,
-                                reference = estimate::REFERENCE_SHIP_M,
+                                width = estimate::REFERENCE_FOOTPRINT.width_m,
+                                height = estimate::REFERENCE_FOOTPRINT.height_m,
                             )
                         }
                         None => "INVALID FIRING SOLUTION".into(),
@@ -2033,12 +2131,16 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
         return None;
     }
     let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
-    let hit_multiplier = fleet.radar.hit_multiplier(fleet.position, city);
+    let target_airborne = strike::garrison_airborne(city);
+    let hit_multiplier = fleet
+        .radar
+        .hit_multiplier(fleet.position, city, target_airborne);
     let firing_speed_kmh = speed_kmh(fleet.speed_mps);
     if !matches!(
         estimate(distance, rounds, hit_multiplier, firing_speed_kmh),
         Some(Estimate::InRange { .. })
     ) {
+        menu.speed_warning = None;
         menu.notice(now, "OUT OF RANGE");
         return None;
     }
@@ -2063,35 +2165,26 @@ unsafe fn start_preview_barrage(menu: &mut Menu, fleet: &Fleet, now: Instant) ->
         return None;
     };
     let firing_seconds = fleet.battery.firing_seconds(rounds);
-    let hit_chance = estimate::round_hit_chance(
-        distance,
-        estimate::REFERENCE_SHIP_M,
-        hit_multiplier,
-        firing_speed_kmh,
-    );
     let seed = clock.to_bits()
         ^ (fleet.identity.1 as u64).rotate_left(17)
         ^ u64::from(city[0].to_bits()).rotate_left(32)
         ^ u64::from(city[1].to_bits()).rotate_left(47);
     let opening_reports_left = fleet.battery.barrels;
     let weight = fleet.battery.sound_weight;
+    let visual_origin = visual::drawn_fleet_position(fleet.identity.0).unwrap_or(fleet.position);
     let mut barrage = Barrage {
         fleet: fleet.identity,
         aborted: false,
         profile,
-        origin: fleet.position,
+        origin: visual_origin,
         start_clock: None,
         firing_seconds,
         flight_seconds: estimate::flight_seconds(distance),
         battery: fleet.battery,
         rounds,
         spent_rounds: 0,
-        distance_km: distance,
-        hit_multiplier,
+        shots: Vec::with_capacity(rounds as usize),
         city_event_triggered: false,
-        speed_kmh: firing_speed_kmh,
-        hit_chance,
-        effective_hits: 0,
         // One rangefinding round opens the barrage; the loud report and the
         // per-barrel volley resume after the pause.
         next_report: Instant::now() + WallDuration::from_millis(RANGING_PAUSE_MS),
@@ -2132,14 +2225,10 @@ unsafe fn interrupt_barrage(menu: &mut Menu, clock: f64, reason: &str) -> bool {
     } else {
         0.0
     };
-    let launched = match barrage.start_clock {
-        Some(start) if clock.is_finite() && clock >= start && period > 0.0 => {
-            let elapsed = (clock - start) * SECONDS_PER_HOUR;
-            estimate::launched_rounds(elapsed, period, total_rounds).min(total_rounds)
-        }
-        Some(_) => barrage.spent_rounds.min(total_rounds),
-        None => 0,
-    };
+    let launched = barrage
+        .spent_rounds
+        .min(u32::try_from(barrage.shots.len()).unwrap_or(u32::MAX))
+        .min(total_rounds);
     menu.interrupted_at = Some(Instant::now());
     if launched == 0 {
         log::info!("CCU: barrage interrupted ({reason}) before any round launched");
@@ -2151,7 +2240,6 @@ unsafe fn interrupt_barrage(menu: &mut Menu, clock: f64, reason: &str) -> bool {
         visual::clear();
         return false;
     }
-    let effective = estimate::effective_rounds(barrage.seed, launched, barrage.hit_chance);
     let new_firing_seconds = period * f64::from(launched);
     log::info!(
         "CCU: barrage interrupted ({reason}): {launched} of {total_rounds} rounds already launched keep flying; {} unlaunched rounds stay in stock",
@@ -2159,10 +2247,9 @@ unsafe fn interrupt_barrage(menu: &mut Menu, clock: f64, reason: &str) -> bool {
     );
     barrage.rounds = launched;
     barrage.firing_seconds = new_firing_seconds;
-    barrage.effective_hits = effective.len() as u32;
     barrage.spent_rounds = launched;
     barrage.aborted = true;
-    visual::truncate(launched, effective);
+    visual::truncate(launched);
     menu.phase = Phase::Closed;
     menu.speed_warning = None;
     true
@@ -2195,7 +2282,7 @@ unsafe fn fire_from_lanyard() -> bool {
     // random FAST_SHAKE impulse in the native missile-launch/nuclear-strike range plus a slow
     // directional shockwave pushed from the target city towards the view center.
     let slow_direction = preview_city
-        .and_then(|city| visual::native_arrow_projection(city))
+        .and_then(|city| visual::target_screen_position(city))
         .map(|screen| [960.0 - screen[0], 540.0 - screen[1]])
         .filter(|delta| delta[0].hypot(delta[1]) > 1.0)
         .map(|delta| {
@@ -2375,17 +2462,20 @@ pub(crate) unsafe fn on_click(name: &str, gui: usize, button: usize) -> bool {
                 fleet: fleet.identity,
                 city,
             };
-            menu.speed_warning = too_fast(fleet.speed_mps).then_some(city);
+            menu.speed_warning = (too_fast(fleet.speed_mps)
+                && target_in_range(fleet.position, city))
+            .then_some(city);
             menu.right_cancel_at = None;
             menu.target_selected_at = Some(now);
             menu.target_city = Some(city);
-            menu.target_skulls = 1 + pick(2) as u8;
+            let target_airborne = strike::garrison_airborne(city);
             let initial_tenths = estimate_hits_tenths(
                 fleet.position,
                 &fleet.radar,
                 city,
                 menu.planned,
                 speed_kmh(fleet.speed_mps),
+                target_airborne,
             );
             menu.target_estimate_tenths = initial_tenths;
             menu.target_estimate_threshold_tenths = random_estimate_threshold_tenths();

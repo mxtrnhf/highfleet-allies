@@ -1,38 +1,53 @@
 //! Campaign balance model for HGBB; all distances and times are on the strategic map.
 //!
-//! The hit model is a **proposal**, not measured ballistics: one shell's chance of landing on a
-//! ship is proportional to the ship's size in metres and inversely proportional to the distance
-//! in kilometres.
+//! The hit model is a **proposal**, not measured ballistics: shells land in a 2D dispersion
+//! pattern whose radius grows with firing distance and fleet speed, and the chance of a hit is
+//! the probability that the pattern falls inside the target's footprint.
 //!
 //! ```latex
-//! p = \min\left(1,\; K \cdot M \cdot \frac{4}{V} \cdot \frac{L}{D}\right)
+//! \sigma = \frac{1}{M} \sqrt{\sigma_{\text{base}}^2 + (k_D \cdot D)^2 + (k_V \cdot V)^2}
 //! ```
 //!
-//! `L` is the target hull's longer bounding-box side in metres (1 world unit is treated as
-//! 1 metre), `D` the firing distance in kilometres, `V` the firing fleet's current speed in
-//! km/h clamped to `1..=100`, and `K = 0.01` the balance coefficient. `M` is the fire-control
-//! multiplier: `1` without a usable radar picture, `1.25` when the firing fleet's ground-mode
-//! FCR has the target. A stationary (V = 1) 120 m hull takes about 4.8 shells per 100 rounds at
-//! 100 km, 9.6 at 50 km and 48 at 10 km, saturating at 4.8 km; at 50 km/h it takes 0.096, 0.192
-//! and 0.96.
+//! ```latex
+//! p = 1 - \exp\left(-\frac{W \cdot H}{2 \pi \sigma^2}\right)
+//! ```
+//!
+//! `W` and `H` are the target hull's full bounding-box width and height in metres (1 world unit
+//! is treated as 1 metre), `D` the firing distance in kilometres clamped to `0.5..=100`, `V` the
+//! firing fleet's map speed in km/h clamped to `0..=100`, and `M` the fire-control multiplier:
+//! `1` without a usable radar picture, `1.25` when the firing fleet's FCR has the target in the
+//! matching domain. `M` divides the dispersion, so a tighter radar picture raises the hit chance.
+//! Each round records its own launch-time `D`, `V` and `M` (plus the target's airborne state),
+//! so movement and radar-mode changes after the order only affect rounds launched later. The
+//! exponential uses the equal-area disk approximation for a `W x H` rectangle, which matches the
+//! exact 2D Gaussian integral in the small-p regime. For the 120 m x 80 m reference hull with
+//! FCR off, a stationary barrage takes about 8.7 shells per 100 rounds at 50 km, 2.4 at 100 km
+//! and 66.9 at 5 km; at 50 km the rate falls to 5.1 at 50 km/h and 2.3 at 100 km/h. With FCR on
+//! at 50 km stationary it rises to 13.2.
 
 const MAX_RANGE_KM: f32 = 100.0;
-/// Balance coefficient of the hit model, in kilometres per metre.
-pub(super) const HIT_COEFFICIENT: f64 = 0.01;
-/// Speed accuracy factor numerator; accuracy is multiplied by `4 / clamp(speed_kmh, 1, 100)`.
-const SPEED_ACCURACY_SCALE: f64 = 4.0;
-const MIN_SPEED_KMH: f64 = 1.0;
+/// Point-blank gun and barrel dispersion in metres.
+const SIGMA_BASE_M: f64 = 35.0;
+/// Range dispersion growth in metres per kilometre.
+const SIGMA_PER_KM: f64 = 2.5;
+/// Platform speed dispersion in metres per km/h of firing fleet speed.
+const SIGMA_PER_KMH: f64 = 2.2;
+const MIN_SPEED_KMH: f64 = 0.0;
 const MAX_SPEED_KMH: f64 = 100.0;
-/// Flat fire-control bonus for a target the fleet's ground-mode FCR can see. This is a balance
-/// value, not a measured radar improvement.
+/// Fire-control dispersion divisor for a target the fleet's ground-mode FCR can see. `1` without
+/// a usable radar picture, `1.25` with it; the multiplier divides sigma. This is a balance value,
+/// not a measured radar improvement.
 pub(super) const RADAR_HIT_MULTIPLIER: f64 = 1.25;
 /// World units per metre for hull sizes. The game never shows a length in metres; 1 unit ≈ 1 m is
 /// the scale that makes world gravity (9.82 u/s²) and the ships' airspeeds physical.
 pub(super) const METRES_PER_WORLD_UNIT: f32 = 1.0;
-/// Hull size the map preview assumes, in metres. The real shell count is resolved per ship from
-/// the actual hulls once the raid has loaded its defenders.
-pub(super) const REFERENCE_SHIP_M: f64 = 120.0;
-/// Below this distance every shell lands; it only keeps the division finite.
+/// Hull footprint the map preview assumes, in metres. The real shell count is resolved per ship
+/// from the actual hulls once the raid has loaded its defenders.
+pub(super) const REFERENCE_FOOTPRINT: Footprint = Footprint {
+    width_m: 120.0,
+    height_m: 80.0,
+};
+/// Below this distance the dispersion is held finite; every shell can still miss at close range.
 const MIN_DISTANCE_KM: f64 = 0.5;
 const SECONDS_PER_MINUTE: f64 = 60.0;
 // Strategic map pacing, not tactical projectile speed. Equal distances mean equal ETAs.
@@ -84,30 +99,88 @@ pub(super) fn range_km() -> f32 {
     MAX_RANGE_KM
 }
 
-/// One shell's chance of landing on a hull of `size_m` metres at `distance_km` while firing at
-/// `speed_kmh` kilometres per hour.
+/// One target's full bounding-box footprint in metres.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(super) struct Footprint {
+    pub width_m: f32,
+    pub height_m: f32,
+}
+
+impl Footprint {
+    /// Whether both bounding-box extents are positive finite metres.
+    pub(super) fn has_area(self) -> bool {
+        self.area_m2() > 0.0
+    }
+
+    /// Positive finite area in square metres, or `0.0` when either extent is unusable.
+    fn area_m2(self) -> f64 {
+        if !self.width_m.is_finite()
+            || !self.height_m.is_finite()
+            || self.width_m <= 0.0
+            || self.height_m <= 0.0
+        {
+            return 0.0;
+        }
+        f64::from(self.width_m) * f64::from(self.height_m)
+    }
+}
+
+/// Launch-time snapshot for one shell. Accuracy uses the fleet's `distance_km` and `speed_kmh`
+/// when this round left the barrel; `hit_multiplier` is locked to `1.25` only if the FCR was in
+/// the target's matching domain at launch. `target_airborne` stays live until `impact_clock`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct RoundShot {
+    pub launch_clock: f64,
+    pub impact_clock: f64,
+    pub distance_km: f32,
+    pub speed_kmh: f64,
+    pub hit_multiplier: f64,
+    pub target_airborne: bool,
+}
+
+impl RoundShot {
+    /// This round's chance of landing on `footprint`.
+    pub(super) fn hit_chance(&self, footprint: Footprint) -> f64 {
+        round_hit_chance(
+            self.distance_km,
+            footprint,
+            self.hit_multiplier,
+            self.speed_kmh,
+        )
+    }
+}
+
+/// One shell's chance of landing on `footprint` at `distance_km` while firing at `speed_kmh`
+/// kilometres per hour with fire-control multiplier `hit_multiplier`.
 pub(super) fn round_hit_chance(
     distance_km: f32,
-    size_m: f64,
+    footprint: Footprint,
     hit_multiplier: f64,
     speed_kmh: f64,
 ) -> f64 {
     if !distance_km.is_finite()
-        || !size_m.is_finite()
-        || size_m <= 0.0
         || !hit_multiplier.is_finite()
         || hit_multiplier < 1.0
         || !speed_kmh.is_finite()
     {
         return 0.0;
     }
-    let distance = f64::from(distance_km).max(MIN_DISTANCE_KM);
+    let area = footprint.area_m2();
+    if area <= 0.0 {
+        return 0.0;
+    }
+    let distance = f64::from(distance_km).clamp(MIN_DISTANCE_KM, f64::from(MAX_RANGE_KM));
     let speed = speed_kmh.clamp(MIN_SPEED_KMH, MAX_SPEED_KMH);
-    let speed_factor = SPEED_ACCURACY_SCALE / speed;
-    (HIT_COEFFICIENT * hit_multiplier * size_m * speed_factor / distance).clamp(0.0, 1.0)
+    let sigma = (SIGMA_BASE_M.powi(2)
+        + (SIGMA_PER_KM * distance).powi(2)
+        + (SIGMA_PER_KMH * speed).powi(2))
+    .sqrt()
+        / hit_multiplier;
+    let exponent = -area / (2.0 * std::f64::consts::PI * sigma * sigma);
+    (1.0 - exponent.exp()).clamp(0.0, 1.0)
 }
 
-/// Produces a firing preview for the reference hull.
+/// Produces a firing preview for the reference footprint.
 pub(super) fn estimate(
     distance_km: f32,
     rounds: u32,
@@ -124,7 +197,8 @@ pub(super) fn estimate(
             range_km,
         });
     }
-    let round_chance = round_hit_chance(distance_km, REFERENCE_SHIP_M, hit_multiplier, speed_kmh);
+    let round_chance =
+        round_hit_chance(distance_km, REFERENCE_FOOTPRINT, hit_multiplier, speed_kmh);
     // Independent rounds: the chance of at least one hit rises with volume while
     // the expected number of hits is the quantity the raid consumes.
     let any_hit = 1.0 - (1.0 - round_chance).powi(i32::try_from(rounds).unwrap_or(i32::MAX));
@@ -138,31 +212,44 @@ pub(super) fn estimate(
 
 /// How many shells land on each ship of one barrage.
 ///
-/// Every round is resolved on its own: it lands on ship `i` with that ship's chance, or it
-/// misses. When the ships together cover more than the whole dispersion pattern the chances are
-/// scaled down, so a barrage can never land more shells than it fired. `sizes_m` holds one hull
-/// size per ship, in the order the caller wants the counts back.
+/// Every round is resolved on its own with the `RoundShot` launch snapshot: it lands on ship `i`
+/// with that ship's chance, or it misses. When the ships together cover more than the whole
+/// dispersion pattern the chances are scaled down, so a barrage can never land more shells than
+/// it fired. `footprints` holds one hull footprint per ship, in the order the caller wants the
+/// counts back. Consecutive rounds with the same firing parameters reuse the normalized chances.
 pub(super) fn shells_on_ships(
     seed: u64,
-    rounds: u32,
-    distance_km: f32,
-    sizes_m: &[f32],
-    hit_multiplier: f64,
-    speed_kmh: f64,
+    shots: &[RoundShot],
+    footprints: &[Footprint],
 ) -> Vec<u32> {
-    let mut chances: Vec<f64> = sizes_m
-        .iter()
-        .map(|&size| round_hit_chance(distance_km, f64::from(size), hit_multiplier, speed_kmh))
-        .collect();
-    let total: f64 = chances.iter().sum();
-    if total > 1.0 {
-        for chance in &mut chances {
-            *chance /= total;
-        }
+    let mut counts = vec![0_u32; footprints.len()];
+    if shots.is_empty() || footprints.is_empty() {
+        return counts;
     }
-    let mut counts = vec![0_u32; sizes_m.len()];
-    for index in 0..rounds {
-        let mut remaining = unit_roll(seed, index);
+    let mut cached_key = None;
+    let mut chances = Vec::new();
+    for (index, shot) in shots.iter().enumerate() {
+        let key = (
+            shot.distance_km.to_bits(),
+            shot.speed_kmh.to_bits(),
+            shot.hit_multiplier.to_bits(),
+            shot.target_airborne,
+        );
+        if cached_key != Some(key) {
+            chances = footprints
+                .iter()
+                .map(|&footprint| shot.hit_chance(footprint))
+                .collect();
+            let total: f64 = chances.iter().sum();
+            if total > 1.0 {
+                for chance in &mut chances {
+                    *chance /= total;
+                }
+            }
+            cached_key = Some(key);
+        }
+        let round_index = u32::try_from(index).unwrap_or(u32::MAX);
+        let mut remaining = unit_roll(seed, round_index);
         for (ship, &chance) in counts.iter_mut().zip(&chances) {
             if remaining < chance {
                 *ship += 1;
@@ -174,11 +261,9 @@ pub(super) fn shells_on_ships(
     counts
 }
 
-/// Resolve effective rounds for the map display. Both the strike and the map display use these.
-pub(super) fn effective_rounds(seed: u64, rounds: u32, chance: f64) -> Vec<u32> {
-    (0..rounds)
-        .filter(|&index| unit_roll(seed, index) < chance)
-        .collect()
+/// Whether round `round_index` is an effective hit on the reference footprint for map display.
+pub(super) fn reference_round_hits(seed: u64, round_index: u32, shot: &RoundShot) -> bool {
+    unit_roll(seed, round_index) < shot.hit_chance(REFERENCE_FOOTPRINT)
 }
 
 /// At time zero the first round launches; the rest follow at `period` intervals.

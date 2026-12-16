@@ -1,3 +1,89 @@
+# 0.4.59
+
+- Raise airborne defender baseline dash thrust so ships move faster under barrage, and add rare full panic boosts at 2.0x strength (with a separate lower temperature gate and short pulse) alongside the normal boost pulses; hot/cooldown thresholds keep engines below ignition.
+- Split defenders into left-to-right horizontal roaming sectors and add short-range separation steering so ships spread across the screen instead of clustering together; wander box widened to match.
+
+# 0.4.58
+
+- Delay airborne background pass-down shells until the opening whistling warning round has landed, matching the ground/real barrage rule; no backdrop shells spawn during the whistle wait.
+
+# 0.4.57
+
+- Fix background pass-down shells to use the barrage's single attack angle and the same world speed as the foreground/real shells (`SHELL_MAX_SPEED`). Only their screen positions, above/below overshoot and visual perspective depth are randomized; no random lateral angle or flight duration.
+
+# 0.4.56
+
+- Replace the deterministic looping background lanes with stochastically spawned, non-interactive pass-down shells. Each shell is generated on its own random screen lane, depth, speed and slight lateral drift, crosses the full actual viewport from above to below, and has no terrain target, collision, impact FX or audio. Spawns come in random bursts and stop when the barrage's firing budget is spent.
+- Spread backdrop shell fire across the full captured viewport instead of only the hull-fitted ground box (which was narrower than the screen at the zoom cap).
+- Make airborne defenders stay in a constant moving/evasive state: override all four engine/servo command angles and directly write both engine-bank strengths each tick along a persistent jink/weave dash instead of the slow stock velocity controller, with larger horizontal/vertical evasion bounds. Shell launches immediately retarget a lateral jink and short boost; pulse boosts and hot-engine coasting are gated so engines do not lock out. Guided real shells still track live modules and detonate on target.
+
+# 0.4.55
+
+- Airborne shelling raids now drive their enemy defenders through the native idle steering controller: each ship roams a bounded evasion box around its spawn formation, retargets its waypoint every 0.4-0.9 s, and pulses engine boosts (about 1.85x command strength, gated on engine temperature 330 C and the engine lockout flag). A real shell launched at a ship also triggers a rate-limited jink away from the battery side and a short boost.
+- Track each real shell's aimed module and steer its Box2D velocity through the moving part until impact, then reposition and detonate it on the live module at its scheduled landing time. A `Body_DieExplode` hook removes shells that already detonated so no stale body is guided; real damage still resolves.
+- Airborne raids frame the wider flight box and add 72 independent cosmetic background tracer lanes with a continuous fake perspective scale (far lanes higher, smaller and dimmer; near lanes lower, larger and brighter), using a cheaper two-layer shaft.
+
+# 0.4.54
+
+- Hide the `CIV.DMG:` row and its upset faces until the target is in range with at least 1000 planned shells (0-999 now stays hidden).
+- Dropping below 1000 shells (for example 1000 -> 990) runs the face decode animation in reverse across the `CIV.DMG:` text and faces, right-to-left: cells flicker through random decode glyphs (~160 ms per change, 750 ms lifetime, 60 ms stagger) and then disappear. Returning to 1000+ cancels the erase and retypes the row.
+
+# 0.4.53
+
+- Remove the `AIRBORNE` tag from the shelling target card; airborne state stays internal for FCR domain and per-round tracking.
+- Spawn campaign shelling-raid defenders in the air when any staged garrison fleet is airborne by the native deployment predicate (including an alarmed garrison still at altitude 0 with `m_unready == 0`), by overriding the `SCR_MISSILE_SpawnDefenders` altitude-zero airborne branch at `0x1402d4699`. Shipworks shelling test raids keep native placement and ACES's downstream test override still wins.
+
+# 0.4.52
+
+- Match native defender-deployment airborne detection for the target garrison: airborne when fleet altitude (`Escadra +0x168`) is non-zero OR `m_unready` (`+0x188`) is zero, so an alarmed garrison still at its city (its alarm drains `m_unready` to zero) is treated as airborne by FCR domain/accuracy tracking.
+- Show a yellow `AIRBORNE` line on the shelling target card when the selected target garrison is airborne, shifting `CIV.DMG:` and its faces below it.
+
+# 0.4.51
+
+- Remove the border box and growth animation from the shelling target card; the card starts typing its text immediately on the first visible frame.
+- Hide `CIV.DMG:` and upset faces until the selected target is inside firing range and a non-zero shell count is selected; their typewriter/decode animation starts only when both conditions become true.
+- Replace frozen barrage firing parameters with a per-round `RoundShot` log sampled at launch: live fleet distance and speed, FCR lock in the matching domain (ground mode for landed targets, air mode for airborne targets), and a target-airborne state refreshed in flight until each round's impact.
+- Resolve per-round hit chances in `shells_on_ships` with a cached repeated-snapshot fast path, record map effective hits incrementally as rounds launch, hand launched shots directly to the close-range raid, and update the preview card and `EST.HIT` estimate for the live airborne/FCR domain.
+
+# 0.4.50
+
+- Slow the target card border animation and split it into two phases: expand vertically from a thin centered bar to full height in five steps, then expand horizontally to full width in five steps.
+- Add a per-selection speed variation: 20% chance 20% faster (0.8x), 20% chance 20% slower (1.2x), 60% normal (base 0.65 s).
+
+# 0.4.49
+
+- Slow the upset-face decode animation to a magnetic-tape cadence: character switches every ~160 ms, 750 ms per face, 200 ms stagger between faces.
+
+# 0.4.48
+
+- Remove the smooth face pop-in: upset faces now snap in at full size after their decode glyphs.
+- Randomize the face decode glyphs and change them on an irregular ~45 ms cadence for a more jagged terminal decode.
+
+# 0.4.47
+
+- Narrow the target card to 184 px and replace `СБРОСЬ СКОРОСТЬ` with `СЛИШКОМ БЫСТРО`.
+- Change the upset-face rule to one `sign_angry` face per full 1000 planned shells (0-999 none, 1000-1999 one, 2000-2999 two, and so on), wrapping five per row and growing the card height per extra row.
+- Render faces decoding: each new face flickers through character glyphs, staggered 120 ms, then pops in at its text-aligned position (faces moved up to the `CIV.DMG:` line centre).
+
+# 0.4.46
+
+- Anchor the targeting arrow, range ring and barrage tracer origins to the drawn white fleet marker: draw the arrow pre-fisheye like the native `Hud_DrawMissileRangeIndicator` arrow, use the lead `MapShipBody` projection plus the high-zoom `Gfx_WorldToScreenShaken` parallax offset, project the selected city with the current zoom divisor, and inverse-map the cursor through `ps_fisheye` for the picking tip.
+- Sample the barrage's initial visual origin from the drawn fleet marker and fade each high-zoom tracer's launch-point parallax offset along its flight, so shells visibly leave from the white player circle.
+- Change `ВНЕ РАДИУСА` in the target card to the game's yellow label tone (`0xFFE9D329`) instead of red.
+
+# 0.4.45
+
+- Only arm the `СБРОСЬ СКОРОСТЬ` speed warning when the selected target is inside the 100 km shelling range; out-of-range selection never shows a speed warning.
+- Move the speed warning from above the target card into the card's `EST.HIT` line, and widen the card to 200 px so the full `СБРОСЬ СКОРОСТЬ` text fits.
+- Show a steady red `ВНЕ РАДИУСА` in the `EST.HIT` line instead when the selected target is outside 100 km.
+
+# 0.4.44
+
+- Replace the linear shelling hit formula with a 2D dispersion model: `sigma = (1/M) * sqrt(35^2 + (2.5 * D)^2 + (2.2 * V)^2)` and `p = 1 - exp(-(W * H) / (2 * pi * sigma^2))`, using the hull's width and height in metres (equal-area disk approximation).
+- Keep the ground-FCR multiplier at `1.25`, now dividing dispersion instead of multiplying the hit chance; the `| FCR` tag, guards and `x1.25` raid log are unchanged.
+- Resolve both the staged raid and the untargeted-garrison calculated damage from full hull footprints; update the preview card to a `120x80M` reference hull.
+- Reference-hull hit rates (per 100 shells, FCR off): 8.7 at 50 km stationary, 2.4 at 100 km stationary, 66.9 at 5 km stationary, 5.1 at 50 km/h and 2.3 at 100 km/h at 50 km.
+
 # 0.4.43
 
 - Replace the direct 1000-shell city denial effect with an `hf_events` pack trigger (`shelling_retaliation`). The target city now plays one weighted-random file-driven denial event on landing before any native city event, then resumes the native city event selected for that landing.

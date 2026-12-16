@@ -23,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    estimate, is_ship,
+    airborne, estimate, is_ship,
     presentation::{self, approach_offset, Frame, GroundMisses, Hull, Point},
     shell, strike, Depth, ESCADRA_CLASS, ESCADRA_READ_SPAN, NODE_CODE,
 };
@@ -128,17 +128,11 @@ const FLIGHT_JITTER_SECONDS: f64 = 0.05;
 /// Repeating salvo-size rhythm: single ranging round, followed by heavy overlapping battery volleys.
 const SALVO_PATTERN: [u8; 7] = [1, 4, 6, 3, 7, 5, 6];
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Bombardment {
-    pub rounds: u32,
-    /// Firing distance in kilometres; the per-ship hit chance is resolved from it and the hulls.
-    pub distance_km: f32,
-    /// Fire-control multiplier fixed by the map order. The tactical raid reuses it so the visible
-    /// shell count matches the preview.
-    pub hit_multiplier: f64,
-    /// Firing fleet speed in km/h fixed by the map order; the tactical raid uses the same speed
-    /// accuracy factor as the preview.
-    pub speed_kmh: f64,
+    /// One launch-time accuracy snapshot per round that left the barrel. The tactical raid
+    /// resolves the real per-ship shell count from these in launch order.
+    pub shots: Vec<estimate::RoundShot>,
     pub seed: u64,
     /// Horizontal incoming side from the firing fleet's strategic bearing (-1.0 = left, +1.0 = right).
     pub incoming_direction: f32,
@@ -150,6 +144,38 @@ pub(super) struct Bombardment {
     /// calculated damage instead of real shells. The Shipworks test leaves its borrowed fleets
     /// alone.
     pub campaign: bool,
+}
+
+impl Bombardment {
+    fn rounds(&self) -> u32 {
+        u32::try_from(self.shots.len()).unwrap_or(u32::MAX)
+    }
+}
+
+/// Compact summary of the per-round launch snapshots for logs.
+fn shot_summary(shots: &[estimate::RoundShot]) -> String {
+    let mut distance_min = f32::INFINITY;
+    let mut distance_max = f32::NEG_INFINITY;
+    let mut speed_min = f64::INFINITY;
+    let mut speed_max = f64::NEG_INFINITY;
+    let mut fcr = 0usize;
+    let mut airborne = 0usize;
+    for shot in shots {
+        distance_min = distance_min.min(shot.distance_km);
+        distance_max = distance_max.max(shot.distance_km);
+        speed_min = speed_min.min(shot.speed_kmh);
+        speed_max = speed_max.max(shot.speed_kmh);
+        if shot.hit_multiplier > 1.0 {
+            fcr += 1;
+        }
+        if shot.target_airborne {
+            airborne += 1;
+        }
+    }
+    format!(
+        "{distance_min:.0}-{distance_max:.0} km, {speed_min:.1}-{speed_max:.1} km/h, {fcr}/{} FCR-locked, {airborne} airborne-state",
+        shots.len()
+    )
 }
 
 /// Cosmetic ground rounds for one barrage: the misses, compressed into a short scene without
@@ -190,9 +216,9 @@ struct Raid {
     fleet_ids: Vec<i64>,
     /// Identities of the defenders this raid actually targets with real shells.
     targeted_ids: Vec<i64>,
-    /// Hull sizes (metres) of the staged defenders, kept so calculated damage for untargeted
-    /// garrison ships shares one combined `shells_on_ships` roll across the whole garrison.
-    staged_sizes: Vec<f32>,
+    /// Hull footprints of the staged defenders, kept so calculated damage for untargeted garrison
+    /// ships shares one combined `shells_on_ships` roll across the whole garrison.
+    staged_sizes: Vec<estimate::Footprint>,
     /// Defender creature pointers, borrowed for this raid only and revalidated before each use.
     defenders: Vec<usize>,
     /// The defenders' hulls as captured at setup, for the cosmetic depth offsets.
@@ -231,6 +257,12 @@ struct Raid {
     overlay: Option<usize>,
     flights: Vec<Flight>,
     frame: Option<Frame>,
+    /// Campaign raid whose staged garrison is airborne; enables defender flight and the random
+    /// pass-down backdrop barrage.
+    airborne: bool,
+    background: Vec<presentation::BackgroundShell>,
+    next_background_at: f64,
+    background_burst_left: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -252,6 +284,10 @@ static KILL_SUPPRESSION_UNTIL: AtomicU64 = AtomicU64::new(0);
 static SUPPRESSED_KILL_CUES: AtomicU32 = AtomicU32::new(0);
 static LAST_KILL_LOG: AtomicU64 = AtomicU64::new(0);
 static SHELL_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Campaign shelling raid whose staged garrison is considered airborne by the native deployment
+/// predicate (including an alarmed garrison still at altitude 0). Read by the spawner hook at
+/// `0x1402d4699` while the raid is loading; Shipworks test raids leave it false.
+static RAID_AIRBORNE: AtomicBool = AtomicBool::new(false);
 
 impl Raid {
     fn roll(&mut self) -> u32 {
@@ -322,7 +358,7 @@ impl Raid {
 
 enum State {
     Idle,
-    Loading(Bombardment, Vec<i64>),
+    Loading(Bombardment, Vec<i64>, bool),
     Active(Box<Raid>),
 }
 
@@ -338,6 +374,14 @@ fn track_shell_body(body: usize) {
     if let Ok(mut bodies) = RAID_SHELL_BODIES.lock() {
         if !bodies.contains(&body) && bodies.len() < MAX_REAL_SHELLS as usize {
             bodies.push(body);
+        }
+    }
+}
+
+pub(super) fn untrack_shell_body(body: usize) {
+    if let Ok(mut bodies) = RAID_SHELL_BODIES.try_lock() {
+        if let Some(index) = bodies.iter().position(|&tracked| tracked == body) {
+            bodies.swap_remove(index);
         }
     }
 }
@@ -397,11 +441,11 @@ unsafe fn start_inner(
     check_pending: bool,
     expand_compact: bool,
 ) -> bool {
-    if fleets.is_empty() || volume.rounds == 0 {
+    if fleets.is_empty() || volume.shots.is_empty() {
         log::info!(
             "CCU: shelling raid not started: fleets={}, rounds={}",
             fleets.len(),
-            volume.rounds
+            volume.shots.len()
         );
         return false;
     }
@@ -437,6 +481,13 @@ unsafe fn start_inner(
         log::warn!("CCU: shelling raid not started: {reason}");
         return false;
     }
+    RAID_AIRBORNE.store(false, Ordering::Relaxed);
+    // Campaign shelling: an alarmed garrison can be considered airborne while still at its city
+    // (altitude 0, m_unready 0). The native Missile.seria spawner checks altitude only, so force
+    // its airborne branch for this raid; Shipworks test raids keep native placement.
+    let spawn_airborne =
+        expand_compact && fleets.iter().any(|&fleet| strike::fleet_airborne(fleet));
+    let rounds = volume.rounds();
     {
         let Ok(mut raid) = RAID.lock() else {
             return false;
@@ -450,7 +501,8 @@ unsafe fn start_inner(
             .map(|&fleet| read::<i64>(fleet + offset_of!(Node, id)))
             .collect();
         clear_shell_bodies();
-        *raid = State::Loading(volume, fleet_ids);
+        RAID_AIRBORNE.store(spawn_airborne, Ordering::Relaxed);
+        *raid = State::Loading(volume, fleet_ids, spawn_airborne);
     }
     let clear: unsafe extern "C" fn(usize) = std::mem::transmute(LINK_VEC_CLEAR);
     let load: unsafe extern "C" fn(*const i8, u8, u8) = std::mem::transmute(LOAD_LEVEL);
@@ -462,9 +514,7 @@ unsafe fn start_inner(
         push_link(SIDE_A, fleet);
     }
     log::info!(
-        "CCU: shelling raid loading: {} rounds at {:.0} km; {} defender fleets",
-        volume.rounds,
-        volume.distance_km,
+        "CCU: shelling raid loading: {rounds} rounds; {} defender fleets; airborne spawn: {spawn_airborne}",
         fleets.len(),
     );
     load(c"Missile.seria".as_ptr(), 0, 0);
@@ -505,6 +555,8 @@ pub(super) fn reset_abandoned_on_map() {
     }
     *state = State::Idle;
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
+    RAID_AIRBORNE.store(false, Ordering::Relaxed);
+    airborne::stop();
     clear_shell_bodies();
     log::info!(
         "CCU: discarded stale shelling raid state after leaving the raid without native return"
@@ -580,6 +632,20 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .map_err(|err| err.to_string())?;
 
     // Use the battle renderer, not the player/ally HUD branch (which can be absent in a raid).
+    // SCR_MISSILE_SpawnDefenders computes its airborne flag R13B at 0x1402d4684..0x1402d469e from
+    // the first side-A fleet's altitude (+0x168) only. Replace the altitude-zero branch
+    // (`XOR R13B,R13B; JMP 0x1402d46a1`, 5 bytes) so a campaign shelling raid whose garrison is
+    // airborne by the native deployment predicate (including alerted/unready==0 while still at
+    // altitude 0) takes the airborne path. ACES's optional override remains downstream at
+    // 0x1402d46a1 and receives the resulting R13B.
+    let mut airborne = Trampoline::new();
+    airborne.preserved_call(raid_airborne as *const (), &[], &[], ReturnType::Rax);
+    airborne.bytes(&[0x41, 0x88, 0xc5]); // mov r13b, al
+    airborne.absolute_jump(0x1_402d_46a1);
+    session
+        .detour_trampoline(0x1_402d_4699, 5, airborne)
+        .map_err(|err| err.to_string())?;
+
     let mut camera = Trampoline::new();
     camera.absolute_call(render_battle as *const ());
     camera.relative_jump(BATTLE_RENDER_CALL + 5);
@@ -627,6 +693,7 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
         .detour_trampoline(0x1_4028_712f, 9, bounds_kill)
         .map_err(|err| err.to_string())?;
 
+    airborne::install(session)?;
     presentation::install(session)
 }
 
@@ -639,6 +706,12 @@ extern "C" fn is_raid() -> bool {
     RAID.lock().is_ok_and(|raid| !matches!(*raid, State::Idle))
 }
 
+/// Native defender-spawner override at 0x1402d4699: returns whether the loading shelling raid
+/// should take the airborne placement/gear branch when the fleet's altitude is zero.
+extern "C" fn raid_airborne() -> u8 {
+    u8::from(RAID_AIRBORNE.load(Ordering::Relaxed) && is_loading())
+}
+
 unsafe extern "C" fn after_setup() -> u8 {
     let Ok(mut state) = RAID.lock() else {
         return 0;
@@ -646,7 +719,9 @@ unsafe extern "C" fn after_setup() -> u8 {
     if !matches!(*state, State::Loading(..)) {
         return 0;
     }
-    let State::Loading(volume, fleet_ids) = std::mem::replace(&mut *state, State::Idle) else {
+    RAID_AIRBORNE.store(false, Ordering::Relaxed);
+    let State::Loading(volume, fleet_ids, airborne) = std::mem::replace(&mut *state, State::Idle)
+    else {
         return 0;
     };
     let now = read::<f64>(CLOCK);
@@ -654,18 +729,11 @@ unsafe extern "C" fn after_setup() -> u8 {
     let defenders = defenders(volume.target_side);
     let captured: Vec<Option<Hull>> = defenders.iter().map(|&ship| hull(ship)).collect();
     // A defender whose bounds cannot be read takes no shells; the others keep their own chances.
-    let sizes: Vec<f32> = captured
+    let footprints: Vec<estimate::Footprint> = captured
         .iter()
-        .map(|hull| hull.map_or(0.0, Hull::size_m))
+        .map(|hull| hull.map_or(estimate::Footprint::default(), Hull::footprint_m))
         .collect();
-    let mut shells = estimate::shells_on_ships(
-        volume.seed,
-        volume.rounds,
-        volume.distance_km,
-        &sizes,
-        volume.hit_multiplier,
-        volume.speed_kmh,
-    );
+    let mut shells = estimate::shells_on_ships(volume.seed, &volume.shots, &footprints);
     let resolved: u32 = shells.iter().sum();
     if resolved > MAX_REAL_SHELLS {
         for count in &mut shells {
@@ -677,26 +745,42 @@ unsafe extern "C" fn after_setup() -> u8 {
         );
     }
     let planned: u32 = shells.iter().sum();
-    let ground_left = ground_rounds(volume.rounds, planned);
+    let ground_left = ground_rounds(volume.rounds(), planned);
     let hulls: Vec<Hull> = captured.into_iter().flatten().collect();
-    let (frame, ground_spots) = Frame::capture(&hulls, ground_left)
+    let frame_margin = if airborne {
+        airborne::FRAME_MARGIN_X
+    } else {
+        0.0
+    };
+    let (frame, ground_spots) = Frame::capture(&hulls, ground_left, frame_margin)
         .map_or((None, GroundMisses::default()), |(frame, spots)| {
             (Some(frame), spots)
         });
+    if airborne {
+        presentation::clear_view_bounds();
+        let anchors: Vec<(usize, Point)> = defenders
+            .iter()
+            .filter_map(|&ship| center(ship).map(|anchor| (ship, anchor)))
+            .collect();
+        airborne::start(&anchors, volume.seed, now);
+    }
     log_defender_roster("before the barrage");
     // Real damage lands from here on, so the campaign records must survive the native return.
     for &ship in &defenders {
         strike::preserve_garrison_damage(ship);
     }
+    let footprint_labels: Vec<String> = footprints
+        .iter()
+        .map(|fp| format!("{:.1}x{:.1}", fp.width_m, fp.height_m))
+        .collect();
     log::info!(
-        "CCU: shelling barrage plan: {} rounds at {:.0} km (fire control x{:.2}, {:.1} km/h), {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull sizes {sizes:?} m",
-        volume.rounds,
-        volume.distance_km,
-        volume.hit_multiplier,
-        volume.speed_kmh,
+        "CCU: shelling barrage plan: {} rounds ({}), {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull footprints [{labels}] m",
+        volume.rounds(),
+        shot_summary(&volume.shots),
         planned,
         defenders.len(),
         ground_left,
+        labels = footprint_labels.join(", "),
     );
     let targeted_ids: Vec<i64> = defenders
         .iter()
@@ -704,13 +788,15 @@ unsafe extern "C" fn after_setup() -> u8 {
         .collect();
     for (index, &ship) in defenders.iter().enumerate() {
         log::info!(
-            "CCU: shelling defender plan: ship {} at {ship:#x}, hull {:.1} m, {} real shells",
+            "CCU: shelling defender plan: ship {} at {ship:#x}, hull {:.1}x{:.1} m, {} real shells",
             targeted_ids[index],
-            sizes[index],
+            footprints[index].width_m,
+            footprints[index].height_m,
             shells[index],
         );
     }
     let defender_count = shells.len();
+    let random = volume.seed.rotate_right(23).max(1);
     *state = State::Active(Box::new(Raid {
         incoming_direction: if volume.incoming_direction < 0.0 {
             -1.0
@@ -720,7 +806,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         volume,
         fleet_ids,
         targeted_ids,
-        staged_sizes: sizes,
+        staged_sizes: footprints,
         defenders,
         hulls,
         shells,
@@ -741,7 +827,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         ground_left,
         ground_scheduled: 0,
         intensity: ground_left as f32 / MAX_GROUND_ROUNDS as f32,
-        random: volume.seed.rotate_right(23).max(1),
+        random,
         next_at: f64::INFINITY,
         next_real_at: f64::NEG_INFINITY,
         time: now,
@@ -750,6 +836,10 @@ unsafe extern "C" fn after_setup() -> u8 {
         overlay: None,
         flights: Vec::with_capacity(MAX_IN_FLIGHT),
         frame,
+        airborne,
+        background: Vec::new(),
+        next_background_at: f64::INFINITY,
+        background_burst_left: 0,
     }));
     // Every raid reports its own end condition from its first tick.
     RAID_DIAG_AT.store(now.to_bits(), Ordering::Relaxed);
@@ -964,8 +1054,11 @@ unsafe extern "C" fn tick() -> u8 {
             force_at,
             start_alpha,
         }) => {
-            let overlay = RAID.lock().ok().and_then(|state| match &*state {
-                State::Active(raid) => raid.overlay,
+            let overlay = RAID.lock().ok().and_then(|mut state| match &mut *state {
+                State::Active(raid) => {
+                    raid.time = now;
+                    raid.overlay
+                }
                 _ => None,
             });
             if handle_blackout_fade(overlay, now, started, force_at, start_alpha) {
@@ -984,6 +1077,7 @@ unsafe extern "C" fn tick() -> u8 {
         }
         None => {
             if barrage_tick(now) == 0 {
+                airborne::stop();
                 if let Ok(mut state) = RAID.lock() {
                     if let State::Active(raid) = &mut *state {
                         // SAFETY: the native raid scene still owns the GUI root.
@@ -1086,6 +1180,10 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         return 0;
     };
     raid.time = now;
+    if raid.airborne {
+        airborne::tick(now);
+        tick_background_shells(raid, now);
+    }
     if let Some(finish) = raid.finish_at {
         return u8::from(now < finish);
     }
@@ -1117,6 +1215,11 @@ unsafe fn barrage_tick(now: f64) -> u8 {
             });
         }
         raid.next_at = impact_at;
+        if raid.airborne {
+            // Same opening rule as the ground/real barrage: the whistling warning
+            // round lands first, then the backdrop barrage follows.
+            raid.next_background_at = impact_at;
+        }
     }
     let mut landed = [None; MAX_IN_FLIGHT];
     let mut slots = landed.iter_mut();
@@ -1175,6 +1278,63 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         }
     }
     1
+}
+
+/// Spawn and expire the airborne raid's non-interactive pass-down backdrop shells. Each shell gets
+/// a fresh random screen lane, depth, speed and slight lateral drift; bursts are stochastic, and
+/// nothing targets terrain or triggers an impact.
+fn tick_background_shells(raid: &mut Raid, now: f64) {
+    raid.background.retain(|shell| now < shell.lands_at);
+    if raid.real_shells_left() == 0 && raid.ground_left == 0 {
+        return;
+    }
+    let Some([left, right, top, bottom]) = presentation::view_bounds_world() else {
+        return;
+    };
+    if !(right > left && bottom > top) {
+        return;
+    }
+    // Every backdrop shell follows the barrage's one attack angle and speed; only its screen
+    // position, above/below overshoot and visual depth vary.
+    let [offset_x, offset_y] = approach_offset(raid.incoming_direction);
+    if offset_y >= 0.0 {
+        return;
+    }
+    let slope = offset_x / offset_y;
+    while now >= raid.next_background_at
+        && raid.background.len() < presentation::MAX_BACKGROUND_SHELLS
+    {
+        let perspective_roll = raid.sample() as f32;
+        let perspective = 0.35 + 1.45 * perspective_roll.powf(1.8);
+        let x_fraction = -0.05 + 1.10 * (raid.sample() as f32);
+        let x_at_top = left + (right - left) * x_fraction;
+        let drop = bottom - top;
+        let start_rise = 80.0 + 240.0 * (raid.sample() as f32) + drop * 0.04;
+        let end_fall = 60.0 + 240.0 * (raid.sample() as f32) + drop * 0.04;
+        let y_start = top - start_rise;
+        let y_end = bottom + end_fall;
+        let x_start = x_at_top + slope * (y_start - top);
+        let x_end = x_at_top + slope * (y_end - top);
+        let path_length = f64::from((x_end - x_start).hypot(y_end - y_start));
+        let fired_at = now;
+        let lands_at = now + (path_length / SHELL_MAX_SPEED).max(0.01);
+        raid.background.push(presentation::BackgroundShell {
+            from: [x_start, y_start],
+            to: [x_end, y_end],
+            fired_at,
+            lands_at,
+            perspective,
+        });
+        if raid.background_burst_left > 0 {
+            raid.background_burst_left -= 1;
+            raid.next_background_at = now + 0.015 + 0.030 * (raid.sample());
+        } else if raid.sample() < 0.20 {
+            raid.background_burst_left = 2 + (raid.roll() % 5);
+            raid.next_background_at = now + 0.018 + 0.030 * (raid.sample());
+        } else {
+            raid.next_background_at = now + 0.05 + 0.11 * (raid.sample());
+        }
+    }
 }
 
 /// Schedule the next round of the barrage: a real shell or a cosmetic ground miss.
@@ -1315,7 +1475,9 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
         }
         return false;
     }
-    let (position, radius) = points[raid.roll() as usize % points.len()];
+    let picked = points[raid.roll() as usize % points.len()];
+    let position = picked.position;
+    let radius = picked.radius;
     let jitter = [
         (raid.sample() as f32 - 0.5) * radius * AIM_JITTER_SHARE,
         (raid.sample() as f32 - 0.5) * radius * AIM_JITTER_SHARE,
@@ -1351,6 +1513,21 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> bool {
         return false;
     };
     track_shell_body(body);
+    if raid.airborne {
+        let hull_center = center(ship).unwrap_or(position);
+        let fallback_offset = [target[0] - hull_center[0], target[1] - hull_center[1]];
+        let impact_at = now + flight;
+        airborne::track_shell(
+            body,
+            ship,
+            picked.part,
+            jitter,
+            fallback_offset,
+            target,
+            impact_at,
+        );
+        airborne::jink(ship, now, raid.incoming_direction);
+    }
     raid.spawned_shells += 1;
     raid.last_landing = Some(now + flight);
     true
@@ -1410,6 +1587,8 @@ extern "C" fn after_teardown() {
         KILL_SUPPRESSION_UNTIL.store((now + KILL_RADIO_TAIL_SECONDS).to_bits(), Ordering::Relaxed);
     }
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
+    RAID_AIRBORNE.store(false, Ordering::Relaxed);
+    airborne::stop();
     clear_shell_bodies();
     let suppressed = SUPPRESSED_KILL_CUES.load(Ordering::Relaxed);
     let raid = RAID
@@ -1470,11 +1649,12 @@ unsafe fn plausible_fleet(fleet: usize) -> bool {
         && read::<u16>(fleet + NODE_CODE) == ESCADRA_CLASS
 }
 
-/// The ship size the hit model uses: its longer bounding-box side, as `CalculateStats` stores it.
+/// The ship footprint the hit model uses: its full bounding-box width and height, as
+/// `CalculateStats` stores them.
 ///
 /// # Safety
 /// `ship` is a live campaign Creature on the game thread.
-unsafe fn campaign_hull_size_m(ship: usize) -> f32 {
+unsafe fn campaign_footprint_m(ship: usize) -> estimate::Footprint {
     let extent = |offset: usize| {
         let value: f32 = read(ship + offset);
         if value.is_finite() && value > 0.0 {
@@ -1483,10 +1663,11 @@ unsafe fn campaign_hull_size_m(ship: usize) -> f32 {
             0.0
         }
     };
-    extent(CREATURE_BOUNDS_WIDTH)
-        .max(extent(CREATURE_BOUNDS_HEIGHT))
-        .max(0.0)
-        * estimate::METRES_PER_WORLD_UNIT
+    let scale = estimate::METRES_PER_WORLD_UNIT;
+    estimate::Footprint {
+        width_m: extent(CREATURE_BOUNDS_WIDTH) * scale,
+        height_m: extent(CREATURE_BOUNDS_HEIGHT) * scale,
+    }
 }
 
 /// Apply the earlier revisions' calculated HE damage to every garrison ship the raid left alone.
@@ -1503,24 +1684,18 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
         log::info!("CCU: shelling calculated damage: every garrison ship was in the raid");
         return;
     }
-    let sizes: Vec<f32> = ships
+    let footprints: Vec<estimate::Footprint> = ships
         .iter()
-        .map(|&ship| campaign_hull_size_m(ship))
+        .map(|&ship| campaign_footprint_m(ship))
         .collect();
     // Roll once over the whole garrison (staged + untargeted) so untargeted ships share the same
     // dispersion pool and cap rather than receiving an independent full-barrage roll.
     let staged_count = raid.staged_sizes.len();
-    let mut combined_sizes = Vec::with_capacity(staged_count + sizes.len());
-    combined_sizes.extend_from_slice(&raid.staged_sizes);
-    combined_sizes.extend_from_slice(&sizes);
-    let mut combined_counts = estimate::shells_on_ships(
-        raid.volume.seed,
-        raid.volume.rounds,
-        raid.volume.distance_km,
-        &combined_sizes,
-        raid.volume.hit_multiplier,
-        raid.volume.speed_kmh,
-    );
+    let mut combined_footprints = Vec::with_capacity(staged_count + footprints.len());
+    combined_footprints.extend_from_slice(&raid.staged_sizes);
+    combined_footprints.extend_from_slice(&footprints);
+    let mut combined_counts =
+        estimate::shells_on_ships(raid.volume.seed, &raid.volume.shots, &combined_footprints);
     let resolved: u32 = combined_counts.iter().sum();
     if resolved > MAX_REAL_SHELLS {
         for count in &mut combined_counts {
@@ -1532,13 +1707,18 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
         );
     }
     let counts = &combined_counts[staged_count..];
+    let footprint_labels: Vec<String> = footprints
+        .iter()
+        .map(|fp| format!("{:.1}x{:.1}", fp.width_m, fp.height_m))
+        .collect();
     log::info!(
-        "CCU: shelling calculated damage: {} garrison ships were not in the raid, hull sizes {sizes:?} m, resolved shells {counts:?}",
+        "CCU: shelling calculated damage: {} garrison ships were not in the raid, hull footprints [{}] m, resolved shells {counts:?}",
         ships.len(),
+        footprint_labels.join(", "),
     );
-    for (&ship, (&size, &count)) in ships.iter().zip(sizes.iter().zip(counts)) {
+    for (&ship, (&footprint, &count)) in ships.iter().zip(footprints.iter().zip(counts)) {
         let id = read::<i64>(ship + offset_of!(Node, id));
-        if size <= 0.0 {
+        if !footprint.has_area() {
             log::warn!(
                 "CCU: shelling calculated damage: ship {id} has no hull bounds; no shells resolved"
             );
@@ -1563,7 +1743,9 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
         }
         let (planned, changed, removed) = damage.commit();
         log::info!(
-            "CCU: shelling calculated damage: ship {id}, hull {size:.1} m, layout {extent_x:.1}x{extent_y:.1}, {count} shells, {hits} hits simulated, {destroyed} parts destroyed, {hull_hp_lost:.0} hull HP lost, {changed}/{planned} part HP written, {removed} parts removed",
+            "CCU: shelling calculated damage: ship {id}, hull {:.1}x{:.1} m, layout {extent_x:.1}x{extent_y:.1}, {count} shells, {hits} hits simulated, {destroyed} parts destroyed, {hull_hp_lost:.0} hull HP lost, {changed}/{planned} part HP written, {removed} parts removed",
+            footprint.width_m,
+            footprint.height_m,
         );
     }
 }
@@ -1594,10 +1776,16 @@ unsafe extern "C" fn draw_tracer() {
     let direction = raid.incoming_direction;
     let mut slots = raid.flights.iter().copied();
     let flights: [Option<Flight>; MAX_IN_FLIGHT] = std::array::from_fn(|_| slots.next());
+    let mut background_slots = raid.background.iter().copied();
+    let background: [Option<presentation::BackgroundShell>; presentation::MAX_BACKGROUND_SHELLS] =
+        std::array::from_fn(|_| background_slots.next());
     drop(state);
     let Some(sky) = presentation::SkyEntry::capture() else {
         return;
     };
+    for shell in background.into_iter().flatten() {
+        sky.background_tracer(shell, time);
+    }
     for flight in flights.into_iter().flatten() {
         let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
         if fraction.is_finite() && flight.point.iter().all(|n| n.is_finite()) {

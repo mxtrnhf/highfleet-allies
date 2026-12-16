@@ -22,6 +22,14 @@ use super::{
 };
 
 const ESCADRA_ROLE: usize = 0x3a8;
+/// Current strategic-map altitude in metres (`Mark + 0x168`). Vanilla landing zeroes it.
+/// See `hf_notes/docs/findings/strategy/fleet-altitude-and-detection.md`.
+const ESCADRA_ALTITUDE: usize = 0x168;
+/// `Mark::m_unready` (`0x188`): drains to zero while the fleet is alerted/alarmed and refills while
+/// quiet. Native defender deployment (`Battle_DeployFromReserve` `0x1402d24af` and
+/// `BattleSpawner_SpawnShips` `0x1402d1be1`) treats `altitude == 0 && unready == 0` as airborne,
+/// so an alarmed garrison still at its city still counts as airborne.
+const ESCADRA_UNREADY: usize = 0x188;
 // Serialized as `canBeUnloaded` by Escadra_RegisterProperties at 0x14010085b.
 const ESCADRA_CAN_BE_UNLOADED: usize = 0x52c;
 // Creature's resolved Escadra pointer: extraction reads it directly at 0x14020f3d3.
@@ -237,6 +245,14 @@ pub(super) unsafe fn creature_parts(ship: usize) -> Vec<usize> {
     result
 }
 
+/// One live module a shell can be aimed at.
+#[derive(Clone, Copy)]
+pub(super) struct AimPoint {
+    pub(super) part: usize,
+    pub(super) position: Point,
+    pub(super) radius: f32,
+}
+
 /// Live modules of `ship` a shell can be aimed at, with their world position and native radius.
 ///
 /// Containers and temporary antenna links are skipped: they are neither real modules nor useful
@@ -244,7 +260,7 @@ pub(super) unsafe fn creature_parts(ship: usize) -> Vec<usize> {
 ///
 /// # Safety
 /// `ship` is a live tactical Creature on the game thread.
-pub(super) unsafe fn aim_points(ship: usize) -> Vec<(Point, f32)> {
+pub(super) unsafe fn aim_points(ship: usize) -> Vec<AimPoint> {
     creature_parts(ship)
         .into_iter()
         .filter(|&part| is_targetable_module(ship, part))
@@ -257,10 +273,25 @@ pub(super) unsafe fn aim_points(ship: usize) -> Vec<(Point, f32)> {
             } else {
                 1.0
             };
-            Some((position, radius))
+            Some(AimPoint {
+                part,
+                position,
+                radius,
+            })
         })
         .take(MAX_AIM_POINTS)
         .collect()
+}
+
+/// Revalidate one aimed module against its owner and return its live world position.
+///
+/// # Safety
+/// `ship` was a live tactical Creature in this raid; `part` is revalidated before any transform.
+pub(super) unsafe fn live_part_position(ship: usize, part: usize) -> Option<Point> {
+    if !is_targetable_module(ship, part) || !crate::native::live_ship(ship) {
+        return None;
+    }
+    part_position(part)
 }
 
 /// Target persistent modules regardless of role, linkage or depth.
@@ -295,6 +326,71 @@ unsafe fn part_position(part: usize) -> Option<Point> {
         .then_some(position)
 }
 
+const GARRISON_READ_SPAN: usize = if ESCADRA_READ_SPAN > ESCADRA_ROLE + size_of::<i32>() {
+    ESCADRA_READ_SPAN
+} else {
+    ESCADRA_ROLE + size_of::<i32>()
+};
+
+/// Whether `fleet` is a live hostile role-2 garrison inside `city`'s radius.
+unsafe fn hostile_garrison_at(fleet: usize, city: [f32; 2]) -> bool {
+    if !plausible(fleet)
+        || !readable_span(
+            fleet,
+            GARRISON_READ_SPAN.max(ESCADRA_ALTITUDE + size_of::<f32>()),
+        )
+        || read::<u16>(fleet + NODE_CODE) != ESCADRA_CLASS
+        || read::<i32>(fleet + ESCADRA_ROLE) != GARRISON_ROLE
+    {
+        return false;
+    }
+    let position: [f32; 2] = read(fleet + MAP_POSITION);
+    if !position.iter().all(|coordinate| coordinate.is_finite())
+        || (position[0] - city[0]).hypot(position[1] - city[1]) > CITY_RADIUS
+    {
+        return false;
+    }
+    let side = side_of(fleet);
+    side.is_finite() && side < 0.0
+}
+
+/// Whether `fleet` is airborne in the same sense the native defender deployers use: non-zero
+/// altitude (`+0x168`) or zero `m_unready` (`+0x188`), which is the alarmed-ready state of a
+/// garrison still parked at the city.
+///
+/// # Safety
+/// Game-thread callback; `fleet` must be a pointer obtained from the live profile roster.
+pub(super) unsafe fn fleet_airborne(fleet: usize) -> bool {
+    if !plausible(fleet) || !readable_span(fleet, ESCADRA_UNREADY + size_of::<f32>()) {
+        return false;
+    }
+    let altitude: f32 = read(fleet + ESCADRA_ALTITUDE);
+    let unready: f32 = read(fleet + ESCADRA_UNREADY);
+    // Match the native UCOMISS tests: any non-zero altitude (NaN included) is airborne;
+    // at altitude zero, unready == 0 is the airborne branch and non-zero/NaN is grounded.
+    altitude != 0.0 || unready == 0.0
+}
+
+/// Whether any hostile garrison fleet at `city` is airborne in the same sense the native
+/// defender deployers use: non-zero altitude (`+0x168`) or zero `m_unready` (`+0x188`), which
+/// is the alarmed-ready state of a garrison still parked at the city. A vanished garrison
+/// (removed after the raid) reads as not airborne.
+///
+/// # Safety
+/// Game-thread strategic-map callback; every fleet pointer is revalidated before reads.
+pub(super) unsafe fn garrison_airborne(city: [f32; 2]) -> bool {
+    let Some(slots) = campaign_fleet_slots() else {
+        return false;
+    };
+    for slot in slots.step_by(size_of::<usize>()) {
+        let fleet: usize = read(slot);
+        if hostile_garrison_at(fleet, city) && fleet_airborne(fleet) {
+            return true;
+        }
+    }
+    false
+}
+
 /// Borrowed hostile garrison fleets docked at `city`. Use only in the map
 /// callback that obtained them; native side links own the transition.
 pub(super) unsafe fn garrison_fleets(city: [f32; 2]) -> Vec<usize> {
@@ -304,24 +400,7 @@ pub(super) unsafe fn garrison_fleets(city: [f32; 2]) -> Vec<usize> {
     };
     for fleet in slots.step_by(size_of::<usize>()) {
         let fleet: usize = read(fleet);
-        if !plausible(fleet)
-            || !readable_span(
-                fleet,
-                ESCADRA_READ_SPAN.max(ESCADRA_ROLE + size_of::<i32>()),
-            )
-            || read::<u16>(fleet + NODE_CODE) != ESCADRA_CLASS
-            || read::<i32>(fleet + ESCADRA_ROLE) != GARRISON_ROLE
-        {
-            continue;
-        }
-        let position: [f32; 2] = read(fleet + MAP_POSITION);
-        if !position.iter().all(|coordinate| coordinate.is_finite())
-            || (position[0] - city[0]).hypot(position[1] - city[1]) > CITY_RADIUS
-        {
-            continue;
-        }
-        let side = side_of(fleet);
-        if !side.is_finite() || side >= 0.0 {
+        if !hostile_garrison_at(fleet, city) {
             continue;
         }
         if fleets.len() >= MAX_GARRISON_FLEETS {

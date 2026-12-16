@@ -35,10 +35,12 @@ all times while a target is selected; when the target is out of range, the
 fleet's map speed is at or above **100 km/h**, or no valid round plan exists,
 pulling does nothing at all—no firing, notice or retract—and releasing returns the handle normally. The rope's joints are drawn as short alternating segments and the chain reels
 back up under the panel when the selection is cancelled or the barrage starts. While the
-previewed fleet is at or above the limit, the strategic map shows a blinking
-red `СБРОСЬ СКОРОСТЬ` centered above the target card in the game's `vcr_16`
-CP1251 font, even before firing. Target and round selection still work while
-moving. The lanyard press and release are swallowed at `Input_PushEvent`
+previewed fleet is at or above the limit while the selected target is within
+100 km, the target card's `EST.HIT` line turns into a blinking red
+`СЛИШКОМ БЫСТРО` in the card's `vcr_14` CP1251 font, even before firing. When
+the selected target is outside 100 km the card shows a steady yellow `ВНЕ РАДИУСА`
+(`0xFFE9D329`) instead and the speed warning is not armed. Target and round selection still
+work while moving. The lanyard press and release are swallowed at `Input_PushEvent`
 (`0x140173910`) so they never start a map click or drag underneath. Pulling the
 lanyard fires the barrage immediately; pulling the lanyard immediately injects a
 heavy-impact shake modelled on native missile/nuke strikes: a random-direction
@@ -57,41 +59,57 @@ tactical crew/perk modifiers. The range is a flat **100 km**; altitude no
 longer extends it. ETA is the first round's flight time at a fixed
 strategic speed of 1 km/s (five seconds minimum). It depends only on the
 distance when the fire order is issued, not on the firing window or battery
-size. Subsequent fleet movement changes tracer origins, not the barrage's
-arrival schedule or hit odds.
+size. Subsequent fleet movement changes tracer origins and the live accuracy
+of rounds launched later, not the map plan's arrival schedule.
 
 ## Hit model
 
-One shell's chance of landing on a ship is proportional to the ship's size in
-metres, inversely proportional to the firing distance in kilometres, and reduced
-by the firing fleet's speed. This is a **balance proposal**, not measured
-ballistics:
+Shells land in a 2D dispersion pattern whose radius grows with firing distance
+and the firing fleet's speed; one shell's chance of landing on a ship is the
+probability that the pattern falls inside the target hull's footprint. This is
+a **balance proposal**, not measured ballistics:
 
 ```latex
-p = \min\left(1,\; 0.01 \cdot M \cdot \frac{4}{V} \cdot \frac{L}{D}\right)
+\sigma = \frac{1}{M} \sqrt{\sigma_{\text{base}}^2 + (k_D \cdot D)^2 + (k_V \cdot V)^2}
 ```
 
-`L` is the target hull's longer bounding-box side in metres, `D` the firing
-distance in kilometres, `V` the firing fleet's map speed in km/h clamped to
-`1..=100` (so stationary counts as 1 km/h and the speed factor is `4 / V`), and
-`M` the fire-control multiplier. One world unit is treated as one metre: the
-game never shows a length in metres, and 1 unit ≈ 1 m is the scale that makes
-world gravity (9.82 u/s²) and the ships' airspeeds physical. With the current
-coefficient a stationary 120 m hull takes about 4.8 shells per 100 rounds at
-100 km, 9.6 at 50 km and 48 at 10 km, and the chance saturates at about 4.8 km;
-at 50 km/h those values are 0.096, 0.192 and 0.96. A 264 m hull takes about 21.1
-shells per 100 rounds at 50 km and a 50 m hull about 4 when stationary. The
-firing speed is fixed when the fire order is issued, like the distance and fire
-control; later fleet movement only changes tracer origins.
+```latex
+p = 1 - \exp\left(-\frac{W \cdot H}{2 \pi \sigma^2}\right)
+```
 
-The fleet's ground radar sets `M`. It is `1` normally and `1.25` when the firing
-fleet has a working fire-control radar (`teleTracking` above zero), the radar is
-on, ground mode is set, the target city is inside the FCR tracking range, and
-the city is inside the selected sector when sector mode is active. A pure radio
-radar gives detection but no tracking, so it does not earn the bonus. The preview
-marks a bonus with `| FCR`; the tactical raid resolves the same multiplier, so
-the visible shell count matches the preview. This is a flat balance value, not a
-measured radar improvement.
+`W` and `H` are the target hull's full bounding-box width and height in metres,
+`D` the firing distance in kilometres clamped to `0.5..=100`, `V` the firing
+fleet's map speed in km/h clamped to `0..=100`, and `M` the fire-control
+divisor described below. `SIGMA_BASE_M = 35`, `SIGMA_PER_KM = 2.5` and
+`SIGMA_PER_KMH = 2.2`. One world unit is treated as one metre: the game never
+shows a length in metres, and 1 unit ≈ 1 m is the scale that makes world gravity
+(9.82 u/s²) and the ships' airspeeds physical. The exponential is the
+equal-area disk approximation for a `W × H` rectangle, which matches the exact
+2D Gaussian integral in the small-p regime and keeps area scaling (a hull twice
+as long and twice as wide takes roughly four times the hits while the chance is
+low). For the 120 m × 80 m reference hull with FCR off, 100 rounds give about
+8.7 expected hits at 50 km stationary, 2.4 at 100 km stationary and 66.9 at
+5 km stationary; at 50 km the count falls to 5.1 at 50 km/h and 2.3 at 100 km/h.
+Every round records its own launch-time snapshot: live firing distance, fleet
+map speed and FCR multiplier. Moving or accelerating during the barrage only
+worsens the accuracy of rounds that leave the barrel afterwards. Each round also
+records whether the target garrison was airborne; that state is refreshed while
+the round is in flight and frozen at its impact clock.
+
+The fleet's radar sets `M`. It is `1` normally and `1.25` when the firing fleet
+has a working fire-control radar (`teleTracking` above zero), the radar is on,
+the target is in the matching mode (ground mode for a landed target, air mode
+with ground mode off for an airborne garrison), the target is inside the FCR
+tracking range, and it is inside the selected sector when sector mode is active.
+A pure radio radar gives detection but no tracking, so it does not earn the
+factor. `M` divides `sigma`, so a tighter radar picture raises the hit chance by
+up to `M² = 1.5625` in the low-hit regime; at 50 km stationary the reference hull
+rises from 8.7 to 13.2 expected hits per 100 rounds. The multiplier is locked
+per round at launch, so a mid-barrage scramble drops the ground-mode bonus from
+later rounds and requires air mode to restore it. The preview marks the factor
+with `| FCR` using the live target state; the tactical raid resolves the same
+per-round multipliers, so the visible shell count matches the preview. This is a
+balance value, not a measured radar improvement.
 
 The contact LED on the right map panel (`Mapmode2.png` sheet 3857,3860) lights
 through the game's native GUI alarm overlay whenever any campaign city is within
@@ -101,10 +119,11 @@ uses the same additive orange `radar_dot` lamp effect as the strategic missile
 selection switches. It stays dark for air-mode radar, pure radio sets, a city
 outside the selected sector, or cities beyond 100 km.
 
-The map preview is a **generic estimate**: it assumes the 120 m reference hull
-and says so in the label. The real count is resolved once the raid has loaded
-its defenders, from each ship's own hull size, so the raid log and the preview
-can differ. Each round is resolved on its own: it lands on a ship with that
+The map preview is a **generic estimate**: it assumes the 120 × 80 m reference
+footprint and says so in the label (`HITS ON 120X80M HULL`). The real count is
+resolved once the raid has loaded its defenders, from each ship's own width and
+height, so the raid log and the preview can differ; 2D area scaling widens that
+gap for defenders whose dimensions differ from the reference footprint. Each round is resolved on its own: it lands on a ship with that
 ship's chance, or it misses. When the ships together would cover more than the
 whole dispersion pattern the chances are scaled down, so a barrage can never
 land more shells than it fired. A raid spawns at most 240 real shells; the
@@ -272,7 +291,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   rounds are airborne. Firing is refused at a map speed of 100 km/h or more
   (`Mark::velocity` at `+0x158` is metres per second; km/h is x 3.6); the
   target and shell count remain selectable, and the blinking red warning stays
-  centered above the target card while the fleet remains too fast.
+  in the target card's `EST.HIT` line while the fleet remains too fast and the
+  target is within 100 km.
 - Barrage time uses the campaign clock (`hourCount_`, `0x143a119c8`), so time
   compression advances the countdown. Leaving the map early or aborting discards
   the barrage; no delayed normal-combat hit remains.
@@ -285,46 +305,56 @@ part counts and HP; a template can lose parts and still show 100% HP.
   Bursts of two to five big-far cannon reports with stock clipped transients
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
-- The target tooltip card stays visible through an active barrage and through an interrupted barrage's landing tail. While interrupted, the red flashing `ОБСТРЕЛ ПРЕРВАН` warning is centered above that card in `vcr_16`; both it and `СБРОСЬ СКОРОСТЬ` wait until the card has finished growing to full size and typing its contents. Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
+- The target tooltip card stays visible through an active barrage and through an interrupted barrage's landing tail. While interrupted, the red flashing `ОБСТРЕЛ ПРЕРВАН` warning is centered above that card in `vcr_16`. The `EST.HIT` line itself shows `СЛИШКОМ БЫСТРО` (blinking red, in `vcr_14`) when too fast in range, or `ВНЕ РАДИУСА` (steady yellow `0xFFE9D329`) outside 100 km; both replace the estimate and follow the card's normal type sequence. Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
   renderer's stage-`0x3d` flush (`0x14030d620`), submitting into the pre-fisheye
   render target before the original flush. The `ShaderMapPostProcessing`
-  `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, speed-limit warning,
-  target card and shell/impact visuals together with the native map markers and
-  range circles, and `ps_main` (`0x14030d9b0`) adds the CRT pass. The targeting
-  arrow instead follows native `MISSILE_MARK`, which is a `Gui_RenderElementPass`
-  element drawn after `ps_main` in raw screen coordinates: a second trampoline hooks
-  the post-`ps_main` `MAPMODE_FLEET` flush (`0x14030da75`) and draws the arrow there.
-  Its origin is the exact native arrow projection
-  `Vec2_WorldToScreen(fleet+0x150, false, 1.0)` (no high-zoom `1.3` divisor and no
-  fisheye mapping, matching vanilla at every zoom level), while its tip is the raw
-  cursor screen position while picking a city. Once a city is selected, the same
-  arrow stays drawn from the fleet to that city's raw projected position. The arrow uses a
-  1 px stroke like native `MISSILE_MARK`. Right-clicking while still picking a
+  `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, targeting arrow,
+  target card (including its warning text) and shell/impact visuals together with
+  the native white marker and map markers/range circles, and `ps_main` (`0x14030d9b0`)
+  adds the CRT pass. The marker-aligned native arrow is `Hud_DrawMissileRangeIndicator`
+  (`0x14027c170`) in that same pre-fisheye target. CCU draws its arrow there too: its
+  origin is the drawn white marker (`Player_GetAimPoint` / the lead `MapShipBody`
+  projected with the current zoom divisor, plus the altitude-dependent
+  `Gfx_WorldToScreenShaken` parallax offset in high zoom), and its tip is the target
+  city projected with `1.3` in high zoom or `1.0` otherwise. While picking a city the
+  tip is the live cursor converted from post-`ps_main` screen pixels back into the
+  pre-fisheye source through the inverse of `ps_fisheye`, so it lands exactly on the
+  cursor after the warp. The arrow uses a 1 px stroke. Right-clicking while still picking a
   city closes the selection and consumes the click (plus a paired event within
   200 ms) so the native `MAP_MAP` right-click cannot move the fleet. After a
   city is selected, the target stays programmed and the map is free again: a
   right-click moves the fleet normally without dropping the artillery
-  selection. The range
-  ring origin mirrors the native `displayLables` range circles: the escadra's
-  logical map anchor (`fleet + 0x150`) projected with `Vec2_WorldToScreen` and the
-  current zoom divisor (`1.3` in high zoom, `1.0` otherwise), with the ring radius
-  projected by the same divisor. Text is the target terminal card beside the selected
-  city plus the blinking red speed-limit warning centered above the card. The target card is
-  visible only at the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`): a
-  white border-only empty rectangle (150 x 60 px, placed 38 px from the city centre) grows from its centre in five discrete
-  terminal-like steps over 0.325 s, then types `EST.HIT:<decimal>` and `CIV.DMG:` with one or
-  two random `Midground2` `sign_angry` sad-face icons only while at least 1000 shells are
-  selected (below that the `CIV.DMG:` label stays empty), one character cell every 55 ms in
-  `vcr_14`. The card's animation clock only advances while the two closest zoom levels are
-  active, so selecting a city while zoomed out starts the build only once the player zooms in.
+  selection. The range ring is centered on the same drawn white marker (including
+  the high-zoom 1.3 projection and parallax offset), with the ring radius projected
+  by the same divisor. Text is the target terminal card beside the selected city.
+  The target card is
+  visible only at the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`). It
+  has no border box: the text starts typing immediately on the first visible frame, one
+  character cell every 55 ms in `vcr_14`, beginning with
+  `EST.HIT:<decimal>` (or the `СЛИШКОМ БЫСТРО` / `ВНЕ РАДИУСА` warning). The `CIV.DMG:` line
+  and its upset faces stay hidden until the selected target is inside the 100 km firing range
+  and at least 1000 shells are selected; once both are true, `CIV.DMG:` types in and the
+  faces begin decoding. Every full 1000 planned shells adds one `Midground2` `sign_angry` upset
+  face (0-999: none; 1000-1999: one; 2000-2999: two; and so on). Faces sit on the `CIV.DMG:`
+  line vertically centred with the text, wrap five per row, and each extra row adds 16 px of
+  card height. Each new face first lumbers through random single-character decode glyphs (about
+  160 ms per change, 750 ms total) staggered by 200 ms, then snaps in at full size. When the
+  target drops below 1000 shells (e.g. 1000 -> 990) or otherwise stops showing the row, the
+  existing `CIV.DMG:` text and faces run that decode animation in reverse from right to left:
+  each cell is replaced by random decode glyphs (about 160 ms per change, 750 ms lifetime)
+  staggered by 60 ms, then disappears; returning to 1000+ shells cancels the erase and types the
+  row back in. The card's
+  animation clock only advances while the two closest zoom levels are active, so selecting a
+  city while zoomed out starts typing only once the player zooms in.
   The estimate is one-decimal expected hits for the planned rounds and live firing solution;
   its displayed value is held while the shell count is being adjusted and for 0.9 s after the
   last wheel/button adjustment, then updates only when the new estimate differs from the shown
   value by a fresh random 1.1–2.4-hit deadband and at least 1 s has passed since the previous
   accepted render. Accepted updates erase the old number in one
   frame and type the new digits in one character at a time at the card's 55 ms typewriter pace.
-  Only the numeric field is rebuilt, so the border does not regrow, the static labels do not
-  retype, and the face count stays fixed for that target selection.
+  Only the numeric field is rebuilt, so the static labels do not retype; when the `CIV.DMG:` row
+  is active, the face count follows the planned shells every 1000 shells, with newly required
+  faces running their decode animation.
   Each visible shell is one filled disc — a dot — drawn as two
   concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
   the strokes close into a small disc; a single wide stroke over the primitive's
@@ -380,9 +410,60 @@ part counts and HP; a template can lose parts and still show 100% HP.
   native map engagements. `SetLevelSeriaToLoad_` loads `Missile.seria`. The
   shelling-only branches at `0x1402d4ce9` and `0x1402d4f93` skip the B[0] missile
   creation/count reset and restitution.
+  `SCR_MISSILE_SpawnDefenders` (`0x1402d45c0`) only checks the first side-A
+  fleet's altitude (`+0x168`) for its airborne branch. For campaign shelling
+  raids whose staged garrison is airborne by the native deployment predicate
+  (including an alarmed garrison still at altitude 0 with `m_unready` zero),
+  CCU replaces the altitude-zero branch at `0x1402d4699` with a helper that sets
+  `R13B` to the airborne value; the ACES Shipworks missile-defense override at
+  `0x1402d46a1` remains downstream and still wins when active. Shipworks
+  shelling test raids keep native placement.
   The setup (`0x1402d45c0`) and teardown (`0x1402d4f20`) otherwise remain native.
   Teardown moves surviving creatures back into the campaign and recomputes fleet
   state. The normal Combat spawners are untouched.
+- **Airborne raid motion.** With no opposing ship, the defender driver stays in
+  its state-0 hold path and calls `AiShip_SteerController` (`0x14006cb30`) with
+  the waypoint pinned to the hull. For campaign airborne shelling raids,
+  `shelling/airborne.rs` detours the controller entry and writes an evasion
+  waypoint into `Creature+0xbf0/+0xbf4` for each staged defender, and detours
+  the controller's engine-command build site (`0x14006d7d9`) to replace the
+  slow stock velocity controller with direct player-like dashes: all four
+  command angles (`0x64`/`0x65` swivel servos and `0x66`/`0x67` engine banks)
+  are aimed along a persistent weave/dash direction and both strengths are
+  written directly each tick. Each defender is assigned its own left-to-right
+  horizontal sector of the wide bounded roaming box around the formation
+  (expanded into the camera framing) and picks random waypoints inside that
+  sector, retargeting on arrival/timeout or when crossing a bound; a shell
+  launch immediately requests a rate-limited lateral jink across the sector
+  away from the battery side and a short boost. Nearby defenders also add a
+  lateral separation push so they spread out instead of clustering. Boost
+  pulses are short and gated on engine temperature/lockout, with a rare full
+  2.0x panic overboost (extra temperature gate, very short pulse) in addition to
+  the normal boost strength; the baseline is kept below engine ignition and
+  drops to a coast strength when hot. Defenders whose two
+  bank thrust sums are not both active stay on the stock hold path. Real shells
+  remain native shells: the raid records the aimed module and steers the
+  shell's Box2D linear velocity toward the module's live world position from
+  the object hierarchy, then repositions it with `setXposYpos` (`0x1400520b0`)
+  and runs `Body_DieExplode` (`0x140023ac0`) at the scheduled impact if it has
+  not detonated earlier. A `Body_DieExplode` entry hook removes shells that
+  already detonated from the guidance list, so a freed shell body is never
+  touched again.
+- **Background pass-down shells.** Airborne raids spawn independent
+  non-interactive backdrop shells stochastically from the barrage RNG instead
+  of deterministic looping lanes. Each shell chooses its own world-space start
+  and end points across the full actual captured viewport (left/right/top/
+  bottom from the framed projection, including the zoom-cap overscan), with a
+  random fake perspective scale as the only visual/depth variation; every
+  backdrop shell keeps the barrage's single attack angle (`approach_offset`)
+  and the same world speed as the foreground/real shells (`SHELL_MAX_SPEED`).
+  Bursts and pauses are random, the active pool is capped, and spawning is
+  held until the opening whistling warning round lands (the same opening rule
+  as the ground/real barrage), then stops when the barrage's firing budget is
+  spent. They simply descend from above the
+  screen to below it with a cheap two-layer tapered shaft; they have no terrain
+  target, collision, impact FX or audio. The foreground flights keep their
+  full depth-banded capsule and explosion path.
 - `UpdateStrategicFleet` calls its unload helper at `0x1401126ec`. When
   `Escadra+0x52c` is enabled and the unload deadline has expired, it can replace
   expanded ships with a compact design (`0x140111f3e`); the gate checks the
@@ -474,7 +555,15 @@ part counts and HP; a template can lose parts and still show 100% HP.
   instead of dimming it.
 - Hull sizes come from `Creature+0x1848` (full bounding-box width) and
   `Creature+0x184c` (full height), both written by `CalculateStats`; the hit
-  model uses the longer side in metres.
+  model uses the full width x height footprint in metres. The target garrison's
+  airborne state matches the native defender-deployment predicate
+  (`Battle_DeployFromReserve` `0x1402d24af`, `BattleSpawner_SpawnShips`
+  `0x1402d1be1`): a fleet is airborne when its altitude (`Mark + 0x168`) is
+  non-zero OR its `m_unready` (`Mark + 0x188`) is zero. `m_unready` drains to
+  zero while the alarm (`Mark.alert`, `+0x190`) is active, so an alarmed
+  garrison still parked at its city counts as airborne even if its altitude is
+  still zero; native Combat spawns it in the air, and the shelling raid forces
+  the same airborne branch in `SCR_MISSILE_SpawnDefenders` for this state.
 - Shell tracers call `Gfx_DrawWorldLine` (`0x140248ba0`) with world-space
   endpoints. The native function performs campaign projection, screen clipping
   and HGE quad submission, avoiding the invisible font-overlay path.
@@ -482,10 +571,14 @@ part counts and HP; a template can lose parts and still show 100% HP.
   `Escadra_ApplyMapModeFields` (`0x1400f92b0`) sets the current altitude
   at `+0x168` to 9000; `+0x368` is the requested altitude, not the current one.
 - The map renderer's stage-`0x3d` flush call (`0x14030d620` → `0x140083b50`) runs
-  before the fisheye/CRT post-passes and observes the firing fleet's position after
-  its movement update. It follows the original fleet identity
+  before the fisheye/CRT post-passes and observes the firing fleet's drawn marker
+  position after its movement update. It follows the original fleet identity
   through selection changes, interpolates new tracer launches between
-  observations, and never changes an airborne tracer's launch point.
+  observations, and never changes an airborne tracer's launch point. The barrage's
+  initial origin is also sampled from the drawn fleet marker, so the first tracers
+  leave from the white player circle; in high zoom each airborne tracer fades the
+  launch marker's `Gfx_WorldToScreenShaken` parallax offset out along its flight so
+  it starts on the marker and lands on the plain city projection.
 - The preview uses the ally DLL's existing game-thread GUI input and click
   dispatch for the round buttons and **SHELLING**/**CANCEL**, with bounded
   fleet, gun and GUI-list reads. The lanyard adds two small hook sites: a
@@ -495,8 +588,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   (`0x1402641f0`) and then adds the CCU firing-shake offset to the nine
   map-mode panels. The lanyard and handle are drawn with native screen-space
   `Gfx_DrawWorldLine` strokes at the post-`ps_main` overlay seam
-  (`0x14030da75`), alongside the targeting arrow. Its anchor follows the
-  native `MAPMODE_FLEET` shake plus the same firing shake. The native control
+  (`0x14030da75`); the targeting arrow is drawn pre-fisheye in `on_map_frame`.
+  The lanyard anchor follows the native `MAPMODE_FLEET` shake plus the same firing shake. The native control
   lives on stage 67, after the stage 65/66 cockpit panels, rather than on the
   default stage 60 shared with map markers.
 
@@ -531,15 +624,30 @@ cities alone.
   to the owned BASE BLEED count, and removes the same amount from the city's initial
   12,500. Cancel should make no changes. After a save and reload, check both
   counts and confirm BASE BLEED stays out of tactical selectors.
-- Left-click a city in preview mode and adjust the round count. Expected hits
-  should increase with rounds while ETA stays the same and matches the first map burst.
-  The label must say the count is for the 120 m reference hull. Change the
-  distance and check a target just inside and outside the 100 km range.
+- Left-click a city in preview mode and adjust the round count. The target card
+  must have no border box and must start typing immediately on the first visible frame.
+  Expected hits should increase with rounds while ETA stays the same and matches the first map burst.
+  The label must say the count is for the 120 × 80 m reference hull. When the target garrison is
+  alarmed/considered airborne (including an alarmed garrison still sitting at its city), the FCR
+  domain is the air-mode domain; a quiet landed garrison uses ground mode. Change the
+  distance and check a target just inside and outside the 100 km range. Below 1000 shells or
+  out of range, `CIV.DMG:` and faces must stay hidden; at 1000 shells in range,
+  `CIV.DMG:` types in from the start and one upset face begins decoding. Set 1000-1999
+  shells and verify one upset face decodes next to `CIV.DMG:`; 2000-2999 shows two, and each
+  further 1000 adds one, wrapping five per row. Reduce from 1000 to 990 and verify the
+  `CIV.DMG:` row and face are replaced right-to-left by random decode glyphs before
+  disappearing; raising back to 1000 cancels the erase and retypes the row. At 100+ km/h in
+  range the first line reads `СЛИШКОМ БЫСТРО`; at 100+ km the first line reads yellow
+  `ВНЕ РАДИУСА` with no speed warning.
 - With an FCR fleet, turn the radar on, set ground mode, and pick a city inside
-  the tracking range: the preview should show `| FCR` and about 25% more expected
-  hits. Turn ground mode off or move the city outside the tracking range and the
-  marker and bonus should disappear. With sector mode on, a city outside the
-  selected sector must not get the bonus.
+  the tracking range: the preview should show `| FCR` and roughly 50% more
+  expected hits at 50 km (about 13.2 vs 8.7 per 100 rounds). Turn ground mode off
+  or move the city outside the tracking range and the marker and bonus should
+  disappear. With sector mode on, a city outside the
+  selected sector must not get the bonus. Against an airborne garrison the domain flips:
+  air mode gives `| FCR`, ground mode does not. During a barrage, moving or accelerating
+  should only worsen accuracy for rounds launched afterwards; a mid-barrage scramble should
+  drop the ground-mode FCR bonus on new launches and update the in-flight airborne state.
 - Select a target and check the lanyard drops from under the fleet panel and
   swings when panning/zooming the map. Click the handle while moving fast,
   out of range, or with zero rounds: it should stay locked and a plain click
@@ -551,10 +659,10 @@ cities alone.
   selected. **ABORT** must cancel the barrage without changing the fleet's
   orders and leave unlaunched rounds available for the next order.
 - Pull the lanyard and keep both the fleet and target in view. Bright native-line
-  shell tracers must visibly travel the whole route, not sit at the muzzle or
-  city. Pale bursts are misses; orange bursts are effective hits. Turn the
-  battery and select another fleet: new tracers should follow the original
-  battery, and airborne tracers should not jump.
+  shell tracers must visibly leave from the drawn white player marker, travel the
+  whole route, and not sit at the muzzle or city. Pale bursts are misses; orange
+  bursts are effective hits. Turn the battery and select another fleet: new tracers
+  should follow the original battery, and airborne tracers should not jump.
 - On a backup campaign save, let a barrage finish against a hostile garrison.
   Verify the camera holds the whole group near the bottom without chasing
   impacts, keeping only a softened version of the stock shake. Check the wind-only opening, the lulls between salvos,
@@ -562,7 +670,9 @@ cities alone.
   explosions on the hulls, with modules burning and breaking off in real time.
   Compare the `shelling barrage plan` shell count with what actually lands: the
   count is resolved from the defenders' hull sizes, so a large ship should take
-  more shells than a small one at the same distance. Compare a single mount and
+  more shells than a small one at the same distance. Shell an alarmed/airborne
+  garrison and verify its defenders spawn in the air in the raid instead of on
+  the ground. Compare a single mount and
   a heavy battery: the latter should have more ground bursts, denser groups and
   a less uniform sound mix. Check the plan, impact, unload opt-out and
   native-return logs. Re-shell the same garrison; damaged survivors should not

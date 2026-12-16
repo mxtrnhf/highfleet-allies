@@ -83,6 +83,16 @@ const TRACER_HALO_COLOR: u32 = 0x28_ff_3a_1e;
 const TRACER_BODY_COLOR: u32 = 0x68_ff_6a_2e;
 const TRACER_HOT_COLOR: u32 = 0xa8_ff_b4_5a;
 const TRACER_CORE_COLOR: u32 = 0xe0_ff_f0_c8;
+/// Cap on independently spawned, non-interactive backdrop shells (randomized spawn/timing, not
+/// looping lanes). Their cheaper two-layer shaft keeps the backdrop atmospheric rather than busy.
+pub(super) const MAX_BACKGROUND_SHELLS: usize = 36;
+const BACKGROUND_CAPSULE_SLICES: [(f32, f32, f32); 5] = [
+    (0.00, 0.05, 0.25),
+    (0.05, 0.15, 0.65),
+    (0.15, 0.85, 1.00),
+    (0.85, 0.95, 0.65),
+    (0.95, 1.00, 0.25),
+];
 
 // Global effect list filled by FX_LoadParticle, FX_CreateRegisteredWithFrameSets
 // and FX_CreateFromMediaFile. `DAT_1439e5fd8` holds the sentinel-node pointer and
@@ -131,6 +141,38 @@ static FRAME_ZOOM_BITS: AtomicU32 = AtomicU32::new(0);
 /// World y just above the top edge of the framed viewport, as captured on the render seam.
 /// Real shells spawn there so they enter the frame from above.
 static SKY_ENTRY_Y_BITS: AtomicU32 = AtomicU32::new(0);
+/// World-space viewport edges [left, right, top, bottom] of the last framed battle draw. Background
+/// pass-down shells span this actual viewport, not just the hull-fitted ground box, so random
+/// backdrop fire covers the full screen width.
+static VIEW_BOUNDS_BITS: [AtomicU32; 4] = [
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+    AtomicU32::new(0),
+];
+static VIEW_BOUNDS_VALID: AtomicBool = AtomicBool::new(false);
+
+/// Drop the captured viewport so a new raid does not spawn backdrop shells from a stale view.
+pub(super) fn clear_view_bounds() {
+    VIEW_BOUNDS_VALID.store(false, Ordering::Relaxed);
+}
+
+/// The last framed viewport in world coordinates as `[left, right, top, bottom]`.
+pub(super) fn view_bounds_world() -> Option<[f32; 4]> {
+    if !VIEW_BOUNDS_VALID.load(Ordering::Relaxed) {
+        return None;
+    }
+    let values = [
+        f32::from_bits(VIEW_BOUNDS_BITS[0].load(Ordering::Relaxed)),
+        f32::from_bits(VIEW_BOUNDS_BITS[1].load(Ordering::Relaxed)),
+        f32::from_bits(VIEW_BOUNDS_BITS[2].load(Ordering::Relaxed)),
+        f32::from_bits(VIEW_BOUNDS_BITS[3].load(Ordering::Relaxed)),
+    ];
+    values
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(values)
+}
 
 /// World y just above the top edge of the framed viewport, or `None` before the first draw.
 ///
@@ -264,12 +306,16 @@ impl Hull {
         }
     }
 
-    /// The ship's size in metres for the hit model: its longer bounding-box side.
+    /// The ship's footprint in metres for the hit model: its full bounding-box width and height.
     ///
     /// The game never shows a length in metres. One world unit is treated as one metre, the scale
     /// that makes world gravity (9.82 u/s²) and the ships' airspeeds physical.
-    pub(super) fn size_m(self) -> f32 {
-        self.width.max(self.height) * super::estimate::METRES_PER_WORLD_UNIT
+    pub(super) fn footprint_m(self) -> super::estimate::Footprint {
+        let scale = super::estimate::METRES_PER_WORLD_UNIT;
+        super::estimate::Footprint {
+            width_m: self.width * scale,
+            height_m: self.height * scale,
+        }
     }
 }
 
@@ -277,6 +323,18 @@ impl Hull {
 pub(super) struct Frame {
     ground_x: Point,
     ground_y: Point,
+}
+
+/// One independently spawned, non-interactive backdrop shell passing down the viewport. It has no
+/// collision, terrain target, impact FX or audio; it simply streaks from above the viewport to
+/// below it at its own random speed and fake perspective scale.
+#[derive(Clone, Copy)]
+pub(super) struct BackgroundShell {
+    pub(super) from: Point,
+    pub(super) to: Point,
+    pub(super) fired_at: f64,
+    pub(super) lands_at: f64,
+    pub(super) perspective: f32,
 }
 
 /// One salvo-sized group of landings at the same range bracket.
@@ -366,6 +424,7 @@ impl Frame {
     pub(super) unsafe fn capture(
         hulls: &[Hull],
         ground_rounds: u32,
+        side_margin: f32,
     ) -> Option<(Self, GroundMisses)> {
         if hulls.is_empty() {
             return None;
@@ -379,6 +438,10 @@ impl Frame {
             ground_x[1] = ground_x[1].max(x + hull.width);
             ground_y[0] = ground_y[0].min(y - hull.radius);
             ground_y[1] = ground_y[1].max(y + hull.radius);
+        }
+        if side_margin.is_finite() && side_margin > 0.0 {
+            ground_x[0] -= side_margin;
+            ground_x[1] += side_margin;
         }
         let vertical_limits = [ground_y[0], ground_y[1] + MAX_MISS_DROP];
         let mut misses = GroundMisses::default();
@@ -871,19 +934,94 @@ impl SkyEntry {
     /// # Safety
     /// Called on the battle render seam with its native projection installed.
     pub(super) unsafe fn capture() -> Option<Self> {
-        let [_, y, _, fast_y, _, slow_y]: [f32; 6] = read(CAMERA);
-        let [_, origin_y]: Point = read(PROJECTION_ORIGIN);
+        let [x, y, fast_x, fast_y, slow_x, slow_y]: [f32; 6] = read(CAMERA);
+        let [origin_x, origin_y]: Point = read(PROJECTION_ORIGIN);
         let zoom: f32 = read(ZOOM);
         if !zoom.is_finite() || zoom <= 0.0 {
             return None;
         }
+        let width = read::<i32>(FRAME_WIDTH) as f32;
+        let height = read::<i32>(FRAME_HEIGHT) as f32;
+        let width = if width.is_finite() && width > 0.0 {
+            width
+        } else {
+            1600.0
+        };
+        let height = if height.is_finite() && height > 0.0 {
+            height
+        } else {
+            900.0
+        };
         let top = y + fast_y + slow_y - origin_y / zoom;
+        let left = x + fast_x + slow_x - origin_x / zoom;
+        let right = left + width / zoom;
+        let bottom = top + height / zoom;
         let above_top = top - TRACER_ENTRY_MARGIN_PX / zoom;
-        if !above_top.is_finite() {
+        if !above_top.is_finite()
+            || ![left, right, top, bottom]
+                .iter()
+                .all(|value| value.is_finite())
+        {
+            VIEW_BOUNDS_VALID.store(false, Ordering::Relaxed);
             return None;
         }
         SKY_ENTRY_Y_BITS.store(above_top.to_bits(), Ordering::Relaxed);
+        for (index, value) in [left, right, top, bottom].into_iter().enumerate() {
+            VIEW_BOUNDS_BITS[index].store(value.to_bits(), Ordering::Relaxed);
+        }
+        VIEW_BOUNDS_VALID.store(true, Ordering::Release);
         Some(Self { above_top, zoom })
+    }
+
+    /// Draw one non-interactive backdrop shell passing from above the viewport to below it, with
+    /// its own continuous fake perspective size/alpha.
+    ///
+    /// # Safety
+    /// The battle renderer still owns the projection captured by [`Self::capture`].
+    pub(super) unsafe fn background_tracer(&self, shell: BackgroundShell, time: f64) {
+        if !time.is_finite()
+            || !shell.fired_at.is_finite()
+            || !shell.lands_at.is_finite()
+            || time < shell.fired_at
+            || time >= shell.lands_at
+        {
+            return;
+        }
+        let duration = shell.lands_at - shell.fired_at;
+        if !duration.is_finite() || duration <= 0.0 {
+            return;
+        }
+        let fraction = ((time - shell.fired_at) / duration) as f32;
+        if !fraction.is_finite() {
+            return;
+        }
+        let f = fraction.clamp(0.0, 1.0);
+        let dx = shell.to[0] - shell.from[0];
+        let dy = shell.to[1] - shell.from[1];
+        let path_length = dx.hypot(dy);
+        if !path_length.is_finite() || path_length <= 1.0 {
+            return;
+        }
+        let head = [shell.from[0] + dx * f, shell.from[1] + dy * f];
+        let perspective = shell.perspective.clamp(0.30, 1.90);
+        let size = (0.38 + 0.55 * perspective).clamp(0.38, 1.40);
+        let length_factor = (0.45 + 0.50 * perspective).clamp(0.45, 1.40);
+        let world_length = TRACER_LENGTH_PX * length_factor / self.zoom;
+        let tail_scale = world_length / path_length;
+        let tail = [head[0] - dx * tail_scale, head[1] - dy * tail_scale];
+        let alpha = (0.22 + 0.34 * perspective).clamp(0.22, 0.88);
+        for (layer_width, color) in [
+            (8.0 * size, TRACER_BODY_COLOR),
+            (2.6 * size, TRACER_HOT_COLOR),
+        ] {
+            draw_capsule_with_slices(
+                tail,
+                head,
+                layer_width,
+                shade_alpha(color, alpha),
+                &BACKGROUND_CAPSULE_SLICES,
+            );
+        }
     }
 
     /// Draw a descending shell along the barrage's original straight-line approach.
@@ -927,8 +1065,18 @@ impl SkyEntry {
 /// line primitive. Each slice has a constant width, but the end slices taper to
 /// 10% so the silhouette reads as rounded at replay scale.
 unsafe fn draw_capsule(tail: Point, head: Point, width: f32, color: u32) {
+    draw_capsule_with_slices(tail, head, width, color, &TRACER_CAPSULE_SLICES);
+}
+
+unsafe fn draw_capsule_with_slices(
+    tail: Point,
+    head: Point,
+    width: f32,
+    color: u32,
+    slices: &[(f32, f32, f32)],
+) {
     let [dx, dy] = [head[0] - tail[0], head[1] - tail[1]];
-    for (start, end, scale) in TRACER_CAPSULE_SLICES {
+    for &(start, end, scale) in slices {
         let slice_width = width * scale;
         if slice_width < 0.35 {
             continue;

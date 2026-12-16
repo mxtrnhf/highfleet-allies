@@ -71,9 +71,47 @@ impl Trampoline {
         after_call: &[u8],
         result: ReturnType,
     ) {
+        self.preserved_call_with_stack(
+            StackAlignment::Aligned16,
+            callback,
+            before_call,
+            after_call,
+            result,
+        );
+    }
+
+    /// Like [`Self::preserved_call`], but for a function-entry detour where the return
+    /// address is already on the stack (RSP is 8 mod 16).
+    ///
+    /// # Safety
+    /// Same contract as [`Self::preserved_call`], with `RSP` at a native function entry.
+    pub unsafe fn preserved_call_offset8(
+        &mut self,
+        callback: *const (),
+        before_call: &[u8],
+        after_call: &[u8],
+        result: ReturnType,
+    ) {
+        self.preserved_call_with_stack(
+            StackAlignment::Offset8,
+            callback,
+            before_call,
+            after_call,
+            result,
+        );
+    }
+
+    unsafe fn preserved_call_with_stack(
+        &mut self,
+        incoming_stack: StackAlignment,
+        callback: *const (),
+        before_call: &[u8],
+        after_call: &[u8],
+        result: ReturnType,
+    ) {
         self.0.call(CallBridge {
             callback,
-            incoming_stack: StackAlignment::Aligned16,
+            incoming_stack,
             flags: FlagPolicy::KeepProduced,
             keep_return: match result {
                 ReturnType::None => KeepReturn::Neither,

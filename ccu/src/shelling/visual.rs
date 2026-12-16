@@ -72,8 +72,20 @@ const WORLD_TO_SCREEN: usize = 0x1_401a_dfc0;
 const MAP_ZOOM_MODE: usize = 0x1_403c_11cc;
 const CURSOR_BODY: usize = 0x1_403c_0d40;
 const VIEW_CENTER: usize = 0x1_4801_fd10;
+const FAST_SHAKE: usize = 0x1_4807_5cf0;
+const SLOW_SHAKE: usize = 0x1_4807_5cf8;
+const PLAYER_ESCADRA: usize = 0x1_43a1_3eb0;
+const FLEET_ALTITUDE: usize = 0x168;
+const GRAPHICS_FRAME_WIDTH: usize = 0x1_43a1_58fc;
+const GRAPHICS_FRAME_HEIGHT: usize = 0x1_43a1_3e5c;
+/// Maximum altitude in world units, used by the native high-zoom marker parallax.
+const MAX_ALTITUDE: f32 = 9000.0;
+/// Parallax depth factor in `Gfx_WorldToScreenShaken`.
+const PARALLAX_FACTOR: f32 = 0.3;
+/// Map post-process fisheye scale (`ps_fisheye`: `tex *= 0.9`).
+const FISHEYE_SCALE: f32 = 0.9;
 const AIM_COLOR: u32 = 0xffff_ffff;
-/// Match the native `MISSILE_MARK` line stroke: one screen pixel thin.
+/// Match the native missile arrow stroke: one screen pixel thin.
 const AIM_LINE_WIDTH: f32 = 1.0;
 const AIM_HEAD_LENGTH: f32 = 18.0;
 const BURST_FRACTION: f64 = 0.06;
@@ -106,10 +118,13 @@ const FONT_BLEND: usize = 0x1028;
 /// A VCR face from `Media/Fnt/fonts.res`; its glyph table covers CP1251 uppercase Cyrillic.
 const SPEED_WARNING_FONT: &CStr = c"vcr_16";
 const SPEED_WARNING_COLOR: u32 = 0xffff_0000;
-/// `СБРОСЬ СКОРОСТЬ` encoded as CP1251 bytes (the byte-indexed HGE glyph table) and
-/// NUL-terminated.
-const SPEED_WARNING_TEXT: &[u8] =
-    b"\xD1\xC1\xD0\xCE\xD1\xDC\x20\xD1\xCA\xCE\xD0\xCE\xD1\xD2\xDC\x00";
+/// Game yellow label tone (`0xFFE9D329`, the stock pre-combat yellow label) for `ВНЕ РАДИУСА`.
+const OUT_OF_RANGE_COLOR: u32 = 0xffe9_d329;
+/// `СЛИШКОМ БЫСТРО` in CP1251, rendered inside the target card's `EST.HIT` line.
+const SPEED_WARNING_TEXT: &[u8] = b"\xD1\xCB\xC8\xD8\xCA\xCE\xCC\x20\xC1\xDB\xD1\xD2\xD0\xCE";
+/// `ВНЕ РАДИУСА` ("out of range") in CP1251, rendered instead of the estimate when the target
+/// is beyond the 100 km envelope.
+const OUT_OF_RANGE_TEXT: &[u8] = b"\xC2\xCD\xC5\x20\xD0\xC0\xC4\xC8\xD3\xD1\xC0";
 /// `ОБСТРЕЛ ПРЕРВАН` ("shelling interrupted") in CP1251 with NUL terminator.
 const INTERRUPTED_WARNING_TEXT: &[u8] =
     b"\xCE\xC1\xD1\xD2\xD0\xC5\xCB\x20\xCF\xD0\xC5\xD0\xC2\xC0\xCD\x00";
@@ -120,22 +135,17 @@ const SPEED_WARNING_LINE_HEIGHT: f32 = 18.0;
 const SPEED_WARNING_BLINK_SECONDS: f32 = 0.4;
 const SCREEN_WIDTH: f32 = 1920.0;
 const SCREEN_HEIGHT: f32 = 1080.0;
-/// Target-city terminal card: sized like half a desktop context menu, anchored beside the
-/// selected city on the strategic map. It is a border-only white rectangle that grows in
-/// discrete terminal-like steps, then reveals the `EST.HIT` / `CIV.DMG` lines one character
-/// at a time. Its animation clock only advances while the card is visible (the two closest
-/// map zoom levels), so selecting a city while zoomed out does not start the build early.
-const TARGET_CARD_WIDTH: f32 = 150.0;
+/// Target-city terminal card: anchored beside the selected city on the strategic map. It has no
+/// border box and starts revealing the `EST.HIT` / `CIV.DMG` lines one character at a time as
+/// soon as it is visible. Its animation clock only advances while the card is visible (the two
+/// closest map zoom levels), so selecting a city while zoomed out starts the text on the first
+/// visible frame after zooming in.
+const TARGET_CARD_WIDTH: f32 = 184.0;
 const TARGET_CARD_HEIGHT: f32 = 60.0;
 const TARGET_CARD_GAP: f32 = 38.0;
 const TARGET_CARD_MARGIN: f32 = 8.0;
-/// Old-terminal growth: the rectangle holds five discrete size levels rather than easing
-/// continuously through every intermediate pixel width/height.
-const TARGET_CARD_GROW_STEPS: u32 = 5;
-const TARGET_CARD_GROW_STEP_SECONDS: f32 = 0.065;
 const TARGET_CARD_TYPE_INTERVAL: f32 = 0.055;
-const TARGET_CARD_BORDER_WIDTH: f32 = 2.0;
-const TARGET_CARD_PADDING_X: f32 = 12.0;
+const TARGET_CARD_PADDING_X: f32 = 10.0;
 const TARGET_CARD_PADDING_Y: f32 = 13.0;
 const TARGET_CARD_LINE_HEIGHT: f32 = 20.0;
 const TARGET_CARD_COLOR: u32 = 0xffff_ffff;
@@ -148,8 +158,27 @@ const TARGET_CARD_CIV_PREFIX: &[u8] = b"CIV.DMG: ";
 /// hotspot 14,14); `sign_angry` is the white terminal-style face shown as the damage icon.
 const TARGET_CARD_FACE: &CStr = c"sign_angry";
 const TARGET_CARD_FACE_SCALE: f32 = 0.5;
-/// One sad-face icon cell of the typewriter sequence (14 px icon plus a 2 px gap).
-const TARGET_CARD_SKULL_ADVANCE: f32 = 16.0;
+/// One sad-face icon cell (14 px icon plus a 2 px gap).
+const TARGET_CARD_FACE_ADVANCE: f32 = 16.0;
+/// Face row spacing below `CIV.DMG:`; faces sit on the first row at the text line's centre.
+const TARGET_CARD_FACE_ROW_ADVANCE: f32 = 16.0;
+const TARGET_CARD_FACE_CENTER_Y: f32 = 7.0;
+const TARGET_CARD_FACES_PER_ROW: usize = 5;
+/// At most 63 rows fit between the screen margins at 16 px each.
+const TARGET_CARD_MAX_ROWS: usize = 63;
+const TARGET_CARD_MAX_FACES: usize = TARGET_CARD_MAX_ROWS * TARGET_CARD_FACES_PER_ROW;
+/// A face slot first lumbers through random decode glyphs like a tape load, then snaps in at
+/// full size.
+const TARGET_CARD_FACE_DECODE_SECONDS: f32 = 0.75;
+const TARGET_CARD_FACE_STAGGER_SECONDS: f32 = 0.20;
+const TARGET_CARD_DECODE_GLYPHS: &[u8] = b"#%&@?*+=<>/\\|^{}[]01XYZ";
+/// Slow decode glyph cadence in nanoseconds (about 160 ms per character change).
+const DECODE_GLYPH_SLOT_NANOS: u128 = 160_000_000;
+/// Reverse animation when the CIV.DMG row drops below 1000 planned shells: text/faces are
+/// replaced by random decode glyphs right-to-left, then disappear. Uses the same per-slot
+/// decode lifetime as the spawning faces with a short stagger between adjacent cells.
+const TARGET_CARD_CIV_ERASE_DECODE_SECONDS: f32 = TARGET_CARD_FACE_DECODE_SECONDS;
+const TARGET_CARD_CIV_ERASE_STAGGER_SECONDS: f32 = 0.06;
 /// Resource getter and sprite helpers: `GetAnimation(manager, name)` (`0x140170230`),
 /// `SetColor(sprite, ARGB, index)` (`0x140172ae0`), `RenderEx(sprite, x, y, rot, sx, sy)`
 /// (`0x140172aa0`). Sprites are shared objects: save and restore the tint and blend byte.
@@ -273,7 +302,6 @@ impl Plan {
         start_clock: f64,
         duration_seconds: f64,
         composition: Composition,
-        effective_hits: Vec<u32>,
     ) -> Option<Self> {
         let finite = origin
             .iter()
@@ -309,7 +337,7 @@ impl Plan {
             cannon: composition.cannon,
             mounts: composition.mounts,
             magazine_weight: composition.magazine_weight,
-            effective_hits,
+            effective_hits: Vec::new(),
         })
     }
 
@@ -380,6 +408,8 @@ impl Plan {
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ShellPosition {
     pub world: [f32; 2],
+    /// Frozen world launch origin for this round's tracer.
+    pub launch_origin: [f32; 2],
     pub progress: f32,
     pub rotation: f32,
     pub spread: f32,
@@ -450,6 +480,7 @@ pub fn sample_frame(plan: &Plan, elapsed: f64) -> Frame {
                     origin[0] + direction[0] * fraction,
                     origin[1] + direction[1] * fraction,
                 ],
+                launch_origin: origin,
                 progress: fraction,
                 rotation: direction[1].atan2(direction[0]),
                 spread: Plan::shell_spread(index) * (1.0 + plan.mounts.min(32) as f32 * 0.02),
@@ -515,12 +546,23 @@ static STATE: Mutex<State> = Mutex::new(State::new());
 static DRAW_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Visible-time clock for the selected target's card. Time only accumulates while the two
-/// closest map zoom levels are active, so a click made while zoomed out begins growing on
-/// the first visible frame after zooming in. A new selection token resets the clock.
+/// closest map zoom levels are active, so a click made while zoomed out begins typing on the
+/// first visible frame after zooming in. A new selection token resets the clock.
 struct TargetCardClock {
     token: Option<Instant>,
     elapsed: f32,
     last_tick: Option<Instant>,
+    /// Card-clock start time for each visible upset-face slot (NaN/inf when not present).
+    face_starts: [f32; TARGET_CARD_MAX_FACES],
+    faces: usize,
+    /// Card time when `CIV.DMG:` was first allowed to render; `None` while hidden.
+    civ_started_at: Option<f32>,
+    /// Card time when the reverse erase animation began after dropping below 1000 shells.
+    civ_erase_started_at: Option<f32>,
+    /// Number of typed CIV.DMG prefix characters captured for the current erase animation.
+    civ_erasing_chars: usize,
+    /// Number of sad faces captured for the current erase animation.
+    civ_erasing_faces: usize,
 }
 
 impl TargetCardClock {
@@ -529,14 +571,21 @@ impl TargetCardClock {
             token: None,
             elapsed: 0.0,
             last_tick: None,
+            face_starts: [f32::INFINITY; TARGET_CARD_MAX_FACES],
+            faces: 0,
+            civ_started_at: None,
+            civ_erase_started_at: None,
+            civ_erasing_chars: 0,
+            civ_erasing_faces: 0,
         }
     }
 }
 
 static TARGET_CARD_CLOCK: Mutex<TargetCardClock> = Mutex::new(TargetCardClock::new());
 
-/// Visible-time clock for the centered `СБРОСЬ СКОРОСТЬ` warning. It resets whenever the
-/// warning or the target card is hidden, then reveals one CP1251 character per card type step.
+/// Visible-time clock for the blinking `СЛИШКОМ БЫСТРО` line inside the target card. It resets
+/// whenever the warning changes or the card is hidden, then reveals one CP1251 character per card
+/// type step.
 struct SpeedWarningClock {
     elapsed: f32,
     last_tick: Option<Instant>,
@@ -552,6 +601,16 @@ impl SpeedWarningClock {
 }
 
 static SPEED_WARNING_CLOCK: Mutex<SpeedWarningClock> = Mutex::new(SpeedWarningClock::new());
+
+/// Which warning replaces the target card's `EST.HIT` line, if any.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum CardWarning {
+    None,
+    /// Firing fleet is at or above the 100 km/h limit while the target is in range.
+    TooFast,
+    /// Target is beyond the 100 km shelling envelope.
+    OutOfRange,
+}
 
 /// Blink clock for the red `ОБСТРЕЛ ПРЕРВАН` notice shown above the shelling status box while an
 /// interrupted barrage's launched shells are still resolving.
@@ -578,16 +637,8 @@ pub(crate) fn begin(
     start_clock: f64,
     duration_seconds: f64,
     composition: Composition,
-    effective_hits: Vec<u32>,
 ) {
-    let Some(plan) = Plan::new(
-        origin,
-        target,
-        start_clock,
-        duration_seconds,
-        composition,
-        effective_hits,
-    ) else {
+    let Some(plan) = Plan::new(origin, target, start_clock, duration_seconds, composition) else {
         return;
     };
     if let Ok(mut state) = STATE.try_lock() {
@@ -595,6 +646,24 @@ pub(crate) fn begin(
         state.elapsed = 0.0;
         state.finished_at = None;
         DRAW_LOGGED.store(false, Relaxed);
+    }
+}
+
+/// Records one launched round that resolved as an effective map hit. Rounds arrive in launch
+/// order as `charge_launched` debits them, so the hit list stays sorted for impact lookups.
+pub(crate) fn record_round(index: u32, effective: bool) {
+    if !effective {
+        return;
+    }
+    let Ok(mut state) = STATE.try_lock() else {
+        return;
+    };
+    let Some(plan) = state.plan.as_mut() else {
+        return;
+    };
+    match plan.effective_hits.binary_search(&index) {
+        Ok(_) => {}
+        Err(position) => plan.effective_hits.insert(position, index),
     }
 }
 
@@ -607,8 +676,9 @@ pub(crate) fn clear() {
 }
 
 /// Freezes the active barrage plan to only the rounds that have already launched. Their launch
-/// times, flight paths and tracer origins are preserved, while no further rounds are scheduled.
-pub(crate) fn truncate(rounds: u32, effective_hits: Vec<u32>) {
+/// times, flight paths, tracer origins and recorded hit results are preserved, while no further
+/// rounds are scheduled.
+pub(crate) fn truncate(rounds: u32) {
     let Ok(mut state) = STATE.try_lock() else {
         return;
     };
@@ -627,7 +697,7 @@ pub(crate) fn truncate(rounds: u32, effective_hits: Vec<u32>) {
         let needed = ((rounds - 1) / plan.tracer_stride + 1) as usize;
         plan.tracer_origins.truncate(needed);
     }
-    plan.effective_hits = effective_hits;
+    plan.effective_hits.retain(|&hit| hit < rounds);
 }
 
 fn sample(clock: f64, origin: Option<[f32; 2]>) -> bool {
@@ -717,10 +787,18 @@ pub(super) unsafe fn draw_range_ring(centre: [f32; 2], radius: f32, in_range: bo
 /// Call on the game thread; the projection takes only the mod-owned point it is given and reads the
 /// fixed 1.163 zoom mode.
 unsafe fn project(point: [f32; 2]) -> [f32; 2] {
+    project_with_divisor(point, projection_divisor())
+}
+
+/// The campaign world-to-screen projection with an explicit zoom divisor.
+///
+/// # Safety
+/// Call on the game thread; the projection takes only the mod-owned point it is given.
+unsafe fn project_with_divisor(point: [f32; 2], divisor: f32) -> [f32; 2] {
     let mut point = point;
     let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
         std::mem::transmute(WORLD_TO_SCREEN);
-    project(&mut point, false, projection_divisor());
+    project(&mut point, false, divisor);
     point
 }
 
@@ -736,62 +814,6 @@ unsafe fn projection_divisor() -> f32 {
     } else {
         1.0
     }
-}
-
-/// Draws the blinking red Russian "too fast to shell" warning centered above the target card.
-///
-/// The message is encoded as CP1251 because `hgeFont::Render` indexes its 256-glyph table by raw
-/// byte, and `vcr_16` carries the CP1251 uppercase Cyrillic glyphs. The shared font's scale,
-/// colour and blend are restored afterwards.
-///
-/// # Safety
-/// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
-/// HGE resource manager and native renderer live.
-unsafe fn draw_speed_warning(center_x: f32, card_top: f32, elapsed: f32) {
-    let visible = if elapsed.is_finite() && elapsed >= 0.0 {
-        ((elapsed / SPEED_WARNING_BLINK_SECONDS).floor() as u32).is_multiple_of(2)
-    } else {
-        true
-    };
-    if !visible {
-        return;
-    }
-    let manager = read::<usize>(MEDIA_RES);
-    if manager == 0 {
-        return;
-    }
-    let get_font: GetFontFn = std::mem::transmute(GET_FONT);
-    let font = get_font(manager as *mut u8, SPEED_WARNING_FONT.as_ptr());
-    if font.is_null() || !plausible(font as usize) {
-        return;
-    }
-    let base = font as usize;
-    let (Some(old_scale), Some(old_color), Some(old_blend)) = (
-        rd::<f32>(base + FONT_SCALE),
-        rd::<u32>(base + FONT_COLOR),
-        rd::<i32>(base + FONT_BLEND),
-    ) else {
-        return;
-    };
-    let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
-    style(SPEED_WARNING_FONT.as_ptr(), 1.0, 2, SPEED_WARNING_COLOR);
-    let render: RenderTextFn = std::mem::transmute(FONT_RENDER);
-    let x = center_x.round();
-    let y = (card_top - SPEED_WARNING_LINE_HEIGHT - SPEED_WARNING_GAP)
-        .clamp(0.0, SCREEN_HEIGHT - SPEED_WARNING_LINE_HEIGHT)
-        .round();
-    render(
-        font,
-        x,
-        y,
-        2,
-        SPEED_WARNING_TEXT.as_ptr().cast(),
-        std::ptr::null_mut(),
-        std::ptr::null_mut(),
-        0.0,
-        0.0,
-    );
-    style(SPEED_WARNING_FONT.as_ptr(), old_scale, old_blend, old_color);
 }
 
 /// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning centered above the shelling status box.
@@ -877,26 +899,22 @@ pub(super) unsafe fn screen_line(from: [f32; 2], to: [f32; 2], width: f32, color
     draw(from.into(), to.into(), width, color, 0, 1, 0.0, 1, 0.0);
 }
 
-/// Draws a white border-only rectangle from four screen-space lines.
-unsafe fn draw_border(left: f32, top: f32, width: f32, height: f32) {
-    if !(width > 1.0 && height > 1.0) {
-        return;
-    }
-    let right = left + width;
-    let bottom = top + height;
-    for (from, to) in [
-        ([left, top], [right, top]),
-        ([right, top], [right, bottom]),
-        ([right, bottom], [left, bottom]),
-        ([left, bottom], [left, top]),
-    ] {
-        screen_line(from, to, TARGET_CARD_BORDER_WIDTH, TARGET_CARD_COLOR);
-    }
+/// Renders one text slice at a whole-pixel position using the already-styled VCR font and
+/// optionally returns its rendered width for placing the dynamic `N` or face icons after it.
+unsafe fn render_ascii(font: *mut u8, x: f32, y: f32, bytes: &[u8], width_out: Option<&mut f32>) {
+    render_text(font, x, y, 0, bytes, width_out);
 }
 
-/// Renders one ASCII slice at a whole-pixel position using the already-styled VCR font and
-/// optionally returns its rendered width for placing the dynamic `N` or skull icons after it.
-unsafe fn render_ascii(font: *mut u8, x: f32, y: f32, bytes: &[u8], width_out: Option<&mut f32>) {
+/// Renders one text slice with an explicit HGE alignment (0 left, 1 right, 2 centre) using the
+/// already-styled VCR font.
+unsafe fn render_text(
+    font: *mut u8,
+    x: f32,
+    y: f32,
+    align: u32,
+    bytes: &[u8],
+    width_out: Option<&mut f32>,
+) {
     if bytes.is_empty() {
         if let Some(width) = width_out {
             *width = 0.0;
@@ -912,7 +930,7 @@ unsafe fn render_ascii(font: *mut u8, x: f32, y: f32, bytes: &[u8], width_out: O
         font,
         x.round(),
         y.round(),
-        0,
+        align,
         buffer.as_ptr().cast(),
         width_ptr,
         std::ptr::null_mut(),
@@ -980,17 +998,32 @@ fn expected_hits_digits(tenths: u32, buffer: &mut [u8; 8]) -> &[u8] {
     &buffer[start..]
 }
 
+/// One random decode/erase glyph from the shared glyph alphabet for a slot and clock tick.
+fn decode_glyph(decode_slot: u64, index: usize) -> u8 {
+    let mut mixed = decode_slot ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    mixed ^= mixed >> 30;
+    mixed = mixed.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    mixed ^= mixed >> 27;
+    mixed = mixed.wrapping_mul(0x94d0_49bb_1331_11eb);
+    mixed ^= mixed >> 31;
+    TARGET_CARD_DECODE_GLYPHS[(mixed as usize) % TARGET_CARD_DECODE_GLYPHS.len()]
+}
+
 /// Draws the selected artillery target's terminal card beside its city on the strategic map.
 ///
 /// The card is only shown on the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` 1 and
-/// 2). It grows in five discrete terminal-like steps from an empty border to its final size,
-/// then types `EST.HIT:<decimal>` and `CIV.DMG: <sad faces>` one cell at a time. The animation
-/// clock only advances while the card is visible; a later change to the estimate only changes
-/// the numeric field: the border does not regrow, the static labels do not retype, and the
-/// random face count stays fixed for the selection. The caller passes zero faces until at least
-/// 1000 shells are selected. Because this is the immediate-mode map seam, all visible primitives
-/// are resubmitted each frame, but only the estimate string is rebuilt from the live firing
-/// solution.
+/// 2). It has no border box: text starts typing one cell at a time immediately, beginning with
+/// `EST.HIT:<decimal>`. The `CIV.DMG:` line and its every-full-1000-shells `Midground2`
+/// `sign_angry` upset faces (0-999 none, 1000-1999 one, ...) are rendered only while `faces` is
+/// `Some` (target in firing range and at least 1000 planned shells); their typewriter/decode
+/// animation starts when that condition first becomes true. Faces wrap five
+/// per row and add a 16 px row, with each new slot first flickering through random decode glyphs
+/// and then snapping in at full size. When the condition turns false after the row was visible
+/// (for example 1000 -> 990 shells), the row and its faces run the decode animation in reverse
+/// right-to-left before disappearing. The animation clock only advances while the card is
+/// visible; a later change to the estimate only changes the numeric field, and the static labels
+/// do not retype. Because this is the immediate-mode map seam, all visible primitives are
+/// resubmitted each frame, but only the estimate string is rebuilt from the live firing solution.
 ///
 /// # Safety
 /// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
@@ -1000,8 +1033,8 @@ pub(super) unsafe fn draw_target_card(
     selected_at: Instant,
     estimated_hits_tenths: u32,
     estimate_retyped_at: Option<Instant>,
-    skulls: u8,
-    speed_warning: bool,
+    faces: Option<u32>,
+    warning: CardWarning,
     interrupted: bool,
 ) {
     let reset_warnings = || {
@@ -1024,8 +1057,35 @@ pub(super) unsafe fn draw_target_card(
         reset_warnings();
         return;
     }
+    let mut digits_buffer = [0u8; 8];
+    let digits = expected_hits_digits(estimated_hits_tenths, &mut digits_buffer);
+    let warning_text = match warning {
+        CardWarning::None => None,
+        CardWarning::TooFast => Some(SPEED_WARNING_TEXT),
+        CardWarning::OutOfRange => Some(OUT_OF_RANGE_TEXT),
+    };
+    let line1_len = warning_text.map_or(TARGET_CARD_HIT_PREFIX.len() + digits.len(), |bytes| {
+        bytes.len()
+    });
+    let (show_civ_damage, face_count) = match faces {
+        Some(faces) => (
+            true,
+            usize::try_from(faces)
+                .unwrap_or(usize::MAX)
+                .min(TARGET_CARD_MAX_FACES),
+        ),
+        None => (false, 0),
+    };
     let now = Instant::now();
-    let elapsed = {
+    let (
+        elapsed,
+        face_starts,
+        civ_started_at,
+        civ_erase_started_at,
+        civ_erasing_chars,
+        civ_erasing_faces,
+        label_reveal_end,
+    ) = {
         let Ok(mut clock) = TARGET_CARD_CLOCK.try_lock() else {
             return;
         };
@@ -1033,49 +1093,124 @@ pub(super) unsafe fn draw_target_card(
             clock.token = Some(selected_at);
             clock.elapsed = 0.0;
             clock.last_tick = None;
+            clock.faces = 0;
+            clock.face_starts.fill(f32::INFINITY);
+            clock.civ_started_at = None;
+            clock.civ_erase_started_at = None;
+            clock.civ_erasing_chars = 0;
+            clock.civ_erasing_faces = 0;
         }
         if let Some(last) = clock.last_tick {
             clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
         }
         clock.last_tick = Some(now);
-        clock.elapsed
+        let line1_end = line1_len as f32 * TARGET_CARD_TYPE_INTERVAL;
+        if show_civ_damage {
+            // Back at 1000+ shells: cancel any reverse erase in progress.
+            clock.civ_erase_started_at = None;
+            clock.civ_erasing_chars = 0;
+            clock.civ_erasing_faces = 0;
+        } else if clock.civ_erase_started_at.is_none() {
+            let visible_chars = clock.civ_started_at.map_or(0, |start| {
+                if clock.elapsed >= start {
+                    (((clock.elapsed - start) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
+                        .min(TARGET_CARD_CIV_PREFIX.len())
+                } else {
+                    0
+                }
+            });
+            let visible_faces = clock.faces.min(TARGET_CARD_MAX_FACES);
+            if visible_chars != 0 || visible_faces != 0 {
+                clock.civ_erase_started_at = Some(clock.elapsed);
+                clock.civ_erasing_chars = visible_chars;
+                clock.civ_erasing_faces = visible_faces;
+            }
+        }
+        if let Some(start) = clock.civ_erase_started_at {
+            let slots = clock.civ_erasing_chars + clock.civ_erasing_faces;
+            let duration = if slots == 0 {
+                0.0
+            } else {
+                slots.saturating_sub(1) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS
+                    + TARGET_CARD_CIV_ERASE_DECODE_SECONDS
+            };
+            if clock.elapsed - start >= duration {
+                clock.civ_erase_started_at = None;
+                clock.civ_erasing_chars = 0;
+                clock.civ_erasing_faces = 0;
+            }
+        }
+        let civ_started_at = if show_civ_damage {
+            match clock.civ_started_at {
+                Some(start) => Some(start),
+                None => {
+                    let start = clock.elapsed.max(line1_end);
+                    clock.civ_started_at = Some(start);
+                    Some(start)
+                }
+            }
+        } else {
+            clock.civ_started_at = None;
+            None
+        };
+        let erase_end = clock.civ_erase_started_at.map(|start| {
+            let slots = clock.civ_erasing_chars + clock.civ_erasing_faces;
+            if slots == 0 {
+                start
+            } else {
+                start
+                    + slots.saturating_sub(1) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS
+                    + TARGET_CARD_CIV_ERASE_DECODE_SECONDS
+            }
+        });
+        let label_reveal_end = match civ_started_at {
+            Some(start) => start + TARGET_CARD_CIV_PREFIX.len() as f32 * TARGET_CARD_TYPE_INTERVAL,
+            None => erase_end.map_or(line1_end, |end| line1_end.max(end)),
+        };
+        let old_faces = clock.faces;
+        if face_count < old_faces {
+            for slot in &mut clock.face_starts[face_count..old_faces] {
+                *slot = f32::INFINITY;
+            }
+        } else if face_count > old_faces {
+            let wave_start = clock.elapsed.max(label_reveal_end);
+            for index in old_faces..face_count {
+                clock.face_starts[index] =
+                    wave_start + (index - old_faces) as f32 * TARGET_CARD_FACE_STAGGER_SECONDS;
+            }
+        }
+        clock.faces = face_count;
+        (
+            clock.elapsed,
+            clock.face_starts,
+            civ_started_at,
+            clock.civ_erase_started_at,
+            clock.civ_erasing_chars,
+            clock.civ_erasing_faces,
+            label_reveal_end,
+        )
     };
     if !elapsed.is_finite() || elapsed < 0.0 {
         return;
     }
+    let layout_faces = face_count.max(civ_erasing_faces);
+    let face_rows = if layout_faces == 0 {
+        1
+    } else {
+        layout_faces.div_ceil(TARGET_CARD_FACES_PER_ROW)
+    };
+    let card_height =
+        TARGET_CARD_HEIGHT + face_rows.saturating_sub(1) as f32 * TARGET_CARD_FACE_ROW_ADVANCE;
     let mut left = screen[0] + TARGET_CARD_GAP;
     if left + TARGET_CARD_WIDTH > SCREEN_WIDTH - TARGET_CARD_MARGIN {
         left = screen[0] - TARGET_CARD_GAP - TARGET_CARD_WIDTH;
     }
     let max_left = SCREEN_WIDTH - TARGET_CARD_WIDTH - TARGET_CARD_MARGIN;
     let left = left.clamp(TARGET_CARD_MARGIN, max_left.max(TARGET_CARD_MARGIN));
-    let max_top = SCREEN_HEIGHT - TARGET_CARD_HEIGHT - TARGET_CARD_MARGIN;
-    let top = (screen[1] - TARGET_CARD_HEIGHT * 0.5)
-        .clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
-    let grow_step =
-        ((elapsed / TARGET_CARD_GROW_STEP_SECONDS).floor() as u32).min(TARGET_CARD_GROW_STEPS);
-    if grow_step == 0 {
-        reset_warnings();
-        return;
-    }
-    if grow_step < TARGET_CARD_GROW_STEPS {
-        let step = grow_step as f32 / TARGET_CARD_GROW_STEPS as f32;
-        let width = (TARGET_CARD_WIDTH * step).round();
-        let height = (TARGET_CARD_HEIGHT * step).round();
-        let left = left + (TARGET_CARD_WIDTH - width) * 0.5;
-        let top = top + (TARGET_CARD_HEIGHT - height) * 0.5;
-        draw_border(left, top, width, height);
-        reset_warnings();
-        return;
-    }
-    draw_border(left, top, TARGET_CARD_WIDTH, TARGET_CARD_HEIGHT);
-
-    let grow_seconds = TARGET_CARD_GROW_STEPS as f32 * TARGET_CARD_GROW_STEP_SECONDS;
-    let reveal = ((elapsed - grow_seconds) / TARGET_CARD_TYPE_INTERVAL).floor() as usize;
-    if reveal == 0 {
-        reset_warnings();
-        return;
-    }
+    let max_top = SCREEN_HEIGHT - card_height - TARGET_CARD_MARGIN;
+    let top =
+        (screen[1] - card_height * 0.5).clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
+    let reveal = ((elapsed / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1).min(line1_len);
     let manager = read::<usize>(MEDIA_RES);
     if manager == 0 {
         reset_warnings();
@@ -1099,12 +1234,65 @@ pub(super) unsafe fn draw_target_card(
     let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
     style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, TARGET_CARD_COLOR);
 
-    let mut digits_buffer = [0u8; 8];
-    let digits = expected_hits_digits(estimated_hits_tenths, &mut digits_buffer);
     let text_x = left + TARGET_CARD_PADDING_X;
     let line1_y = top + TARGET_CARD_PADDING_Y;
-    let line1_len = TARGET_CARD_HIT_PREFIX.len() + digits.len();
-    if reveal > 0 {
+    let decode_slot = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|time| (time.as_nanos() / DECODE_GLYPH_SLOT_NANOS) as u64)
+        .unwrap_or(0);
+    let face_animation_end = if face_count == 0 {
+        0.0
+    } else {
+        let last_start = face_starts[..face_count]
+            .iter()
+            .copied()
+            .filter(|value| value.is_finite())
+            .fold(0.0f32, f32::max);
+        last_start + TARGET_CARD_FACE_DECODE_SECONDS
+    };
+    let card_complete = elapsed >= label_reveal_end.max(face_animation_end);
+    let warning_visible = match warning {
+        CardWarning::TooFast => {
+            if card_complete {
+                let now = Instant::now();
+                let warning_elapsed = {
+                    let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() else {
+                        return;
+                    };
+                    if let Some(last) = warning.last_tick {
+                        warning.elapsed +=
+                            now.saturating_duration_since(last).as_secs_f32().min(0.5);
+                    }
+                    warning.last_tick = Some(now);
+                    warning.elapsed
+                };
+                warning_elapsed.is_finite()
+                    && warning_elapsed >= 0.0
+                    && ((warning_elapsed / SPEED_WARNING_BLINK_SECONDS).floor() as u32)
+                        .is_multiple_of(2)
+            } else {
+                true
+            }
+        }
+        CardWarning::OutOfRange | CardWarning::None => {
+            clear_speed_warning();
+            true
+        }
+    };
+    if let Some(bytes) = warning_text {
+        if warning_visible {
+            let shown = reveal.min(bytes.len());
+            if shown > 0 {
+                let color = match warning {
+                    CardWarning::OutOfRange => OUT_OF_RANGE_COLOR,
+                    CardWarning::TooFast | CardWarning::None => SPEED_WARNING_COLOR,
+                };
+                style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, color);
+                render_ascii(font, text_x, line1_y, &bytes[..shown], None);
+                style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, TARGET_CARD_COLOR);
+            }
+        }
+    } else {
         let shown = reveal.min(line1_len);
         if shown < TARGET_CARD_HIT_PREFIX.len() {
             render_ascii(
@@ -1153,41 +1341,140 @@ pub(super) unsafe fn draw_target_card(
             }
         }
     }
-    let reveal2 = reveal.saturating_sub(line1_len);
-    if reveal2 > 0 {
-        let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
-        if reveal2 < TARGET_CARD_CIV_PREFIX.len() {
-            render_ascii(
-                font,
-                text_x,
-                line2_y,
-                &TARGET_CARD_CIV_PREFIX[..reveal2],
-                None,
-            );
-        } else {
-            let mut prefix_width = 0.0f32;
-            render_ascii(
-                font,
-                text_x,
-                line2_y,
-                TARGET_CARD_CIV_PREFIX,
-                Some(&mut prefix_width),
-            );
-            let skulls_shown =
-                (reveal2 - TARGET_CARD_CIV_PREFIX.len()).min(usize::from(skulls).min(2));
-            let mut centres = [[0.0f32; 2]; 2];
-            for (index, centre) in centres[..skulls_shown].iter_mut().enumerate() {
-                let cx = text_x + prefix_width + TARGET_CARD_SKULL_ADVANCE * (index as f32 + 0.5);
-                let cy = line2_y + TARGET_CARD_LINE_HEIGHT * 0.5;
-                *centre = [cx, cy];
+    if let Some(civ_started_at) = civ_started_at {
+        if elapsed >= civ_started_at {
+            let reveal2 =
+                (((elapsed - civ_started_at) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
+                    .min(TARGET_CARD_CIV_PREFIX.len());
+            if reveal2 > 0 {
+                let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
+                if reveal2 < TARGET_CARD_CIV_PREFIX.len() {
+                    render_ascii(
+                        font,
+                        text_x,
+                        line2_y,
+                        &TARGET_CARD_CIV_PREFIX[..reveal2],
+                        None,
+                    );
+                } else {
+                    let mut prefix_width = 0.0f32;
+                    render_ascii(
+                        font,
+                        text_x,
+                        line2_y,
+                        TARGET_CARD_CIV_PREFIX,
+                        Some(&mut prefix_width),
+                    );
+                    let face_start_x = text_x + prefix_width;
+                    let face_start_y = line2_y + TARGET_CARD_FACE_CENTER_Y;
+                    for row in 0..face_rows {
+                        let mut batch = [[0.0f32; 2]; TARGET_CARD_FACES_PER_ROW];
+                        let mut ready = 0;
+                        for column in 0..TARGET_CARD_FACES_PER_ROW {
+                            let index = row * TARGET_CARD_FACES_PER_ROW + column;
+                            if index >= face_count {
+                                break;
+                            }
+                            let started_at = face_starts[index];
+                            if !started_at.is_finite() {
+                                continue;
+                            }
+                            let face_time = elapsed - started_at;
+                            if face_time < 0.0 {
+                                continue;
+                            }
+                            let centre = [
+                                face_start_x + TARGET_CARD_FACE_ADVANCE * (column as f32 + 0.5),
+                                face_start_y + row as f32 * TARGET_CARD_FACE_ROW_ADVANCE,
+                            ];
+                            if face_time < TARGET_CARD_FACE_DECODE_SECONDS {
+                                let glyph = decode_glyph(decode_slot, index);
+                                render_text(font, centre[0], line2_y, 2, &[glyph], None);
+                            } else {
+                                batch[ready] = centre;
+                                ready += 1;
+                            }
+                        }
+                        if ready > 0 {
+                            draw_sad_faces(manager as *mut u8, &batch[..ready]);
+                        }
+                    }
+                }
             }
-            draw_sad_faces(manager as *mut u8, &centres[..skulls_shown]);
+        }
+    }
+    if let Some(erase_started_at) = civ_erase_started_at {
+        let erase_elapsed = elapsed - erase_started_at;
+        if erase_elapsed >= 0.0 {
+            let characters = civ_erasing_chars.min(TARGET_CARD_CIV_PREFIX.len());
+            let faces = civ_erasing_faces.min(TARGET_CARD_MAX_FACES);
+            let slots = characters + faces;
+            if slots != 0 {
+                let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
+                let mut prefix_buffer = [0u8; 32];
+                let mut prefix_shown = 0usize;
+                let mut prefix_gone = false;
+                for (index, &byte) in TARGET_CARD_CIV_PREFIX.iter().enumerate().take(characters) {
+                    let start = (slots - 1 - index) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS;
+                    let elapsed_for_slot = erase_elapsed - start;
+                    if elapsed_for_slot < 0.0 {
+                        prefix_buffer[prefix_shown] = byte;
+                        prefix_shown += 1;
+                    } else if elapsed_for_slot < TARGET_CARD_CIV_ERASE_DECODE_SECONDS {
+                        prefix_buffer[prefix_shown] = decode_glyph(decode_slot, index);
+                        prefix_shown += 1;
+                    } else {
+                        prefix_gone = true;
+                        break;
+                    }
+                }
+                let mut prefix_width = 0.0f32;
+                if prefix_shown != 0 {
+                    render_ascii(
+                        font,
+                        text_x,
+                        line2_y,
+                        &prefix_buffer[..prefix_shown],
+                        Some(&mut prefix_width),
+                    );
+                }
+                if faces != 0 && !prefix_gone {
+                    let face_start_x = text_x + prefix_width;
+                    let face_start_y = line2_y + TARGET_CARD_FACE_CENTER_Y;
+                    for row in 0..face_rows {
+                        let mut batch = [[0.0f32; 2]; TARGET_CARD_FACES_PER_ROW];
+                        let mut ready = 0;
+                        for column in 0..TARGET_CARD_FACES_PER_ROW {
+                            let index = row * TARGET_CARD_FACES_PER_ROW + column;
+                            if index >= faces {
+                                break;
+                            }
+                            let slot = characters + index;
+                            let start =
+                                (slots - 1 - slot) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS;
+                            let elapsed_for_slot = erase_elapsed - start;
+                            let centre = [
+                                face_start_x + TARGET_CARD_FACE_ADVANCE * (column as f32 + 0.5),
+                                face_start_y + row as f32 * TARGET_CARD_FACE_ROW_ADVANCE,
+                            ];
+                            if elapsed_for_slot < 0.0 {
+                                batch[ready] = centre;
+                                ready += 1;
+                            } else if elapsed_for_slot < TARGET_CARD_CIV_ERASE_DECODE_SECONDS {
+                                let glyph = decode_glyph(decode_slot, slot);
+                                render_text(font, centre[0], line2_y, 2, &[glyph], None);
+                            }
+                        }
+                        if ready > 0 {
+                            draw_sad_faces(manager as *mut u8, &batch[..ready]);
+                        }
+                    }
+                }
+            }
         }
     }
     style(TARGET_CARD_FONT.as_ptr(), old_scale, old_blend, old_color);
 
-    let skull_count = usize::from(skulls).min(2);
-    let card_complete = reveal >= line1_len + TARGET_CARD_CIV_PREFIX.len() + skull_count;
     if !card_complete {
         reset_warnings();
         return;
@@ -1198,22 +1485,6 @@ pub(super) unsafe fn draw_target_card(
         draw_interrupted_warning(center_x, top);
     } else {
         clear_interrupted_warning();
-    }
-    if speed_warning {
-        let now = Instant::now();
-        let warning_elapsed = {
-            let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() else {
-                return;
-            };
-            if let Some(last) = warning.last_tick {
-                warning.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
-            }
-            warning.last_tick = Some(now);
-            warning.elapsed
-        };
-        draw_speed_warning(center_x, top, warning_elapsed);
-    } else {
-        clear_speed_warning();
     }
 }
 
@@ -1261,47 +1532,169 @@ unsafe fn flagship_map_body(fleet: usize) -> Option<usize> {
     fallback
 }
 
-/// Where a fleet is drawn on the map, in world coordinates.
+/// A live fleet's drawn map marker in world coordinates plus the camera depth the high-zoom
+/// marker path passes to `Gfx_WorldToScreenShaken`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct FleetMarker {
+    pub(super) world: [f32; 2],
+    pub(super) camera_depth: f32,
+}
+
+/// Where a fleet is drawn on the map, in world coordinates, with the high-zoom marker depth.
 ///
 /// Mirrors `Player_GetAimPoint`: zoomed out, the fleet is drawn as the escadra circle at its
 /// logical position (`+0x150`). In high zoom the game draws the lead `(0, 0)` per-ship
-/// `MapShipBody` steered by `MapShipBody_FollowRoute` (`0x1401186a0`), so that body is followed.
+/// `MapShipBody` steered by `MapShip_FollowRoute` (`0x1401186a0`), so that body is followed.
 ///
 /// # Safety
 /// Call with `fleet` a live escadra revalidated in this callback; every pointer is read once and
 /// never retained.
-pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
+pub(super) unsafe fn drawn_fleet_marker(fleet: usize) -> Option<FleetMarker> {
     if read::<i32>(MAP_ZOOM_MODE) == 1 {
         if let Some(body) = flagship_map_body(fleet) {
             if let Some(position) = rd::<[f32; 2]>(body + offset_of!(Body, position_x))
                 .filter(|pos| pos.iter().all(|value| value.is_finite()))
             {
-                return Some(position);
+                let camera_depth = map_ship_camera_depth(body);
+                return Some(FleetMarker {
+                    world: position,
+                    camera_depth,
+                });
             }
         }
     }
-    rd::<[f32; 2]>(fleet + FLEET_POSITION).filter(|pos| pos.iter().all(|value| value.is_finite()))
+    let world = rd::<[f32; 2]>(fleet + FLEET_POSITION)
+        .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
+    Some(FleetMarker {
+        world,
+        camera_depth: 1.0,
+    })
 }
 
-/// The screen point the native range circles and white fleet marker are centred on, shared by the
-/// shelling ring and the targeting arrow origin.
+/// Where a fleet is drawn on the map, in world coordinates.
 ///
-/// Mirrors `displayLables` (`0x14010a980`): it projects the escadra's logical map anchor
-/// (`fleet + 0x150`) with `Vec2_WorldToScreen` and the current zoom divisor, with no per-ship map
-/// body or `Gfx_WorldToScreenShaken` parallax offset.
+/// # Safety
+/// Call with `fleet` a live escadra revalidated in this callback; every pointer is read once and
+/// never retained.
+pub(super) unsafe fn drawn_fleet_position(fleet: usize) -> Option<[f32; 2]> {
+    drawn_fleet_marker(fleet).map(|marker| marker.world)
+}
+
+/// `MapShipBody_GetAdjustedDepth` (`0x1400f5200`, vtable slot `+0x1d0`): the body's depth minus
+/// the linked escadra's altitude term. Falls back to `1.0` when the depth cannot be read.
+///
+/// # Safety
+/// `body` is a live `MapShipBody` pointer read from the fleet's map-body list on the game thread.
+unsafe fn map_ship_camera_depth(body: usize) -> f32 {
+    // Body.z is at +0x90c; the mark Link node pointer is at +0xa50 and its altitude at +0x168.
+    let z = rd::<f32>(body + 0x90c).filter(|value| value.is_finite());
+    let Some(z) = z else {
+        return 1.0;
+    };
+    let node = rd::<usize>(body + 0xa50).unwrap_or(0);
+    if node != 0 {
+        if let Some(altitude) = rd::<f32>(node + FLEET_ALTITUDE).filter(|value| value.is_finite()) {
+            let adjusted = z - (altitude / MAX_ALTITUDE) * PARALLAX_FACTOR;
+            if adjusted.is_finite() {
+                return adjusted;
+            }
+        }
+    }
+    z
+}
+
+/// `Gfx_WorldToScreenShaken` (`0x140216bb0`): offset added to an already-projected point for
+/// the high-zoom marker parallax. `camera_distance` is `MapShipBody_GetAdjustedDepth`.
+///
+/// # Safety
+/// Call on the game thread; reads fixed 1.163 globals and the live player escadra altitude.
+unsafe fn shaken_offset(screen: [f32; 2], camera_distance: f32) -> Option<[f32; 2]> {
+    if !camera_distance.is_finite() {
+        return None;
+    }
+    let s = (1.0 - camera_distance).max(0.0).sqrt();
+    let player: usize = read(PLAYER_ESCADRA);
+    let altitude = if player != 0 {
+        rd::<f32>(player + FLEET_ALTITUDE)
+            .filter(|value| value.is_finite())
+            .unwrap_or(0.0)
+    } else {
+        0.0
+    };
+    let depth = camera_distance + (altitude / MAX_ALTITUDE) * PARALLAX_FACTOR;
+    if !depth.is_finite() || depth.abs() <= f32::EPSILON {
+        return None;
+    }
+    let zoom = rd::<f32>(MAP_ZOOM_SCALE)?;
+    let view = rd::<[f32; 2]>(VIEW_CENTER)?;
+    let fast = rd::<[f32; 2]>(FAST_SHAKE)?;
+    let slow = rd::<[f32; 2]>(SLOW_SHAKE)?;
+    if !zoom.is_finite()
+        || !view.iter().all(|value| value.is_finite())
+        || !fast.iter().all(|value| value.is_finite())
+        || !slow.iter().all(|value| value.is_finite())
+    {
+        return None;
+    }
+    let centre = [
+        view[0] - (fast[0] + slow[0]) * zoom,
+        view[1] - (fast[1] + slow[1]) * zoom,
+    ];
+    let factor = PARALLAX_FACTOR * s / depth;
+    let offset = [
+        (screen[0] - centre[0]) * factor,
+        (screen[1] - centre[1]) * factor,
+    ];
+    offset
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(offset)
+}
+
+/// Screen space of the drawn white fleet marker in the map's pre-fisheye target, matching the
+/// native missile-arrow origin (`Player_GetAimPoint`/`Hud_MissileRangeIndicator`). At high zoom
+/// this includes the `1.3` projection divisor and the altitude-dependent parallax offset.
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
 /// this callback.
 pub(super) unsafe fn marker_screen_position(fleet: usize) -> Option<[f32; 2]> {
-    let world = rd::<[f32; 2]>(fleet + FLEET_POSITION)
-        .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
-    let point = project(world);
-    point.iter().all(|value| value.is_finite()).then_some(point)
+    let marker = drawn_fleet_marker(fleet)?;
+    let screen = project_with_divisor(marker.world, projection_divisor());
+    if !screen.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let screen = if read::<i32>(MAP_ZOOM_MODE) == 1 {
+        let offset = shaken_offset(screen, marker.camera_depth).unwrap_or([0.0, 0.0]);
+        [screen[0] + offset[0], screen[1] + offset[1]]
+    } else {
+        screen
+    };
+    screen
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(screen)
 }
 
-/// Whether a screen point lies inside the ring `draw_range_ring` draws around `centre`: the same
-/// world radius, scaled by the same zoom multiplier the circle primitive applies.
+/// Pre-fisheye screen space of a world point (e.g. a selected target city), matching the native
+/// missile-arrow target projection: divisor `1.3` in high zoom, else `1.0`.
+///
+/// # Safety
+/// Call on the Steam 1.163 campaign render seam; the projection takes only the mod-owned point.
+pub(super) unsafe fn target_screen_position(point: [f32; 2]) -> Option<[f32; 2]> {
+    if !point.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let projected = project_with_divisor(point, projection_divisor());
+    projected
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(projected)
+}
+
+/// Whether a pre-fisheye screen point lies inside the ring `draw_range_ring` draws around
+/// `centre`: the same world radius, scaled by the same zoom multiplier the circle primitive
+/// applies.
 ///
 /// # Safety
 /// Call on the game thread; the zoom multiplier is a fixed 1.163 global.
@@ -1313,37 +1706,7 @@ pub(super) unsafe fn ring_contains(centre: [f32; 2], radius: f32, point: [f32; 2
     (point[0] - centre[0]).hypot(point[1] - centre[1]) <= radius * scale
 }
 
-/// Origin of the native `MISSILE_MARK` arrow: `Vec2_WorldToScreen(fleet+0x150, false, 1.0)`.
-/// The native GUI-pass arrow always projects the fleet anchor with divisor `1.0` and does not
-/// apply the high-zoom `1.3` divisor or the `ps_fisheye` warp; matching that projection is what
-/// keeps our arrow's angle identical to vanilla at every map zoom level.
-///
-/// # Safety
-/// Call on the Steam 1.163 campaign render seam with `fleet` a live escadra revalidated in this
-/// callback.
-pub(super) unsafe fn native_arrow_origin(fleet: usize) -> Option<[f32; 2]> {
-    let point = rd::<[f32; 2]>(fleet + FLEET_POSITION)
-        .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
-    native_arrow_projection(point)
-}
-
-/// Raw post-`ps_main` screen projection used by the targeting arrow (divisor `1.0`), also used
-/// for a selected target city so the ship-to-city arrow shares the fleet origin's projection.
-///
-/// # Safety
-/// Call on the Steam 1.163 campaign render seam; the projection takes only the mod-owned point.
-pub(super) unsafe fn native_arrow_projection(point: [f32; 2]) -> Option<[f32; 2]> {
-    if !point.iter().all(|value| value.is_finite()) {
-        return None;
-    }
-    let mut point = point;
-    let project: unsafe extern "win64" fn(*mut [f32; 2], bool, f32) =
-        std::mem::transmute(WORLD_TO_SCREEN);
-    project(&mut point, false, 1.0);
-    point.iter().all(|value| value.is_finite()).then_some(point)
-}
-
-/// The cursor in the same screen space the arrow and the ring are drawn in.
+/// The cursor in post-`ps_main` raw screen space (top-left origin).
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam, with the live cursor owned by the game thread.
@@ -1359,24 +1722,55 @@ pub(super) unsafe fn cursor_tip() -> Option<[f32; 2]> {
     tip.iter().all(|value| value.is_finite()).then_some(tip)
 }
 
-/// Draws a fleet-to-cursor arrow with the same screen-space layout as native `MISSILE_MARK`.
-/// `origin` is the native raw fleet projection from [`native_arrow_origin`], and the tip is the
-/// raw cursor screen position; both are post-`ps_main` coordinates. The native line calls take
-/// only mod-owned points.
+/// Maps a post-`ps_main` raw cursor pixel back into the pre-fisheye source position that
+/// `ps_fisheye` maps to that pixel, so a pre-fisheye line can end exactly on the cursor.
 ///
 /// # Safety
-/// Call only at the post-`ps_main` map seam, with the live cursor owned by the game thread.
+/// Call on the game thread with the map post-processing globals live.
+unsafe fn inverse_fisheye(point: [f32; 2]) -> Option<[f32; 2]> {
+    let width = read::<i32>(GRAPHICS_FRAME_WIDTH);
+    let height = read::<i32>(GRAPHICS_FRAME_HEIGHT);
+    let (width, height) = if width > 0 && height > 0 {
+        (width as f32, height as f32)
+    } else {
+        (SCREEN_WIDTH, SCREEN_HEIGHT)
+    };
+    let nx = (point[0] / width - 0.5) * 2.0 * FISHEYE_SCALE;
+    let ny = (point[1] / height - 0.5) * 2.0 * FISHEYE_SCALE;
+    let tx = nx * (1.0 + ny * ny / 9.0);
+    let ty = ny * (1.0 + nx * nx / 9.0);
+    let source = [(tx * 0.5 + 0.5) * width, (ty * 0.5 + 0.5) * height];
+    source
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(source)
+}
+
+/// The live cursor in the pre-fisheye map target, for arrows drawn before `ps_fisheye`.
+///
+/// # Safety
+/// Call only on the Steam 1.163 campaign render seam, with the live cursor owned by the game thread.
+pub(super) unsafe fn cursor_pre_fisheye_tip() -> Option<[f32; 2]> {
+    inverse_fisheye(cursor_tip()?)
+}
+
+/// Draws a fleet-to-cursor arrow in the map's pre-fisheye target. `origin` is the drawn white
+/// marker screen position from [`marker_screen_position`], and the tip is the cursor mapped back
+/// through `ps_fisheye` so it lands exactly on the unwarped cursor after the post pass.
+///
+/// # Safety
+/// Call only at the pre-fisheye map seam, with the live cursor owned by the game thread.
 pub(super) unsafe fn draw_targeting_arrow(origin: [f32; 2]) {
-    let Some(tip) = cursor_tip() else {
+    let Some(tip) = cursor_pre_fisheye_tip() else {
         return;
     };
     draw_arrow(origin, tip);
 }
 
-/// Draws the same 1 px ship arrow to an explicit tip, e.g. a selected target city.
+/// Draws the same 1 px ship arrow to an explicit pre-fisheye screen-space tip.
 ///
 /// # Safety
-/// Call only at the post-`ps_main` map seam with finite screen-space points.
+/// Call only at the pre-fisheye map seam with finite screen-space points.
 pub(super) unsafe fn draw_arrow(origin: [f32; 2], tip: [f32; 2]) {
     if !origin
         .iter()
@@ -1420,23 +1814,40 @@ pub(super) unsafe fn draw_arrow(origin: [f32; 2], tip: [f32; 2]) {
 ///
 /// # Safety
 /// Call on the Steam 1.163 campaign render seam with the native line renderer live.
-unsafe fn draw_shells(frame: &Frame) {
+unsafe fn draw_shells(frame: &Frame, camera_depth: f32) {
     let zoom_scale: f32 = read(MAP_ZOOM_SCALE);
     if !zoom_scale.is_finite() || zoom_scale <= 0.0 {
         return;
     }
+    let high_zoom = read::<i32>(MAP_ZOOM_MODE) == 1;
+    let divisor = projection_divisor();
     for shell in frame.shells.iter().take(frame.shell_count) {
         let direction = [shell.rotation.cos(), shell.rotation.sin()];
         let side = [-direction[1], direction[0]];
         let curvature = (std::f32::consts::PI * shell.progress).sin();
         let spread = shell.spread * 0.35 * curvature;
         let arc = curvature * 1.5;
-        let centre = project([
-            shell.world[0] + side[0] * spread,
-            shell.world[1] + side[1] * spread - arc,
-        ]);
+        let mut centre = project_with_divisor(
+            [
+                shell.world[0] + side[0] * spread,
+                shell.world[1] + side[1] * spread - arc,
+            ],
+            divisor,
+        );
         if !centre.iter().all(|value| value.is_finite()) {
             continue;
+        }
+        // High-zoom markers carry the altitude-dependent parallax offset; fade the launch-point
+        // offset out along the flight so the round starts on the drawn white marker and lands on
+        // the plain city projection.
+        if high_zoom {
+            let origin_screen = project_with_divisor(shell.launch_origin, divisor);
+            if origin_screen.iter().all(|value| value.is_finite()) {
+                let offset = shaken_offset(origin_screen, camera_depth).unwrap_or([0.0, 0.0]);
+                let remaining = (1.0 - shell.progress).clamp(0.0, 1.0);
+                centre[0] += offset[0] * remaining;
+                centre[1] += offset[1] * remaining;
+            }
         }
         for radius in SHELL_DOT_RINGS_PX {
             screen_circle(centre, radius / zoom_scale, SHELL_COLOR, SHELL_DOT_WIDTH);
@@ -1481,7 +1892,7 @@ unsafe fn draw_impacts(frame: &Frame) {
 }
 
 /// Draws the current per-round simulation at the parent's native map-render seam.
-unsafe fn draw() {
+unsafe fn draw(camera_depth: f32) {
     let (frame, rounds, effective_hits, origin, target) = {
         let Ok(state) = STATE.try_lock() else {
             return;
@@ -1507,13 +1918,15 @@ unsafe fn draw() {
             frame.impact_count,
         );
     }
-    draw_shells(&frame);
+    draw_shells(&frame, camera_depth);
     draw_impacts(&frame);
 }
 
-pub(crate) unsafe fn draw_with_clock(clock: f64, origin: Option<[f32; 2]>) {
+pub(crate) unsafe fn draw_with_clock(clock: f64, marker: Option<FleetMarker>) {
+    let origin = marker.map(|marker| marker.world);
+    let camera_depth = marker.map_or(1.0, |marker| marker.camera_depth);
     if sample(clock, origin) {
-        draw();
+        draw(camera_depth);
     } else if let Ok(mut state) = STATE.try_lock() {
         state.elapsed = 0.0;
     }
