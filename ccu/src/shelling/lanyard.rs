@@ -400,13 +400,7 @@ fn integrate_chain(
     }
 }
 
-/// Updates the lanyard every game tick. Returns `true` on the frame the handle is pulled down far
-/// enough to fire while the firing conditions are met; the caller then starts the barrage.
-pub(super) unsafe fn update(visible: bool) -> bool {
-    let now = Instant::now();
-    let Ok(mut state) = LANYARD.try_lock() else {
-        return false;
-    };
+fn advance_tick(state: &mut Lanyard, now: Instant) -> f32 {
     let dt = state
         .last_tick
         .map(|last| {
@@ -416,13 +410,19 @@ pub(super) unsafe fn update(visible: bool) -> bool {
         })
         .unwrap_or(0.0);
     state.last_tick = Some(now);
+    dt
+}
+
+/// Applies the visibility transitions before any physics runs. Returns `true` when the lanyard is
+/// already hidden and the frame can end immediately.
+fn apply_visibility(state: &mut Lanyard, visible: bool) -> bool {
     if !visible {
         match state.mode {
             Mode::Hidden => {
                 state.reset_hidden();
                 HIT_VALID.store(false, Relaxed);
                 PRESS_PENDING.store(false, Relaxed);
-                return false;
+                return true;
             }
             Mode::Retracting => {}
             _ => {
@@ -459,7 +459,12 @@ pub(super) unsafe fn update(visible: bool) -> bool {
         state.place_vertical(deploy);
         PRESS_PENDING.store(false, Relaxed);
     }
+    false
+}
 
+/// Tracks the panel anchor and camera panning, returning the gravity + inertial acceleration used
+/// by the rope integrator this frame.
+unsafe fn update_anchor(state: &mut Lanyard, dt: f32) -> [f32; 2] {
     let anchor = {
         let panel = crate::map_overlay::fleet_panel_native_shake();
         [ANCHOR[0] + panel[0], ANCHOR[1] + panel[1]]
@@ -522,7 +527,23 @@ pub(super) unsafe fn update(visible: bool) -> bool {
         state.last_pan_target = None;
     }
 
-    let pointer = visual::cursor_tip();
+    [
+        pan_force[0] - anchor_acc[0],
+        GRAVITY + pan_force[1] - anchor_acc[1],
+    ]
+}
+
+struct PointerInput {
+    pointer: Option<[f32; 2]>,
+    held: bool,
+}
+
+/// Polls the pointer and handles the press that grabs the handle, logging rejected presses.
+unsafe fn handle_pointer(
+    pointer: Option<[f32; 2]>,
+    state: &mut Lanyard,
+    visible: bool,
+) -> PointerInput {
     let lmb_down = (GetAsyncKeyState(VK_LBUTTON as i32) as u16 & 0x8000) != 0;
     let event_press = PRESS_PENDING.swap(false, Relaxed);
     let poll_press =
@@ -588,214 +609,273 @@ pub(super) unsafe fn update(visible: bool) -> bool {
             }
         }
     }
+    PointerInput { pointer, held }
+}
 
-    let effective_accel = [
-        pan_force[0] - anchor_acc[0],
-        GRAVITY + pan_force[1] - anchor_acc[1],
-    ];
-    let mut fired = false;
-    match state.mode {
-        Mode::Dropping => {
-            if dt > 0.0 {
-                state.deploy_vel += GRAVITY * dt;
-                state.deploy_length += state.deploy_vel * dt;
-                if state.deploy_length >= REST_LENGTH {
-                    state.deploy_length = REST_LENGTH;
-                    state.deploy_vel = 0.0;
-                    state.stretch = 1.0;
-                    state.mode = Mode::Free;
-                }
-            }
-            let deploy = state.deploy_length;
-            state.place_vertical(deploy);
+fn update_dropping(state: &mut Lanyard, dt: f32) {
+    if dt > 0.0 {
+        state.deploy_vel += GRAVITY * dt;
+        state.deploy_length += state.deploy_vel * dt;
+        if state.deploy_length >= REST_LENGTH {
+            state.deploy_length = REST_LENGTH;
+            state.deploy_vel = 0.0;
+            state.stretch = 1.0;
+            state.mode = Mode::Free;
         }
-        Mode::Grabbed => {
-            if !held || pointer.is_none() || !visible {
-                state.mode = if visible {
-                    Mode::Free
-                } else {
-                    Mode::Retracting
-                };
-            } else if let Some(point) = pointer {
-                // Interior joints keep falling/sagging while the handle is pinned to the pointer.
-                if dt > 0.0 {
-                    let damping = (-ROPE_DAMPING * dt).exp();
-                    for index in 1..ROPE_SEGMENTS {
-                        let velocity = [
-                            (state.points[index].vel[0] + effective_accel[0] * dt) * damping,
-                            (state.points[index].vel[1] + effective_accel[1] * dt) * damping,
-                        ];
-                        state.points[index].vel = velocity;
-                        state.points[index].pos[0] += velocity[0] * dt;
-                        state.points[index].pos[1] += velocity[1] * dt;
-                    }
-                }
-                let raw = [
-                    point[0] + state.grab_offset[0],
-                    point[1] + state.grab_offset[1],
-                ];
-                let delta = [raw[0] - state.anchor[0], raw[1] - state.anchor[1]];
-                let distance = delta[0].hypot(delta[1]);
-                let max_total = REST_LENGTH + PULL_MAX_PX;
-                let clamped = distance.clamp(MIN_HANDLE_DISTANCE, max_total);
-                let direction = if distance > 0.0001 {
-                    [delta[0] / distance, delta[1] / distance]
-                } else {
-                    state.handle_direction()
-                };
-                let centre = [
-                    state.anchor[0] + direction[0] * clamped,
-                    state.anchor[1] + direction[1] * clamped,
-                ];
-                let previous = state.handle_center();
-                let velocity = if dt > 0.0 {
-                    [
-                        ((centre[0] - previous[0]) / dt).clamp(-4000.0, 4000.0),
-                        ((centre[1] - previous[1]) / dt).clamp(-4000.0, 4000.0),
-                    ]
-                } else {
-                    state.points[ROPE_SEGMENTS].vel
-                };
-                state.points[ROPE_SEGMENTS].pos = centre;
-                state.points[ROPE_SEGMENTS].vel = velocity;
-                let stretched = clamped > REST_LENGTH;
-                state.stretch = (clamped / REST_LENGTH).max(1.0);
-                if stretched {
-                    solve_rope(
-                        &mut state.points,
-                        clamped / ROPE_SEGMENTS as f32,
-                        true,
-                        true,
-                    );
-                } else {
-                    solve_rope(&mut state.points, SEGMENT_LENGTH, false, true);
-                }
-                state.points[0].pos = state.anchor;
-                let down = point[1] - state.grab_pointer_y;
-                let extension = clamped - REST_LENGTH;
-                if dt > 0.0 {
-                    state.pull_clock += dt;
-                    let sample = [state.pull_clock, point[1]];
-                    let len = state.pull_history_len;
-                    if len < PULL_HISTORY_LEN {
-                        state.pull_history[len] = sample;
-                        state.pull_history_len = len + 1;
-                    } else {
-                        state.pull_history.copy_within(1..PULL_HISTORY_LEN, 0);
-                        state.pull_history[PULL_HISTORY_LEN - 1] = sample;
-                    }
-                }
-                let mut down_speed = 0.0;
-                if state.pull_history_len >= 2 {
-                    let newest = state.pull_history[state.pull_history_len - 1];
-                    let mut reference = 0;
-                    for index in (0..state.pull_history_len - 1).rev() {
-                        reference = index;
-                        if newest[0] - state.pull_history[index][0] >= PULL_SPEED_WINDOW_SECONDS {
-                            break;
-                        }
-                    }
-                    let span = newest[0] - state.pull_history[reference][0];
-                    if span >= PULL_MIN_WINDOW_SECONDS {
-                        down_speed = (newest[1] - state.pull_history[reference][1]) / span;
-                    }
-                }
-                let real_pull = down_speed >= PULL_TRIGGER_SPEED_PX_S;
-                if state.armed
-                    && down >= PULL_TRIGGER_PX
-                    && extension >= PULL_MIN_EXTENSION_PX
-                    && real_pull
-                {
-                    state.mode = Mode::Retracting;
-                    state.armed = false;
-                    state.pull_history_len = 0;
-                    fired = true;
-                }
-            }
-        }
-        Mode::Free => {
-            if dt > 0.0 {
-                let recovering = state.stretch > 1.001;
-                if recovering {
-                    state.stretch =
-                        1.0 + (state.stretch - 1.0) * (-STRETCH_RECOVERY_RATE * dt).exp();
-                    if state.stretch <= 1.001 {
-                        state.stretch = 1.0;
-                    }
-                }
-                let segment_length = if recovering {
-                    SEGMENT_LENGTH * state.stretch
-                } else {
-                    SEGMENT_LENGTH
-                };
-                integrate_chain(
-                    &mut state.points,
-                    dt,
-                    effective_accel,
-                    segment_length,
-                    recovering,
-                );
-                state.points[0].pos = state.anchor;
-                if !state
-                    .points
-                    .iter()
-                    .all(|point| point.pos.iter().all(|value| value.is_finite()))
-                {
-                    state.stretch = 1.0;
-                    state.anchor = ANCHOR;
-                    state.place_vertical(REST_LENGTH);
-                }
-            }
-        }
-        Mode::Retracting => {
-            if dt > 0.0 {
-                let anchor = state.anchor;
-                let centre = state.handle_center();
-                let relative = [centre[0] - anchor[0], centre[1] - anchor[1]];
-                let radius = relative[0].hypot(relative[1]);
-                let limit = max_grabbed_distance();
-                let progress = (1.0 - radius / limit).clamp(0.0, 1.0);
-                let speed = RETRACT_MIN_SPEED + RETRACT_ACCEL_SPEED * progress * progress;
-                if radius <= HANDLE_LENGTH * 0.5 + 2.0 || radius <= 0.0001 {
-                    state.reset_hidden();
-                } else {
-                    let new_radius = (radius - speed * dt).max(0.0);
-                    let ratio = new_radius / radius;
-                    for index in 1..ROPE_POINTS {
-                        state.points[index].pos = [
-                            anchor[0] + (state.points[index].pos[0] - anchor[0]) * ratio,
-                            anchor[1] + (state.points[index].pos[1] - anchor[1]) * ratio,
-                        ];
-                        state.points[index].vel = [0.0; 2];
-                    }
-                    if new_radius <= HANDLE_LENGTH * 0.5 + 2.0 {
-                        state.reset_hidden();
-                    }
-                }
-            }
-        }
-        Mode::Hidden => {}
     }
+    let deploy = state.deploy_length;
+    state.place_vertical(deploy);
+}
 
-    if state.mode != Mode::Hidden {
-        let centre = state.handle_center();
-        let direction = state.handle_direction();
-        if centre
-            .iter()
-            .chain(direction.iter())
-            .all(|value| value.is_finite())
-        {
-            HIT_X.store(centre[0].to_bits(), Relaxed);
-            HIT_Y.store(centre[1].to_bits(), Relaxed);
-            HIT_DX.store(direction[0].to_bits(), Relaxed);
-            HIT_DY.store(direction[1].to_bits(), Relaxed);
-            HIT_VALID.store(true, Relaxed);
-        } else {
-            HIT_VALID.store(false, Relaxed);
+fn record_pull_sample(state: &mut Lanyard, dt: f32, pointer_y: f32) {
+    if dt <= 0.0 {
+        return;
+    }
+    state.pull_clock += dt;
+    let sample = [state.pull_clock, pointer_y];
+    let len = state.pull_history_len;
+    if len < PULL_HISTORY_LEN {
+        state.pull_history[len] = sample;
+        state.pull_history_len = len + 1;
+    } else {
+        state.pull_history.copy_within(1..PULL_HISTORY_LEN, 0);
+        state.pull_history[PULL_HISTORY_LEN - 1] = sample;
+    }
+}
+
+fn pull_down_speed(state: &Lanyard) -> f32 {
+    if state.pull_history_len < 2 {
+        return 0.0;
+    }
+    let newest = state.pull_history[state.pull_history_len - 1];
+    let mut reference = 0;
+    for index in (0..state.pull_history_len - 1).rev() {
+        reference = index;
+        if newest[0] - state.pull_history[index][0] >= PULL_SPEED_WINDOW_SECONDS {
+            break;
         }
+    }
+    let span = newest[0] - state.pull_history[reference][0];
+    if span >= PULL_MIN_WINDOW_SECONDS {
+        (newest[1] - state.pull_history[reference][1]) / span
+    } else {
+        0.0
+    }
+}
+
+/// Updates the pinned-handle rope while grabbed and reports whether the pull triggered firing.
+fn update_grabbed(
+    state: &mut Lanyard,
+    visible: bool,
+    dt: f32,
+    effective_accel: [f32; 2],
+    pointer: Option<[f32; 2]>,
+    held: bool,
+) -> bool {
+    if !held || pointer.is_none() || !visible {
+        state.mode = if visible {
+            Mode::Free
+        } else {
+            Mode::Retracting
+        };
+        return false;
+    }
+    let Some(point) = pointer else {
+        return false;
+    };
+
+    // Interior joints keep falling/sagging while the handle is pinned to the pointer.
+    if dt > 0.0 {
+        let damping = (-ROPE_DAMPING * dt).exp();
+        for index in 1..ROPE_SEGMENTS {
+            let velocity = [
+                (state.points[index].vel[0] + effective_accel[0] * dt) * damping,
+                (state.points[index].vel[1] + effective_accel[1] * dt) * damping,
+            ];
+            state.points[index].vel = velocity;
+            state.points[index].pos[0] += velocity[0] * dt;
+            state.points[index].pos[1] += velocity[1] * dt;
+        }
+    }
+    let raw = [
+        point[0] + state.grab_offset[0],
+        point[1] + state.grab_offset[1],
+    ];
+    let delta = [raw[0] - state.anchor[0], raw[1] - state.anchor[1]];
+    let distance = delta[0].hypot(delta[1]);
+    let max_total = REST_LENGTH + PULL_MAX_PX;
+    let clamped = distance.clamp(MIN_HANDLE_DISTANCE, max_total);
+    let direction = if distance > 0.0001 {
+        [delta[0] / distance, delta[1] / distance]
+    } else {
+        state.handle_direction()
+    };
+    let centre = [
+        state.anchor[0] + direction[0] * clamped,
+        state.anchor[1] + direction[1] * clamped,
+    ];
+    let previous = state.handle_center();
+    let velocity = if dt > 0.0 {
+        [
+            ((centre[0] - previous[0]) / dt).clamp(-4000.0, 4000.0),
+            ((centre[1] - previous[1]) / dt).clamp(-4000.0, 4000.0),
+        ]
+    } else {
+        state.points[ROPE_SEGMENTS].vel
+    };
+    state.points[ROPE_SEGMENTS].pos = centre;
+    state.points[ROPE_SEGMENTS].vel = velocity;
+    let stretched = clamped > REST_LENGTH;
+    state.stretch = (clamped / REST_LENGTH).max(1.0);
+    if stretched {
+        solve_rope(
+            &mut state.points,
+            clamped / ROPE_SEGMENTS as f32,
+            true,
+            true,
+        );
+    } else {
+        solve_rope(&mut state.points, SEGMENT_LENGTH, false, true);
+    }
+    state.points[0].pos = state.anchor;
+    let down = point[1] - state.grab_pointer_y;
+    let extension = clamped - REST_LENGTH;
+    record_pull_sample(state, dt, point[1]);
+    let real_pull = pull_down_speed(state) >= PULL_TRIGGER_SPEED_PX_S;
+    let fired =
+        state.armed && down >= PULL_TRIGGER_PX && extension >= PULL_MIN_EXTENSION_PX && real_pull;
+    if fired {
+        state.mode = Mode::Retracting;
+        state.armed = false;
+        state.pull_history_len = 0;
+    }
+    fired
+}
+
+fn update_free(state: &mut Lanyard, dt: f32, effective_accel: [f32; 2]) {
+    if dt <= 0.0 {
+        return;
+    }
+    let recovering = state.stretch > 1.001;
+    if recovering {
+        state.stretch = 1.0 + (state.stretch - 1.0) * (-STRETCH_RECOVERY_RATE * dt).exp();
+        if state.stretch <= 1.001 {
+            state.stretch = 1.0;
+        }
+    }
+    let segment_length = if recovering {
+        SEGMENT_LENGTH * state.stretch
+    } else {
+        SEGMENT_LENGTH
+    };
+    integrate_chain(
+        &mut state.points,
+        dt,
+        effective_accel,
+        segment_length,
+        recovering,
+    );
+    state.points[0].pos = state.anchor;
+    if !state
+        .points
+        .iter()
+        .all(|point| point.pos.iter().all(|value| value.is_finite()))
+    {
+        state.stretch = 1.0;
+        state.anchor = ANCHOR;
+        state.place_vertical(REST_LENGTH);
+    }
+}
+
+fn update_retracting(state: &mut Lanyard, dt: f32) {
+    if dt <= 0.0 {
+        return;
+    }
+    let anchor = state.anchor;
+    let centre = state.handle_center();
+    let relative = [centre[0] - anchor[0], centre[1] - anchor[1]];
+    let radius = relative[0].hypot(relative[1]);
+    let limit = max_grabbed_distance();
+    let progress = (1.0 - radius / limit).clamp(0.0, 1.0);
+    let speed = RETRACT_MIN_SPEED + RETRACT_ACCEL_SPEED * progress * progress;
+    if radius <= HANDLE_LENGTH * 0.5 + 2.0 || radius <= 0.0001 {
+        state.reset_hidden();
+        return;
+    }
+    let new_radius = (radius - speed * dt).max(0.0);
+    let ratio = new_radius / radius;
+    for index in 1..ROPE_POINTS {
+        state.points[index].pos = [
+            anchor[0] + (state.points[index].pos[0] - anchor[0]) * ratio,
+            anchor[1] + (state.points[index].pos[1] - anchor[1]) * ratio,
+        ];
+        state.points[index].vel = [0.0; 2];
+    }
+    if new_radius <= HANDLE_LENGTH * 0.5 + 2.0 {
+        state.reset_hidden();
+    }
+}
+
+fn publish_hit_geometry(state: &Lanyard) {
+    if state.mode == Mode::Hidden {
+        HIT_VALID.store(false, Relaxed);
+        return;
+    }
+    let centre = state.handle_center();
+    let direction = state.handle_direction();
+    if centre
+        .iter()
+        .chain(direction.iter())
+        .all(|value| value.is_finite())
+    {
+        HIT_X.store(centre[0].to_bits(), Relaxed);
+        HIT_Y.store(centre[1].to_bits(), Relaxed);
+        HIT_DX.store(direction[0].to_bits(), Relaxed);
+        HIT_DY.store(direction[1].to_bits(), Relaxed);
+        HIT_VALID.store(true, Relaxed);
     } else {
         HIT_VALID.store(false, Relaxed);
     }
+}
+
+/// Updates the lanyard every game tick. Returns `true` on the frame the handle is pulled down far
+/// enough to fire while the firing conditions are met; the caller then starts the barrage.
+pub(super) unsafe fn update(visible: bool) -> bool {
+    let now = Instant::now();
+    let Ok(mut state) = LANYARD.try_lock() else {
+        return false;
+    };
+    let dt = advance_tick(&mut state, now);
+    if apply_visibility(&mut state, visible) {
+        return false;
+    }
+    let effective_accel = update_anchor(&mut state, dt);
+    let pointer = visual::cursor_tip();
+    let input = handle_pointer(pointer, &mut state, visible);
+    let fired = match state.mode {
+        Mode::Dropping => {
+            update_dropping(&mut state, dt);
+            false
+        }
+        Mode::Grabbed => update_grabbed(
+            &mut state,
+            visible,
+            dt,
+            effective_accel,
+            input.pointer,
+            input.held,
+        ),
+        Mode::Free => {
+            update_free(&mut state, dt, effective_accel);
+            false
+        }
+        Mode::Retracting => {
+            update_retracting(&mut state, dt);
+            false
+        }
+        Mode::Hidden => false,
+    };
+    publish_hit_geometry(&state);
     fired
 }
 

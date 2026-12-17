@@ -288,6 +288,10 @@ static SHELL_FAILURE_LOGGED: AtomicBool = AtomicBool::new(false);
 /// predicate (including an alarmed garrison still at altitude 0). Read by the spawner hook at
 /// `0x1402d4699` while the raid is loading; Shipworks test raids leave it false.
 static RAID_AIRBORNE: AtomicBool = AtomicBool::new(false);
+/// Kept set from the native raid teardown until the campaign map is observed again, so CCU can
+/// distinguish its own tactical detour from leaving the campaign map and keep other fleets'
+/// shelling barrages paused across the raid.
+static RETURN_SCENE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 impl Raid {
     fn roll(&mut self) -> u32 {
@@ -502,6 +506,7 @@ unsafe fn start_inner(
             .collect();
         clear_shell_bodies();
         RAID_AIRBORNE.store(spawn_airborne, Ordering::Relaxed);
+        RETURN_SCENE_ACTIVE.store(false, Ordering::Relaxed);
         *raid = State::Loading(volume, fleet_ids, spawn_airborne);
     }
     let clear: unsafe extern "C" fn(usize) = std::mem::transmute(LINK_VEC_CLEAR);
@@ -545,15 +550,18 @@ unsafe fn push_link(vector: usize, node: usize) {
 
 /// Drops a tactical raid left marked active when the player exits it through a path that skips
 /// the native return (quit to title, then load a save). Safe to call only on the strategic map,
-/// where a tactical raid cannot own the scene; a pending level load stays `Loading`.
-pub(super) fn reset_abandoned_on_map() {
+/// where a tactical raid cannot own the scene; a pending level load stays `Loading`. Returns true
+/// when stale raid state was discarded so the caller can discard the matching shelling campaign
+/// session too.
+pub(super) fn reset_abandoned_on_map() -> bool {
     let Ok(mut state) = RAID.try_lock() else {
-        return;
+        return false;
     };
     if !matches!(*state, State::Active(_)) {
-        return;
+        return false;
     }
     *state = State::Idle;
+    RETURN_SCENE_ACTIVE.store(false, Ordering::Relaxed);
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
     RAID_AIRBORNE.store(false, Ordering::Relaxed);
     airborne::stop();
@@ -561,6 +569,21 @@ pub(super) fn reset_abandoned_on_map() {
     log::info!(
         "CCU: discarded stale shelling raid state after leaving the raid without native return"
     );
+    true
+}
+
+/// Whether CCU's shelling raid owns or is handing back the tactical scene. Used to keep waiting
+/// campaign barrages alive while `CAMPAIGN_MAP` is briefly zero.
+pub(super) fn scene_active() -> bool {
+    RETURN_SCENE_ACTIVE.load(Ordering::Relaxed)
+        || RAID
+            .try_lock()
+            .is_ok_and(|state| !matches!(*state, State::Idle))
+}
+
+/// Marks that the campaign map has been observed again after a CCU raid return.
+pub(super) fn mark_map_live() {
+    RETURN_SCENE_ACTIVE.store(false, Ordering::Relaxed);
 }
 
 pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
@@ -1595,6 +1618,9 @@ extern "C" fn after_teardown() {
         .lock()
         .ok()
         .map(|mut state| std::mem::replace(&mut *state, State::Idle));
+    if matches!(raid, Some(State::Active(_))) {
+        RETURN_SCENE_ACTIVE.store(true, Ordering::Relaxed);
+    }
     if let Some(State::Active(raid)) = raid {
         log::info!(
             "CCU: shelling raid native return completed: {}/{} real shells spawned ({} failed), {} cosmetic ground misses shown ({} near ships), {suppressed} kill cues suppressed",
@@ -1766,6 +1792,7 @@ unsafe extern "C" fn render_battle(first: usize, second: usize, third: usize) {
 
 /// Snapshot only scalar flight data. A spectator raid need not have a player HUD or ship.
 unsafe extern "C" fn draw_tracer() {
+    crate::tactical_hud::draw();
     let Ok(state) = RAID.lock() else {
         return;
     };

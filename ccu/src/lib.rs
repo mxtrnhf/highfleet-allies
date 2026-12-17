@@ -12,13 +12,16 @@ use hf_mod_support::{
     time,
 };
 
+mod aim_math;
 mod hf_events;
 mod hgbb_media;
 mod hgbb_stock;
+mod level_scale;
 mod map_overlay;
 mod objective_text;
 mod shelling;
 mod sound;
+mod tactical_hud;
 
 const CONFIG_PATH: &str = "Modloader/config/ccu.json";
 
@@ -26,11 +29,35 @@ const CONFIG_PATH: &str = "Modloader/config/ccu.json";
 #[serde(default)]
 struct Config {
     enable: bool,
+    combat_level_scaling: CombatLevelScaling,
+}
+
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+struct CombatLevelScaling {
+    enable: bool,
+    reference_radius: f32,
+    min_scale: f32,
+    max_scale: f32,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { enable: true }
+        Self {
+            enable: true,
+            combat_level_scaling: CombatLevelScaling::default(),
+        }
+    }
+}
+
+impl Default for CombatLevelScaling {
+    fn default() -> Self {
+        Self {
+            enable: true,
+            reference_radius: 50.0,
+            min_scale: 0.6,
+            max_scale: 3.0,
+        }
     }
 }
 
@@ -59,9 +86,16 @@ unsafe fn install() -> Result<(), String> {
     }
 
     sound::configure_shelling(native_sound::verify());
+    level_scale::configure(
+        config.combat_level_scaling.enable,
+        config.combat_level_scaling.reference_radius,
+        config.combat_level_scaling.min_scale,
+        config.combat_level_scaling.max_scale,
+    );
     hgbb_media::install_media();
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
     hgbb_stock::install(&mut session)?;
+    level_scale::install(&mut session)?;
     map_overlay::install(&mut session)?;
     shelling::install(&mut session)?;
     // SAFETY: Modloader serializes init and keeps this DLL alive for the process.

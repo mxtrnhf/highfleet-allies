@@ -10,10 +10,7 @@
 use std::{
     ffi::{c_char, CStr},
     mem::offset_of,
-    sync::{
-        atomic::{AtomicBool, Ordering::Relaxed},
-        Mutex,
-    },
+    sync::Mutex,
     time::{Duration, Instant},
 };
 
@@ -526,24 +523,26 @@ pub fn sample_frame(plan: &Plan, elapsed: f64) -> Frame {
     frame
 }
 
-struct State {
-    plan: Option<Plan>,
+struct PlanState {
+    plan: Plan,
     elapsed: f64,
     finished_at: Option<Instant>,
+    draw_logged: bool,
+}
+
+struct State {
+    plans: std::collections::BTreeMap<super::FleetId, PlanState>,
 }
 
 impl State {
     const fn new() -> Self {
         Self {
-            plan: None,
-            elapsed: 0.0,
-            finished_at: None,
+            plans: std::collections::BTreeMap::new(),
         }
     }
 }
 
 static STATE: Mutex<State> = Mutex::new(State::new());
-static DRAW_LOGGED: AtomicBool = AtomicBool::new(false);
 
 /// Visible-time clock for the selected target's card. Time only accumulates while the two
 /// closest map zoom levels are active, so a click made while zoomed out begins typing on the
@@ -632,6 +631,7 @@ static INTERRUPTED_WARNING_CLOCK: Mutex<InterruptedWarningClock> =
     Mutex::new(InterruptedWarningClock::new());
 
 pub(crate) fn begin(
+    fleet: super::FleetId,
     origin: [f32; 2],
     target: [f32; 2],
     start_clock: f64,
@@ -642,55 +642,70 @@ pub(crate) fn begin(
         return;
     };
     if let Ok(mut state) = STATE.try_lock() {
-        state.plan = Some(plan);
-        state.elapsed = 0.0;
-        state.finished_at = None;
-        DRAW_LOGGED.store(false, Relaxed);
+        state.plans.insert(
+            fleet,
+            PlanState {
+                plan,
+                elapsed: 0.0,
+                finished_at: None,
+                draw_logged: false,
+            },
+        );
     }
 }
 
 /// Records one launched round that resolved as an effective map hit. Rounds arrive in launch
 /// order as `charge_launched` debits them, so the hit list stays sorted for impact lookups.
-pub(crate) fn record_round(index: u32, effective: bool) {
+pub(crate) fn record_round(fleet: super::FleetId, index: u32, effective: bool) {
     if !effective {
         return;
     }
     let Ok(mut state) = STATE.try_lock() else {
         return;
     };
-    let Some(plan) = state.plan.as_mut() else {
+    let Some(entry) = state.plans.get_mut(&fleet) else {
         return;
     };
-    match plan.effective_hits.binary_search(&index) {
+    match entry.plan.effective_hits.binary_search(&index) {
         Ok(_) => {}
-        Err(position) => plan.effective_hits.insert(position, index),
+        Err(position) => entry.plan.effective_hits.insert(position, index),
     }
 }
 
-pub(crate) fn clear() {
+pub(crate) fn clear(fleet: super::FleetId) {
     if let Ok(mut state) = STATE.try_lock() {
-        state.plan = None;
-        state.elapsed = 0.0;
-        state.finished_at = None;
+        state.plans.remove(&fleet);
     }
 }
 
-/// Freezes the active barrage plan to only the rounds that have already launched. Their launch
-/// times, flight paths, tracer origins and recorded hit results are preserved, while no further
-/// rounds are scheduled.
-pub(crate) fn truncate(rounds: u32) {
+pub(crate) fn clear_all() {
+    if let Ok(mut state) = STATE.try_lock() {
+        state.plans.clear();
+    }
+}
+
+pub(crate) fn active_fleets() -> Vec<super::FleetId> {
+    STATE
+        .try_lock()
+        .map(|state| state.plans.keys().copied().collect())
+        .unwrap_or_default()
+}
+
+/// Freezes one barrage plan to only the rounds that have already launched. Their launch times,
+/// flight paths, tracer origins and recorded hit results are preserved, while no further rounds
+/// are scheduled.
+pub(crate) fn truncate(fleet: super::FleetId, rounds: u32) {
     let Ok(mut state) = STATE.try_lock() else {
         return;
     };
-    let Some(plan) = state.plan.as_mut() else {
-        return;
-    };
     if rounds == 0 {
-        state.plan = None;
-        state.elapsed = 0.0;
-        state.finished_at = None;
+        state.plans.remove(&fleet);
         return;
     }
+    let Some(entry) = state.plans.get_mut(&fleet) else {
+        return;
+    };
+    let plan = &mut entry.plan;
     if rounds < plan.rounds {
         plan.rounds = rounds;
         plan.end_seconds = plan.period_seconds * f64::from(rounds) + plan.flight_seconds;
@@ -700,27 +715,36 @@ pub(crate) fn truncate(rounds: u32) {
     plan.effective_hits.retain(|&hit| hit < rounds);
 }
 
-fn sample(clock: f64, origin: Option<[f32; 2]>) -> bool {
+fn sample(fleet: super::FleetId, clock: f64, origin: Option<[f32; 2]>) -> bool {
     let Ok(mut state) = STATE.try_lock() else {
         return false;
     };
-    let Some(plan) = state.plan.as_mut() else {
-        return false;
+    let remove = {
+        let Some(entry) = state.plans.get_mut(&fleet) else {
+            return false;
+        };
+        let Some(elapsed) = entry.plan.elapsed(clock) else {
+            return false;
+        };
+        entry.plan.record_launches(elapsed, origin);
+        let (duration, lifetime) = (entry.plan.end_seconds, entry.plan.burst_lifetime);
+        if elapsed < duration {
+            entry.elapsed = elapsed;
+            false
+        } else {
+            let now = Instant::now();
+            let finished = *entry.finished_at.get_or_insert(now);
+            let tail = now.duration_since(finished).as_secs_f64() / BURST_TAIL.as_secs_f64();
+            entry.elapsed = duration + tail * lifetime;
+            tail >= 1.0
+        }
     };
-    let Some(elapsed) = plan.elapsed(clock) else {
-        return false;
-    };
-    plan.record_launches(elapsed, origin);
-    let (duration, lifetime) = (plan.end_seconds, plan.burst_lifetime);
-    if elapsed < duration {
-        state.elapsed = elapsed;
-        return true;
+    if remove {
+        state.plans.remove(&fleet);
+        false
+    } else {
+        true
     }
-    let now = Instant::now();
-    let finished = *state.finished_at.get_or_insert(now);
-    let tail = now.duration_since(finished).as_secs_f64() / BURST_TAIL.as_secs_f64();
-    state.elapsed = duration + tail * lifetime;
-    tail < 1.0
 }
 
 /// Submits one native circle around a screen-space centre, built from the same zoom-scaled,
@@ -1028,6 +1052,479 @@ fn decode_glyph(decode_slot: u64, index: usize) -> u8 {
 /// # Safety
 /// Call on the game thread at the Steam 1.163 campaign render seam (`on_map_frame`), with the
 /// map renderer active and `city` finite world coordinates.
+struct TargetCardFrame {
+    elapsed: f32,
+    face_starts: [f32; TARGET_CARD_MAX_FACES],
+    civ_started_at: Option<f32>,
+    civ_erase_started_at: Option<f32>,
+    civ_erasing_chars: usize,
+    civ_erasing_faces: usize,
+    label_reveal_end: f32,
+}
+
+fn advance_target_card_clock(
+    now: Instant,
+    selected_at: Instant,
+    line1_len: usize,
+    show_civ_damage: bool,
+    face_count: usize,
+) -> Option<TargetCardFrame> {
+    let Ok(mut clock) = TARGET_CARD_CLOCK.try_lock() else {
+        return None;
+    };
+    if clock.token != Some(selected_at) {
+        clock.token = Some(selected_at);
+        clock.elapsed = 0.0;
+        clock.last_tick = None;
+        clock.faces = 0;
+        clock.face_starts.fill(f32::INFINITY);
+        clock.civ_started_at = None;
+        clock.civ_erase_started_at = None;
+        clock.civ_erasing_chars = 0;
+        clock.civ_erasing_faces = 0;
+    }
+    if let Some(last) = clock.last_tick {
+        clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+    }
+    clock.last_tick = Some(now);
+    let line1_end = line1_len as f32 * TARGET_CARD_TYPE_INTERVAL;
+    if show_civ_damage {
+        // Back at 1000+ shells: cancel any reverse erase in progress.
+        clock.civ_erase_started_at = None;
+        clock.civ_erasing_chars = 0;
+        clock.civ_erasing_faces = 0;
+    } else if clock.civ_erase_started_at.is_none() {
+        let visible_chars = clock.civ_started_at.map_or(0, |start| {
+            if clock.elapsed >= start {
+                (((clock.elapsed - start) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
+                    .min(TARGET_CARD_CIV_PREFIX.len())
+            } else {
+                0
+            }
+        });
+        let visible_faces = clock.faces.min(TARGET_CARD_MAX_FACES);
+        if visible_chars != 0 || visible_faces != 0 {
+            clock.civ_erase_started_at = Some(clock.elapsed);
+            clock.civ_erasing_chars = visible_chars;
+            clock.civ_erasing_faces = visible_faces;
+        }
+    }
+    if let Some(start) = clock.civ_erase_started_at {
+        let slots = clock.civ_erasing_chars + clock.civ_erasing_faces;
+        let duration = if slots == 0 {
+            0.0
+        } else {
+            slots.saturating_sub(1) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS
+                + TARGET_CARD_CIV_ERASE_DECODE_SECONDS
+        };
+        if clock.elapsed - start >= duration {
+            clock.civ_erase_started_at = None;
+            clock.civ_erasing_chars = 0;
+            clock.civ_erasing_faces = 0;
+        }
+    }
+    let civ_started_at = if show_civ_damage {
+        match clock.civ_started_at {
+            Some(start) => Some(start),
+            None => {
+                let start = clock.elapsed.max(line1_end);
+                clock.civ_started_at = Some(start);
+                Some(start)
+            }
+        }
+    } else {
+        clock.civ_started_at = None;
+        None
+    };
+    let erase_end = clock.civ_erase_started_at.map(|start| {
+        let slots = clock.civ_erasing_chars + clock.civ_erasing_faces;
+        if slots == 0 {
+            start
+        } else {
+            start
+                + slots.saturating_sub(1) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS
+                + TARGET_CARD_CIV_ERASE_DECODE_SECONDS
+        }
+    });
+    let label_reveal_end = match civ_started_at {
+        Some(start) => start + TARGET_CARD_CIV_PREFIX.len() as f32 * TARGET_CARD_TYPE_INTERVAL,
+        None => erase_end.map_or(line1_end, |end| line1_end.max(end)),
+    };
+    let old_faces = clock.faces;
+    if face_count < old_faces {
+        for slot in &mut clock.face_starts[face_count..old_faces] {
+            *slot = f32::INFINITY;
+        }
+    } else if face_count > old_faces {
+        let wave_start = clock.elapsed.max(label_reveal_end);
+        for index in old_faces..face_count {
+            clock.face_starts[index] =
+                wave_start + (index - old_faces) as f32 * TARGET_CARD_FACE_STAGGER_SECONDS;
+        }
+    }
+    clock.faces = face_count;
+    Some(TargetCardFrame {
+        elapsed: clock.elapsed,
+        face_starts: clock.face_starts,
+        civ_started_at,
+        civ_erase_started_at: clock.civ_erase_started_at,
+        civ_erasing_chars: clock.civ_erasing_chars,
+        civ_erasing_faces: clock.civ_erasing_faces,
+        label_reveal_end,
+    })
+}
+
+struct TargetCardLayout {
+    left: f32,
+    top: f32,
+    face_rows: usize,
+    reveal: usize,
+}
+
+fn target_card_layout(
+    screen: [f32; 2],
+    elapsed: f32,
+    line1_len: usize,
+    face_count: usize,
+    erasing_faces: usize,
+) -> TargetCardLayout {
+    let layout_faces = face_count.max(erasing_faces);
+    let face_rows = if layout_faces == 0 {
+        1
+    } else {
+        layout_faces.div_ceil(TARGET_CARD_FACES_PER_ROW)
+    };
+    let card_height =
+        TARGET_CARD_HEIGHT + face_rows.saturating_sub(1) as f32 * TARGET_CARD_FACE_ROW_ADVANCE;
+    let mut left = screen[0] + TARGET_CARD_GAP;
+    if left + TARGET_CARD_WIDTH > SCREEN_WIDTH - TARGET_CARD_MARGIN {
+        left = screen[0] - TARGET_CARD_GAP - TARGET_CARD_WIDTH;
+    }
+    let max_left = SCREEN_WIDTH - TARGET_CARD_WIDTH - TARGET_CARD_MARGIN;
+    let left = left.clamp(TARGET_CARD_MARGIN, max_left.max(TARGET_CARD_MARGIN));
+    let max_top = SCREEN_HEIGHT - card_height - TARGET_CARD_MARGIN;
+    let top =
+        (screen[1] - card_height * 0.5).clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
+    let reveal = ((elapsed / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1).min(line1_len);
+    TargetCardLayout {
+        left,
+        top,
+        face_rows,
+        reveal,
+    }
+}
+
+struct CardFont {
+    manager: usize,
+    font: *mut u8,
+    old_scale: f32,
+    old_color: u32,
+    old_blend: i32,
+}
+
+unsafe fn acquire_card_font() -> Option<CardFont> {
+    let manager = read::<usize>(MEDIA_RES);
+    if manager == 0 {
+        return None;
+    }
+    let get_font: GetFontFn = std::mem::transmute(GET_FONT);
+    let font = get_font(manager as *mut u8, TARGET_CARD_FONT.as_ptr());
+    if font.is_null() || !plausible(font as usize) {
+        return None;
+    }
+    let base = font as usize;
+    let (Some(old_scale), Some(old_color), Some(old_blend)) = (
+        rd::<f32>(base + FONT_SCALE),
+        rd::<u32>(base + FONT_COLOR),
+        rd::<i32>(base + FONT_BLEND),
+    ) else {
+        return None;
+    };
+    Some(CardFont {
+        manager,
+        font,
+        old_scale,
+        old_color,
+        old_blend,
+    })
+}
+
+unsafe fn target_card_warning_visible(warning: CardWarning, card_complete: bool) -> Option<bool> {
+    match warning {
+        CardWarning::TooFast => {
+            if !card_complete {
+                return Some(true);
+            }
+            let now = Instant::now();
+            let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() else {
+                return None;
+            };
+            if let Some(last) = warning.last_tick {
+                warning.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+            }
+            warning.last_tick = Some(now);
+            let warning_elapsed = warning.elapsed;
+            Some(
+                warning_elapsed.is_finite()
+                    && warning_elapsed >= 0.0
+                    && ((warning_elapsed / SPEED_WARNING_BLINK_SECONDS).floor() as u32)
+                        .is_multiple_of(2),
+            )
+        }
+        CardWarning::OutOfRange | CardWarning::None => {
+            clear_speed_warning();
+            Some(true)
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "target-card line rendering keeps font, animation, and reveal state explicit"
+)]
+unsafe fn draw_target_card_line1(
+    font: *mut u8,
+    text_x: f32,
+    line1_y: f32,
+    warning: CardWarning,
+    warning_text: Option<&'static [u8]>,
+    warning_visible: bool,
+    reveal: usize,
+    line1_len: usize,
+    digits: &[u8],
+    estimate_retyped_at: Option<Instant>,
+    style: StyleFontFn,
+) {
+    if let Some(bytes) = warning_text {
+        if warning_visible {
+            let shown = reveal.min(bytes.len());
+            if shown > 0 {
+                let color = match warning {
+                    CardWarning::OutOfRange => OUT_OF_RANGE_COLOR,
+                    CardWarning::TooFast | CardWarning::None => SPEED_WARNING_COLOR,
+                };
+                style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, color);
+                render_ascii(font, text_x, line1_y, &bytes[..shown], None);
+                style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, TARGET_CARD_COLOR);
+            }
+        }
+        return;
+    }
+    let shown = reveal.min(line1_len);
+    if shown < TARGET_CARD_HIT_PREFIX.len() {
+        render_ascii(
+            font,
+            text_x,
+            line1_y,
+            &TARGET_CARD_HIT_PREFIX[..shown],
+            None,
+        );
+        return;
+    }
+    let mut prefix_width = 0.0f32;
+    render_ascii(
+        font,
+        text_x,
+        line1_y,
+        TARGET_CARD_HIT_PREFIX,
+        Some(&mut prefix_width),
+    );
+    let line1_complete = reveal >= line1_len;
+    let digits_shown = if line1_complete {
+        match estimate_retyped_at {
+            Some(retyped_at) => {
+                let elapsed = Instant::now()
+                    .saturating_duration_since(retyped_at)
+                    .as_secs_f32();
+                if elapsed.is_finite() && elapsed >= 0.0 {
+                    ((elapsed / TARGET_CARD_TYPE_INTERVAL).floor() as usize).min(digits.len())
+                } else {
+                    digits.len()
+                }
+            }
+            None => digits.len(),
+        }
+    } else {
+        (shown - TARGET_CARD_HIT_PREFIX.len()).min(digits.len())
+    };
+    if digits_shown > 0 {
+        render_ascii(
+            font,
+            text_x + prefix_width,
+            line1_y,
+            &digits[..digits_shown],
+            None,
+        );
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "target-card damage row rendering keeps font, animation, and face state explicit"
+)]
+unsafe fn draw_target_card_civ_damage(
+    font: *mut u8,
+    manager: usize,
+    text_x: f32,
+    line1_y: f32,
+    elapsed: f32,
+    civ_started_at: f32,
+    face_starts: &[f32; TARGET_CARD_MAX_FACES],
+    face_count: usize,
+    face_rows: usize,
+    decode_slot: u64,
+) {
+    if elapsed < civ_started_at {
+        return;
+    }
+    let reveal = (((elapsed - civ_started_at) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
+        .min(TARGET_CARD_CIV_PREFIX.len());
+    if reveal == 0 {
+        return;
+    }
+    let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
+    if reveal < TARGET_CARD_CIV_PREFIX.len() {
+        render_ascii(
+            font,
+            text_x,
+            line2_y,
+            &TARGET_CARD_CIV_PREFIX[..reveal],
+            None,
+        );
+        return;
+    }
+    let mut prefix_width = 0.0f32;
+    render_ascii(
+        font,
+        text_x,
+        line2_y,
+        TARGET_CARD_CIV_PREFIX,
+        Some(&mut prefix_width),
+    );
+    let face_start_x = text_x + prefix_width;
+    let face_start_y = line2_y + TARGET_CARD_FACE_CENTER_Y;
+    for row in 0..face_rows {
+        let mut batch = [[0.0f32; 2]; TARGET_CARD_FACES_PER_ROW];
+        let mut ready = 0;
+        for column in 0..TARGET_CARD_FACES_PER_ROW {
+            let index = row * TARGET_CARD_FACES_PER_ROW + column;
+            if index >= face_count {
+                break;
+            }
+            let started_at = face_starts[index];
+            if !started_at.is_finite() {
+                continue;
+            }
+            let face_time = elapsed - started_at;
+            if face_time < 0.0 {
+                continue;
+            }
+            let centre = [
+                face_start_x + TARGET_CARD_FACE_ADVANCE * (column as f32 + 0.5),
+                face_start_y + row as f32 * TARGET_CARD_FACE_ROW_ADVANCE,
+            ];
+            if face_time < TARGET_CARD_FACE_DECODE_SECONDS {
+                let glyph = decode_glyph(decode_slot, index);
+                render_text(font, centre[0], line2_y, 2, &[glyph], None);
+            } else {
+                batch[ready] = centre;
+                ready += 1;
+            }
+        }
+        if ready > 0 {
+            draw_sad_faces(manager as *mut u8, &batch[..ready]);
+        }
+    }
+}
+
+#[expect(
+    clippy::too_many_arguments,
+    reason = "target-card erase rendering keeps font, animation, and slot state explicit"
+)]
+unsafe fn draw_target_card_civ_erase(
+    font: *mut u8,
+    manager: usize,
+    text_x: f32,
+    line1_y: f32,
+    elapsed: f32,
+    erase_started_at: f32,
+    erasing_chars: usize,
+    erasing_faces: usize,
+    face_rows: usize,
+    decode_slot: u64,
+) {
+    let erase_elapsed = elapsed - erase_started_at;
+    if erase_elapsed < 0.0 {
+        return;
+    }
+    let characters = erasing_chars.min(TARGET_CARD_CIV_PREFIX.len());
+    let faces = erasing_faces.min(TARGET_CARD_MAX_FACES);
+    let slots = characters + faces;
+    if slots == 0 {
+        return;
+    }
+    let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
+    let mut prefix_buffer = [0u8; 32];
+    let mut prefix_shown = 0usize;
+    let mut prefix_gone = false;
+    for (index, &byte) in TARGET_CARD_CIV_PREFIX.iter().enumerate().take(characters) {
+        let start = (slots - 1 - index) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS;
+        let elapsed_for_slot = erase_elapsed - start;
+        if elapsed_for_slot < 0.0 {
+            prefix_buffer[prefix_shown] = byte;
+            prefix_shown += 1;
+        } else if elapsed_for_slot < TARGET_CARD_CIV_ERASE_DECODE_SECONDS {
+            prefix_buffer[prefix_shown] = decode_glyph(decode_slot, index);
+            prefix_shown += 1;
+        } else {
+            prefix_gone = true;
+            break;
+        }
+    }
+    let mut prefix_width = 0.0f32;
+    if prefix_shown != 0 {
+        render_ascii(
+            font,
+            text_x,
+            line2_y,
+            &prefix_buffer[..prefix_shown],
+            Some(&mut prefix_width),
+        );
+    }
+    if faces == 0 || prefix_gone {
+        return;
+    }
+    let face_start_x = text_x + prefix_width;
+    let face_start_y = line2_y + TARGET_CARD_FACE_CENTER_Y;
+    for row in 0..face_rows {
+        let mut batch = [[0.0f32; 2]; TARGET_CARD_FACES_PER_ROW];
+        let mut ready = 0;
+        for column in 0..TARGET_CARD_FACES_PER_ROW {
+            let index = row * TARGET_CARD_FACES_PER_ROW + column;
+            if index >= faces {
+                break;
+            }
+            let slot = characters + index;
+            let start = (slots - 1 - slot) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS;
+            let elapsed_for_slot = erase_elapsed - start;
+            let centre = [
+                face_start_x + TARGET_CARD_FACE_ADVANCE * (column as f32 + 0.5),
+                face_start_y + row as f32 * TARGET_CARD_FACE_ROW_ADVANCE,
+            ];
+            if elapsed_for_slot < 0.0 {
+                batch[ready] = centre;
+                ready += 1;
+            } else if elapsed_for_slot < TARGET_CARD_CIV_ERASE_DECODE_SECONDS {
+                let glyph = decode_glyph(decode_slot, slot);
+                render_text(font, centre[0], line2_y, 2, &[glyph], None);
+            }
+        }
+        if ready > 0 {
+            draw_sad_faces(manager as *mut u8, &batch[..ready]);
+        }
+    }
+}
+
 pub(super) unsafe fn draw_target_card(
     city: [f32; 2],
     selected_at: Instant,
@@ -1077,165 +1574,30 @@ pub(super) unsafe fn draw_target_card(
         None => (false, 0),
     };
     let now = Instant::now();
-    let (
-        elapsed,
-        face_starts,
-        civ_started_at,
-        civ_erase_started_at,
-        civ_erasing_chars,
-        civ_erasing_faces,
-        label_reveal_end,
-    ) = {
-        let Ok(mut clock) = TARGET_CARD_CLOCK.try_lock() else {
-            return;
-        };
-        if clock.token != Some(selected_at) {
-            clock.token = Some(selected_at);
-            clock.elapsed = 0.0;
-            clock.last_tick = None;
-            clock.faces = 0;
-            clock.face_starts.fill(f32::INFINITY);
-            clock.civ_started_at = None;
-            clock.civ_erase_started_at = None;
-            clock.civ_erasing_chars = 0;
-            clock.civ_erasing_faces = 0;
-        }
-        if let Some(last) = clock.last_tick {
-            clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
-        }
-        clock.last_tick = Some(now);
-        let line1_end = line1_len as f32 * TARGET_CARD_TYPE_INTERVAL;
-        if show_civ_damage {
-            // Back at 1000+ shells: cancel any reverse erase in progress.
-            clock.civ_erase_started_at = None;
-            clock.civ_erasing_chars = 0;
-            clock.civ_erasing_faces = 0;
-        } else if clock.civ_erase_started_at.is_none() {
-            let visible_chars = clock.civ_started_at.map_or(0, |start| {
-                if clock.elapsed >= start {
-                    (((clock.elapsed - start) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
-                        .min(TARGET_CARD_CIV_PREFIX.len())
-                } else {
-                    0
-                }
-            });
-            let visible_faces = clock.faces.min(TARGET_CARD_MAX_FACES);
-            if visible_chars != 0 || visible_faces != 0 {
-                clock.civ_erase_started_at = Some(clock.elapsed);
-                clock.civ_erasing_chars = visible_chars;
-                clock.civ_erasing_faces = visible_faces;
-            }
-        }
-        if let Some(start) = clock.civ_erase_started_at {
-            let slots = clock.civ_erasing_chars + clock.civ_erasing_faces;
-            let duration = if slots == 0 {
-                0.0
-            } else {
-                slots.saturating_sub(1) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS
-                    + TARGET_CARD_CIV_ERASE_DECODE_SECONDS
-            };
-            if clock.elapsed - start >= duration {
-                clock.civ_erase_started_at = None;
-                clock.civ_erasing_chars = 0;
-                clock.civ_erasing_faces = 0;
-            }
-        }
-        let civ_started_at = if show_civ_damage {
-            match clock.civ_started_at {
-                Some(start) => Some(start),
-                None => {
-                    let start = clock.elapsed.max(line1_end);
-                    clock.civ_started_at = Some(start);
-                    Some(start)
-                }
-            }
-        } else {
-            clock.civ_started_at = None;
-            None
-        };
-        let erase_end = clock.civ_erase_started_at.map(|start| {
-            let slots = clock.civ_erasing_chars + clock.civ_erasing_faces;
-            if slots == 0 {
-                start
-            } else {
-                start
-                    + slots.saturating_sub(1) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS
-                    + TARGET_CARD_CIV_ERASE_DECODE_SECONDS
-            }
-        });
-        let label_reveal_end = match civ_started_at {
-            Some(start) => start + TARGET_CARD_CIV_PREFIX.len() as f32 * TARGET_CARD_TYPE_INTERVAL,
-            None => erase_end.map_or(line1_end, |end| line1_end.max(end)),
-        };
-        let old_faces = clock.faces;
-        if face_count < old_faces {
-            for slot in &mut clock.face_starts[face_count..old_faces] {
-                *slot = f32::INFINITY;
-            }
-        } else if face_count > old_faces {
-            let wave_start = clock.elapsed.max(label_reveal_end);
-            for index in old_faces..face_count {
-                clock.face_starts[index] =
-                    wave_start + (index - old_faces) as f32 * TARGET_CARD_FACE_STAGGER_SECONDS;
-            }
-        }
-        clock.faces = face_count;
-        (
-            clock.elapsed,
-            clock.face_starts,
-            civ_started_at,
-            clock.civ_erase_started_at,
-            clock.civ_erasing_chars,
-            clock.civ_erasing_faces,
-            label_reveal_end,
-        )
+    let Some(frame) =
+        advance_target_card_clock(now, selected_at, line1_len, show_civ_damage, face_count)
+    else {
+        return;
     };
-    if !elapsed.is_finite() || elapsed < 0.0 {
+    if !frame.elapsed.is_finite() || frame.elapsed < 0.0 {
         return;
     }
-    let layout_faces = face_count.max(civ_erasing_faces);
-    let face_rows = if layout_faces == 0 {
-        1
-    } else {
-        layout_faces.div_ceil(TARGET_CARD_FACES_PER_ROW)
-    };
-    let card_height =
-        TARGET_CARD_HEIGHT + face_rows.saturating_sub(1) as f32 * TARGET_CARD_FACE_ROW_ADVANCE;
-    let mut left = screen[0] + TARGET_CARD_GAP;
-    if left + TARGET_CARD_WIDTH > SCREEN_WIDTH - TARGET_CARD_MARGIN {
-        left = screen[0] - TARGET_CARD_GAP - TARGET_CARD_WIDTH;
-    }
-    let max_left = SCREEN_WIDTH - TARGET_CARD_WIDTH - TARGET_CARD_MARGIN;
-    let left = left.clamp(TARGET_CARD_MARGIN, max_left.max(TARGET_CARD_MARGIN));
-    let max_top = SCREEN_HEIGHT - card_height - TARGET_CARD_MARGIN;
-    let top =
-        (screen[1] - card_height * 0.5).clamp(TARGET_CARD_MARGIN, max_top.max(TARGET_CARD_MARGIN));
-    let reveal = ((elapsed / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1).min(line1_len);
-    let manager = read::<usize>(MEDIA_RES);
-    if manager == 0 {
-        reset_warnings();
-        return;
-    }
-    let get_font: GetFontFn = std::mem::transmute(GET_FONT);
-    let font = get_font(manager as *mut u8, TARGET_CARD_FONT.as_ptr());
-    if font.is_null() || !plausible(font as usize) {
-        reset_warnings();
-        return;
-    }
-    let base = font as usize;
-    let (Some(old_scale), Some(old_color), Some(old_blend)) = (
-        rd::<f32>(base + FONT_SCALE),
-        rd::<u32>(base + FONT_COLOR),
-        rd::<i32>(base + FONT_BLEND),
-    ) else {
+    let layout = target_card_layout(
+        screen,
+        frame.elapsed,
+        line1_len,
+        face_count,
+        frame.civ_erasing_faces,
+    );
+    let Some(card_font) = acquire_card_font() else {
         reset_warnings();
         return;
     };
     let style: StyleFontFn = std::mem::transmute(STYLE_FONT);
     style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, TARGET_CARD_COLOR);
 
-    let text_x = left + TARGET_CARD_PADDING_X;
-    let line1_y = top + TARGET_CARD_PADDING_Y;
+    let text_x = layout.left + TARGET_CARD_PADDING_X;
+    let line1_y = layout.top + TARGET_CARD_PADDING_Y;
     let decode_slot = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|time| (time.as_nanos() / DECODE_GLYPH_SLOT_NANOS) as u64)
@@ -1243,246 +1605,73 @@ pub(super) unsafe fn draw_target_card(
     let face_animation_end = if face_count == 0 {
         0.0
     } else {
-        let last_start = face_starts[..face_count]
+        let last_start = frame.face_starts[..face_count]
             .iter()
             .copied()
             .filter(|value| value.is_finite())
             .fold(0.0f32, f32::max);
         last_start + TARGET_CARD_FACE_DECODE_SECONDS
     };
-    let card_complete = elapsed >= label_reveal_end.max(face_animation_end);
-    let warning_visible = match warning {
-        CardWarning::TooFast => {
-            if card_complete {
-                let now = Instant::now();
-                let warning_elapsed = {
-                    let Ok(mut warning) = SPEED_WARNING_CLOCK.try_lock() else {
-                        return;
-                    };
-                    if let Some(last) = warning.last_tick {
-                        warning.elapsed +=
-                            now.saturating_duration_since(last).as_secs_f32().min(0.5);
-                    }
-                    warning.last_tick = Some(now);
-                    warning.elapsed
-                };
-                warning_elapsed.is_finite()
-                    && warning_elapsed >= 0.0
-                    && ((warning_elapsed / SPEED_WARNING_BLINK_SECONDS).floor() as u32)
-                        .is_multiple_of(2)
-            } else {
-                true
-            }
-        }
-        CardWarning::OutOfRange | CardWarning::None => {
-            clear_speed_warning();
-            true
-        }
+    let card_complete = frame.elapsed >= frame.label_reveal_end.max(face_animation_end);
+    let Some(warning_visible) = target_card_warning_visible(warning, card_complete) else {
+        return;
     };
-    if let Some(bytes) = warning_text {
-        if warning_visible {
-            let shown = reveal.min(bytes.len());
-            if shown > 0 {
-                let color = match warning {
-                    CardWarning::OutOfRange => OUT_OF_RANGE_COLOR,
-                    CardWarning::TooFast | CardWarning::None => SPEED_WARNING_COLOR,
-                };
-                style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, color);
-                render_ascii(font, text_x, line1_y, &bytes[..shown], None);
-                style(TARGET_CARD_FONT.as_ptr(), 1.0, 2, TARGET_CARD_COLOR);
-            }
-        }
-    } else {
-        let shown = reveal.min(line1_len);
-        if shown < TARGET_CARD_HIT_PREFIX.len() {
-            render_ascii(
-                font,
-                text_x,
-                line1_y,
-                &TARGET_CARD_HIT_PREFIX[..shown],
-                None,
-            );
-        } else {
-            let mut prefix_width = 0.0f32;
-            render_ascii(
-                font,
-                text_x,
-                line1_y,
-                TARGET_CARD_HIT_PREFIX,
-                Some(&mut prefix_width),
-            );
-            let line1_complete = reveal >= line1_len;
-            let digits_shown = if line1_complete {
-                match estimate_retyped_at {
-                    Some(retyped_at) => {
-                        let elapsed = Instant::now()
-                            .saturating_duration_since(retyped_at)
-                            .as_secs_f32();
-                        if elapsed.is_finite() && elapsed >= 0.0 {
-                            ((elapsed / TARGET_CARD_TYPE_INTERVAL).floor() as usize)
-                                .min(digits.len())
-                        } else {
-                            digits.len()
-                        }
-                    }
-                    None => digits.len(),
-                }
-            } else {
-                (shown - TARGET_CARD_HIT_PREFIX.len()).min(digits.len())
-            };
-            if digits_shown > 0 {
-                render_ascii(
-                    font,
-                    text_x + prefix_width,
-                    line1_y,
-                    &digits[..digits_shown],
-                    None,
-                );
-            }
-        }
+    draw_target_card_line1(
+        card_font.font,
+        text_x,
+        line1_y,
+        warning,
+        warning_text,
+        warning_visible,
+        layout.reveal,
+        line1_len,
+        digits,
+        estimate_retyped_at,
+        style,
+    );
+    if let Some(civ_started_at) = frame.civ_started_at {
+        draw_target_card_civ_damage(
+            card_font.font,
+            card_font.manager,
+            text_x,
+            line1_y,
+            frame.elapsed,
+            civ_started_at,
+            &frame.face_starts,
+            face_count,
+            layout.face_rows,
+            decode_slot,
+        );
     }
-    if let Some(civ_started_at) = civ_started_at {
-        if elapsed >= civ_started_at {
-            let reveal2 =
-                (((elapsed - civ_started_at) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
-                    .min(TARGET_CARD_CIV_PREFIX.len());
-            if reveal2 > 0 {
-                let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
-                if reveal2 < TARGET_CARD_CIV_PREFIX.len() {
-                    render_ascii(
-                        font,
-                        text_x,
-                        line2_y,
-                        &TARGET_CARD_CIV_PREFIX[..reveal2],
-                        None,
-                    );
-                } else {
-                    let mut prefix_width = 0.0f32;
-                    render_ascii(
-                        font,
-                        text_x,
-                        line2_y,
-                        TARGET_CARD_CIV_PREFIX,
-                        Some(&mut prefix_width),
-                    );
-                    let face_start_x = text_x + prefix_width;
-                    let face_start_y = line2_y + TARGET_CARD_FACE_CENTER_Y;
-                    for row in 0..face_rows {
-                        let mut batch = [[0.0f32; 2]; TARGET_CARD_FACES_PER_ROW];
-                        let mut ready = 0;
-                        for column in 0..TARGET_CARD_FACES_PER_ROW {
-                            let index = row * TARGET_CARD_FACES_PER_ROW + column;
-                            if index >= face_count {
-                                break;
-                            }
-                            let started_at = face_starts[index];
-                            if !started_at.is_finite() {
-                                continue;
-                            }
-                            let face_time = elapsed - started_at;
-                            if face_time < 0.0 {
-                                continue;
-                            }
-                            let centre = [
-                                face_start_x + TARGET_CARD_FACE_ADVANCE * (column as f32 + 0.5),
-                                face_start_y + row as f32 * TARGET_CARD_FACE_ROW_ADVANCE,
-                            ];
-                            if face_time < TARGET_CARD_FACE_DECODE_SECONDS {
-                                let glyph = decode_glyph(decode_slot, index);
-                                render_text(font, centre[0], line2_y, 2, &[glyph], None);
-                            } else {
-                                batch[ready] = centre;
-                                ready += 1;
-                            }
-                        }
-                        if ready > 0 {
-                            draw_sad_faces(manager as *mut u8, &batch[..ready]);
-                        }
-                    }
-                }
-            }
-        }
+    if let Some(erase_started_at) = frame.civ_erase_started_at {
+        draw_target_card_civ_erase(
+            card_font.font,
+            card_font.manager,
+            text_x,
+            line1_y,
+            frame.elapsed,
+            erase_started_at,
+            frame.civ_erasing_chars,
+            frame.civ_erasing_faces,
+            layout.face_rows,
+            decode_slot,
+        );
     }
-    if let Some(erase_started_at) = civ_erase_started_at {
-        let erase_elapsed = elapsed - erase_started_at;
-        if erase_elapsed >= 0.0 {
-            let characters = civ_erasing_chars.min(TARGET_CARD_CIV_PREFIX.len());
-            let faces = civ_erasing_faces.min(TARGET_CARD_MAX_FACES);
-            let slots = characters + faces;
-            if slots != 0 {
-                let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
-                let mut prefix_buffer = [0u8; 32];
-                let mut prefix_shown = 0usize;
-                let mut prefix_gone = false;
-                for (index, &byte) in TARGET_CARD_CIV_PREFIX.iter().enumerate().take(characters) {
-                    let start = (slots - 1 - index) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS;
-                    let elapsed_for_slot = erase_elapsed - start;
-                    if elapsed_for_slot < 0.0 {
-                        prefix_buffer[prefix_shown] = byte;
-                        prefix_shown += 1;
-                    } else if elapsed_for_slot < TARGET_CARD_CIV_ERASE_DECODE_SECONDS {
-                        prefix_buffer[prefix_shown] = decode_glyph(decode_slot, index);
-                        prefix_shown += 1;
-                    } else {
-                        prefix_gone = true;
-                        break;
-                    }
-                }
-                let mut prefix_width = 0.0f32;
-                if prefix_shown != 0 {
-                    render_ascii(
-                        font,
-                        text_x,
-                        line2_y,
-                        &prefix_buffer[..prefix_shown],
-                        Some(&mut prefix_width),
-                    );
-                }
-                if faces != 0 && !prefix_gone {
-                    let face_start_x = text_x + prefix_width;
-                    let face_start_y = line2_y + TARGET_CARD_FACE_CENTER_Y;
-                    for row in 0..face_rows {
-                        let mut batch = [[0.0f32; 2]; TARGET_CARD_FACES_PER_ROW];
-                        let mut ready = 0;
-                        for column in 0..TARGET_CARD_FACES_PER_ROW {
-                            let index = row * TARGET_CARD_FACES_PER_ROW + column;
-                            if index >= faces {
-                                break;
-                            }
-                            let slot = characters + index;
-                            let start =
-                                (slots - 1 - slot) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS;
-                            let elapsed_for_slot = erase_elapsed - start;
-                            let centre = [
-                                face_start_x + TARGET_CARD_FACE_ADVANCE * (column as f32 + 0.5),
-                                face_start_y + row as f32 * TARGET_CARD_FACE_ROW_ADVANCE,
-                            ];
-                            if elapsed_for_slot < 0.0 {
-                                batch[ready] = centre;
-                                ready += 1;
-                            } else if elapsed_for_slot < TARGET_CARD_CIV_ERASE_DECODE_SECONDS {
-                                let glyph = decode_glyph(decode_slot, slot);
-                                render_text(font, centre[0], line2_y, 2, &[glyph], None);
-                            }
-                        }
-                        if ready > 0 {
-                            draw_sad_faces(manager as *mut u8, &batch[..ready]);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    style(TARGET_CARD_FONT.as_ptr(), old_scale, old_blend, old_color);
+    style(
+        TARGET_CARD_FONT.as_ptr(),
+        card_font.old_scale,
+        card_font.old_blend,
+        card_font.old_color,
+    );
 
     if !card_complete {
         reset_warnings();
         return;
     }
-    let center_x = left + TARGET_CARD_WIDTH * 0.5;
+    let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
     if interrupted {
         clear_speed_warning();
-        draw_interrupted_warning(center_x, top);
+        draw_interrupted_warning(center_x, layout.top);
     } else {
         clear_interrupted_warning();
     }
@@ -1891,27 +2080,30 @@ unsafe fn draw_impacts(frame: &Frame) {
     }
 }
 
-/// Draws the current per-round simulation at the parent's native map-render seam.
-unsafe fn draw(camera_depth: f32) {
-    let (frame, rounds, effective_hits, origin, target) = {
-        let Ok(state) = STATE.try_lock() else {
+/// Draws one barrage's current per-round simulation at the parent's native map-render seam.
+unsafe fn draw(fleet: super::FleetId, camera_depth: f32) {
+    let (frame, rounds, effective_hits, origin, target, newly_logged) = {
+        let Ok(mut state) = STATE.try_lock() else {
             return;
         };
-        let Some(plan) = state.plan.as_ref() else {
+        let Some(entry) = state.plans.get_mut(&fleet) else {
             return;
         };
-        if !plan.active_at(state.elapsed) {
+        if !entry.plan.active_at(entry.elapsed) {
             return;
         }
+        let newly_logged = !entry.draw_logged;
+        entry.draw_logged = true;
         (
-            sample_frame(plan, state.elapsed),
-            plan.rounds,
-            plan.effective_hits.len(),
-            plan.last_observation.1,
-            plan.target,
+            sample_frame(&entry.plan, entry.elapsed),
+            entry.plan.rounds,
+            entry.plan.effective_hits.len(),
+            entry.plan.last_observation.1,
+            entry.plan.target,
+            newly_logged,
         )
     };
-    if !DRAW_LOGGED.swap(true, Relaxed) {
+    if newly_logged {
         log::info!(
             "CCU: shelling native-line frame: {} airborne, {} bursts, {rounds} simulated rounds, {effective_hits} effective hits, origin={origin:?}, target={target:?}",
             frame.shell_count,
@@ -1922,12 +2114,14 @@ unsafe fn draw(camera_depth: f32) {
     draw_impacts(&frame);
 }
 
-pub(crate) unsafe fn draw_with_clock(clock: f64, marker: Option<FleetMarker>) {
+pub(crate) unsafe fn draw_with_clock_for(
+    fleet: super::FleetId,
+    clock: f64,
+    marker: Option<FleetMarker>,
+) {
     let origin = marker.map(|marker| marker.world);
     let camera_depth = marker.map_or(1.0, |marker| marker.camera_depth);
-    if sample(clock, origin) {
-        draw(camera_depth);
-    } else if let Ok(mut state) = STATE.try_lock() {
-        state.elapsed = 0.0;
+    if sample(fleet, clock, origin) {
+        draw(fleet, camera_depth);
     }
 }

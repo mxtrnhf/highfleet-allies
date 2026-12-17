@@ -1,3 +1,67 @@
+# 0.4.75
+
+- Make campaign shelling state per-escadra instead of global: each escadra keeps its own preview, target, round plan, and active barrage, and several escadras can shell independently. Add a shared session-only reservation ledger for unlaunched rounds: the selected escadra's counter is physical BASE BLEED stock minus other escadras' reservations (own launches trickle down; another escadra reserving immediately lowers it; an early abort releases the unlaunched remainder and raises other counters). Per-escadra map visuals draw all active barrages, and concurrent raid handoffs are serialized through the single native raid scene while other barrages pause across a CCU raid and resume on return.
+
+# 0.4.74
+
+- Fix cursor ship-target selection after arena scaling: the target selector in `UpdateShipsAndMapFrame` uses a fixed 300 world-unit capture radius (`300/(distance+20)` angular cone). With the arena scaled, that un-scaled radius made cursor targeting behave differently. The instruction loading the 300 constant is detoured to a scaled radius (`300 * max(x_scale, 1)`), restoring vanilla cursor target switching for grown arenas.
+
+# 0.4.73
+
+- Fix prediction marker drift at different camera zoom levels: the aim point is now `gun origin + required direction * distance` instead of `hull centre + direction * distance` (which added the gun-to-hull parallax offset, magnified when zoomed in).
+
+# 0.4.72
+
+- FCR guide readability: each guide label now has a dark translucent backing plate (`Gfx_DrawSolidRect`, alpha 0.78) behind the red text, sized to the longest line, in addition to the drop shadows. Text remains deep red and the two-font split is unchanged.
+
+# 0.4.71
+
+- FCR guide red text: replaced the subtle outline with a thicker down-right drop shadow (5 sample offsets for `vcr_14`, two for `flash_large_shadow`) so labels read over bright sky.
+- Aim prediction marker: native `sign_aim` square now uses ordinary alpha blending (not additive) and draws a dark down-right drop shadow before the bright yellow square.
+- Own-ship panel `ALT` now uses the vanilla panel font: `vcr_30` at scale 0.5 (same as `DrawBattleShipPanel`).
+
+# 0.4.70
+
+- Own-ship panel `ALT` readout switched to `vcr_14` (VCR face).
+- Aim prediction marker replaced with a clear yellow `sign_aim` square at the projected lead point for the player's current ship target (`Creature+0xb00`), clamped to the screen edge when the point is off-screen. Removed the tiny aim rings from off-screen labels. The lead solver now tries all guns in both groups until one has supported ballistics.
+
+# 0.4.69
+
+- FCR guide now uses two fonts: `SHIPNAME`, `ALT` and `DST` (renamed from `DISTANCE`) stay in `vcr_14` deep red, now with a thick 2 px black outline for readability; tactical/flavour lines (`AIM`, weapon events, `VEL ... MOVING`) use the allies `flash_large_shadow` face.
+
+# 0.4.68
+
+- Tie FCR guide flavour text to real events: `MAIN BATTERY FIRING` is gun group 1 (`+0x13c0`), `SECONDARY BATTERY ENGAGED` is gun group 0 (`+0x13a8`) (loaded-round decrements); `ASM LAUNCHED` is the anti-ship (Zenith) launch cooldown rise at `+0xd60`; `AAM LAUNCHED` is the anti-air launch counter/cooldown at `+0xc98/+0xd64`. `VEL ... MOVING` with the motion arrow now appears only when no weapon event is active.
+
+# 0.4.67
+
+- FCR guide readability/font fix: `SHIPNAME`, `ALT`, `DISTANCE` and the guide's extra lines now use `vcr_14` scale 1.0 in deep red with a one-pixel black offset shadow so they read over bright sky/clouds; the own-panel `ALT` readout keeps `flash_large_shadow`.
+
+# 0.4.66
+
+- Expand the CCU FCR off-screen guide: labels now use the allies PLAYER-label font (`flash_large_shadow`) in deep red, reveal line-by-line like a terminal (no fake decode glyphs), show the creature design name, altitude, distance and a ported debug-overlay ballistic `AIM ~X.XS` estimate with a yellow aim reticle at the screen edge. Added enemy weapon flavour text (`MAIN BATTERY FIRING`, `SECONDARY BATTERY ENGAGED`, `ASM LAUNCHED`, `AAM LAUNCHED`) and occasional `VEL X KM/H MOVING` with a red circle-and-arrow velocity indicator.
+- Fix the own-ship panel ALT readout font to `flash_large_shadow` (allies PLAYER-label recipe), matching the requested HUD text style.
+
+# 0.4.65
+
+- Fix small-ship background gaps/seams after the arena-scale prototype: never shrink `g_levelLandscapeSize` below its native value (native 10000 for Combat.seria), because parallax Ground tile spacing/size is fixed in screen space while total layer coverage scales with the generator width; shrinking it exposed far-layer ends inside the viewport. Keep native landscape width for small/stock ships, and grow it for larger ships with a 15% far-layer margin instead.
+
+# 0.4.64
+
+- Fix FCR guide ship names: read the creature ship design name at `Creature+0xa90` instead of `Node.name` (which showed "PROFILE"), and use a deeper red (`0xffa00000`) for the off-screen guide labels.
+
+# 0.4.63
+
+- Add tactical HUD additions via CCU's existing battle HUD seam: `ALT <metres>M` on the own-ship panel using the native `vcr_30` face (matches the tactical ship panel); and FCR off-screen enemy guide labels in red `vcr_14` showing ship name, `ALT` and `DISTANCE` at the screen border when the flown ship has a live, enabled, powered FCR (`m_mdl_tracking > 0`) and a hostile ship is off-screen.
+
+# 0.4.62
+
+- Fix the Combat.seria arena-scale prototype's background regressions: run the scale before `generateCityLandscape` from the `SCR_COMBAT` call seam, scale the auxiliary bound copies and `g_levelLandscapeSize` as well as the arena bounds so wider fields generate ground/cloud sprites across the full width (bug A). Keep the vertical bounds at least at their original size so the camera's ground-follow eye level and wide-zoom framing do not expose the black band below the foreground terrain (bug B).
+
+# 0.4.61
+
+- Prototype Combat.seria arena scaling: while the Combat pre-combat screen is up, scale the in-memory `LVL_HIGH`/`LVL_LOW` arena bounds around the origin by the largest hull radius among the player reserve and enemy fleets (reference radius `50.0`, clamped `0.6..3.0`, configurable under `combat_level_scaling`). The scale freezes when `IN_COMBAT` starts and resets on the next level load; campaign shelling and other scenes are untouched.
+
 # 0.4.59
 
 - Raise airborne defender baseline dash thrust so ships move faster under barrage, and add rare full panic boosts at 2.0x strength (with a separate lower temperature gate and short pulse) alongside the normal boost pulses; hot/cooldown thresholds keep engines below ignition.

@@ -1,3 +1,9 @@
 {
-  "enable": true
+  "enable": true,
+  "combat_level_scaling": {
+    "enable": true,
+    "reference_radius": 50.0,
+    "min_scale": 0.6,
+    "max_scale": 3.0
+  }
 }
