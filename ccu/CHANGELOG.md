@@ -1,3 +1,7 @@
+# 0.4.76
+
+- Treat a queued shell plan as selected shells for shelling, not only a started barrage: dialling/queueing shells in an escadra's preview immediately reserves them first-come first-served in the shared ledger, lowers other escadras' counters, and carries the same reservation into the active barrage when firing starts. Cancelling the preview or aborting releases the unlaunched/queued remainder. Stale queued previews for escadras that leave the live roster are pruned.
+
 # 0.4.75
 
 - Make campaign shelling state per-escadra instead of global: each escadra keeps its own preview, target, round plan, and active barrage, and several escadras can shell independently. Add a shared session-only reservation ledger for unlaunched rounds: the selected escadra's counter is physical BASE BLEED stock minus other escadras' reservations (own launches trickle down; another escadra reserving immediately lowers it; an early abort releases the unlaunched remainder and raises other counters). Per-escadra map visuals draw all active barrages, and concurrent raid handoffs are serialized through the single native raid scene while other barrages pause across a CCU raid and resume on return.

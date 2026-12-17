@@ -260,27 +260,31 @@ part counts and HP; a template can lose parts and still show 100% HP.
 
 
 - Shelling state is per-escadra: each escadra owns its own preview, target,
-  round plan, and active barrage, so several escadras can fire independently.
-  The physical BASE BLEED count is shared, and each active barrage reserves its
-  unlaunched rounds in a session-only ledger. For escadra `e`, the map counter
-  shows `physical stock - reservations of other escadras` (its own reservation
-  is excluded, so its own launches make the number trickle down, while another
-  escadra reserving rounds makes it drop immediately; aborting early releases
-  the unlaunched remainder and raises the other counters by that amount).
-  Starting a barrage reserves its unlaunched rounds and caps the plan at the
-  unreserved stock; spending on launch debits the physical profile stock and
-  shrinks the same reservation, so another escadra's launch never changes its
-  own schedule. The ledger is cleared on campaign load/clock jump, normal
-  off-map exit, and abandoned-raid recovery. When several barrages reach their
-  end condition or close-range handoff together, the single native raid scene
-  is serialized; the remaining barrages stay queued on the map and continue
-  after the raid returns. Other escadras' active barrages are paused across a
-  CCU raid rather than discarded.
+  round plan (queued selection), and active barrage, so several escadras can
+  fire independently. The physical BASE BLEED count is shared, and a
+  session-only reservation ledger records **queued selected shells first-come
+  first-served**: selecting/dialling shells for an escadra reserves them
+  immediately, before firing starts; starting firing carries the same
+  reservation into the active barrage (its unlaunched rounds), and cancelling or
+  aborting releases the unlaunched/queued remainder. For escadra `e`, the map
+  counter shows `physical stock - reservations of other escadras` (its own
+  reservation is excluded, so its own launches make the number trickle down,
+  while another escadra queueing or reserving rounds makes it drop immediately;
+  aborting early releases the remainder and raises the other counters by that
+  amount). The plan is capped at the unreserved stock; spending on launch
+  debits the physical profile stock and shrinks the same reservation, so
+  another escadra's schedule never changes. The ledger is cleared on campaign
+  load/clock jump, normal off-map exit, and abandoned-raid recovery. When
+  several barrages reach their end condition or close-range handoff together,
+  the single native raid scene is serialized; the remaining barrages stay
+  queued on the map and continue after the raid returns. Other escadras'
+  active barrages are paused across a CCU raid rather than discarded.
   - Initial-split notes for follow-up work: reservations are session-only and
-    not saved; dead/merged escadra cleanup is lazy; changing a target city is
-    still coordinate-snapshot based; multiple raids resolve sequentially; and
-    there is still one native map counter element, so it always reflects the
-    currently selected escadra.
+    not saved; active barrages for dead/merged escadras still finish their
+    existing end handling while queued previews are pruned; changing a target
+    city is still coordinate-snapshot based; multiple raids resolve
+    sequentially; and there is still one native map counter element, so it
+    always reflects the currently selected escadra.
 - If the firing fleet flies within **2 km** of the target city while the barrage
   is active and the city has a hostile garrison, the map barrage aborts
   immediately and the shelling spectator view opens instead, before ordinary

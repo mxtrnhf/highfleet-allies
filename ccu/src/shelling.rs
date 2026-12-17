@@ -270,10 +270,19 @@ impl EscadraState {
             .map(|(_, text)| text.clone())
     }
 
-    /// Unlaunched shells this escadra has reserved in the shared ledger. Launched shells have
-    /// already been debited from the physical stock and are no longer reservations.
+    /// Shells this escadra has reserved in the shared ledger. A queued selection holds its
+    /// dialled-in amount from the moment the player selects it, before firing starts ("queue" means
+    /// selected shells for shelling), and an active barrage replaces that reservation with its
+    /// unlaunched rounds. Launched shells are already debited from the physical stock and are no
+    /// longer reservations.
     fn reserved_rounds(&self) -> u32 {
-        self.barrage.as_ref().map_or(0, Barrage::reserved_rounds)
+        if let Some(barrage) = &self.barrage {
+            barrage.reserved_rounds()
+        } else if self.selecting() {
+            self.planned
+        } else {
+            0
+        }
     }
 
     fn clear_target(&mut self) {
@@ -309,17 +318,18 @@ impl Menu {
         self.escadras.entry(fleet).or_insert(EscadraState::new())
     }
 
-    /// Total unlaunched rounds reserved by every escadra's active barrage.
+    /// Total rounds reserved by every escadra, whether queued in an open selection or active in
+    /// an unlaunched barrage.
     fn total_reserved(&self) -> u32 {
         self.escadras.values().fold(0, |total, state| {
             total.saturating_add(state.reserved_rounds())
         })
     }
 
-    /// Unlaunched rounds reserved by every escadra except `fleet`. The selected escadra's own
-    /// reservation is deliberately excluded from its visible counter: it shows the shells
-    /// available to that escadra, trickling down as its own guns launch them, while other
-    /// escadras' reservations immediately reduce the number it sees.
+    /// Rounds reserved by every escadra except `fleet`, including queued selections and active
+    /// barrages. The selected escadra's own reservation is deliberately excluded from its visible
+    /// counter: it shows the shells available to that escadra, trickling down as its own guns
+    /// launch them, while other escadras' reservations immediately reduce the number it sees.
     fn reserved_excluding(&self, fleet: FleetId) -> u32 {
         self.escadras
             .iter()
@@ -1583,6 +1593,17 @@ unsafe fn reset_after_clock_jump(menu: &mut Menu) {
     visual::clear_all();
 }
 
+/// Drops queued preview reservations for escadras that are no longer in the live campaign roster.
+/// Active barrages keep their existing end-of-barrage handling even if their fleet disappeared.
+unsafe fn prune_stale_previews(menu: &mut Menu) {
+    // Do not release reservations on a transient roster read failure.
+    if campaign_fleet_slots().is_none() {
+        return;
+    }
+    menu.escadras
+        .retain(|identity, state| state.barrage.is_some() || live_fleet(*identity).is_some());
+}
+
 /// A barrage aborts as soon as its firing fleet exceeds the 100 km/h firing limit. The normal
 /// tick continues afterwards with normal map movement/encounters and UI refresh.
 unsafe fn abort_barrage_if_too_fast(menu: &mut Menu, active: bool, clock: f64, wall_now: Instant) {
@@ -2181,6 +2202,9 @@ pub(crate) unsafe fn tick() {
     if clock_reset {
         reset_after_clock_jump(&mut menu);
     }
+    if active {
+        prune_stale_previews(&mut menu);
+    }
     abort_barrage_if_too_fast(&mut menu, active, clock, wall_now);
     if let Some(request) = advance_barrages(&mut menu, active, clock, wall_now) {
         drop(menu);
@@ -2363,11 +2387,11 @@ pub(crate) unsafe fn open_menu() -> bool {
 /// The number of shells the map overlay's counter shows for the selected escadra.
 ///
 /// Outside an open artillery selection it is the physical stock minus every *other* escadra's
-/// unlaunched reservations. The selected escadra's own reservation is excluded, so its counter
-/// trickles down as its own guns launch rounds, drops immediately when another escadra reserves
-/// shells, and jumps back up when another escadra aborts and releases its unlaunched reservation.
-/// While the selection is open it is still the amount that will be fired, capped at that same
-/// available value.
+/// reservations (queued selections plus unlaunched barrage rounds). The selected escadra's own
+/// reservation is excluded, so its counter trickles down as its own guns launch rounds, drops
+/// immediately when another escadra queues shells or reserves barrage rounds, and jumps back up
+/// when another escadra cancels/aborts and releases its reservation. While the selection is open
+/// it is still the amount that will be fired, capped at that same available value.
 ///
 /// # Safety
 /// Game thread with the campaign map live.
