@@ -1,3 +1,7 @@
+# 0.4.81
+
+- Watch artillery overlay: brighten and yellow-shift the continuous arc to `0xFFFFE000`, mute the map-HUD shader `floatParam1` around the overlay like the native clock alert branch so the previous marker's value cannot tint it, and light the 60-minute track ticks (`#B59B09`) from the current minute hand to the shelling end (one tick per minute, up to the full dial).
+
 # 0.4.80
 
 - Watch artillery arc now follows the **minute hand** and counts shelling time in minutes: the arc starts at the current minute-hand position, one full dial turn equals 60 minutes (one hour), and longer remaining shelling clamps at a full ring. Use a slightly brighter/yellower shade (`0xFFC8FF00`).

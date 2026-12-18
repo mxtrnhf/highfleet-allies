@@ -76,13 +76,22 @@ const WATCH_RENDER_HOOK: usize = 0x1_4014_f476;
 const WATCH_RENDER_RESUME: usize = 0x1_4014_f47b;
 /// `Gfx_DrawArcRing(centre, outer, inner, start, end, rgb, step, alpha0, alpha1, screenSpace)`.
 const DRAW_ARC_RING: usize = 0x1_4024_af20;
+/// Map-HUD shader whose `floatParam1` the native clock alert branch mutes while drawing its
+/// overlay; `Property_SetFloat` sets the scalar through its property object at `+0x1c0`.
+const MAP_HUD_SHADER: usize = 0x1_43a1_3a20;
+const PROPERTY_SET_FLOAT: usize = 0x1_400a_0010;
 const WATCH_ARC_ELEMENT_CENTER: usize = 0x964;
 const WATCH_ARC_RADIUS_OUTER: f32 = 58.0;
 const WATCH_ARC_RADIUS_INNER: f32 = 55.0;
 const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
-/// Brighter, slightly yellower version of the game's lime/yellow-green HUD accent
-/// (`0xFFA8FC00`). `Gfx_DrawArcRing` supplies alpha separately.
-const WATCH_ARC_COLOR: u32 = 0xffc8_ff00;
+/// Brighter, yellower HUD overlay color for the continuous minute arc.
+const WATCH_ARC_COLOR: u32 = 0xffff_e000;
+/// Minute-track overlay color for the lit minute ticks (`#B59B09`).
+const WATCH_TICK_COLOR: u32 = 0xffb5_9b09;
+const WATCH_TICK_RADIUS_OUTER: f32 = 55.0;
+const WATCH_TICK_RADIUS_INNER: f32 = 47.0;
+const WATCH_TICK_HALF_ANGLE: f32 = 0.015;
+const WATCH_TICK_ANGULAR_STEP: f32 = 0.05;
 /// The artillery arc uses the minute hand, so one full dial turn is 60 minutes.
 const WATCH_ARC_FULL_TURN_MINUTES: f64 = 60.0;
 const WATCH_ARC_FULL_TURN: f32 = std::f32::consts::TAU;
@@ -881,12 +890,11 @@ fn clear_watch_arc() {
     WATCH_ARC_ACTIVE.store(false, Relaxed);
 }
 
-/// Minute-hand angle on the watch dial. `hours` is `TIME_OF_DAY`; its fractional hour is the
-/// minute-hand position (one full turn per 60 minutes), wrapped to `[-π, π]` using the same
-/// native Gfx_DrawArcRing convention as the hour-hand alert sector (angle 0 points at 6 o'clock,
-/// angles advance clockwise).
-fn watch_minute_angle(hours: f32) -> f32 {
-    let minute_fraction = (hours * 60.0).rem_euclid(60.0) / 60.0;
+/// Angle of one minute position on the watch dial (0 = 12 o'clock, advancing clockwise), wrapped
+/// to `[-π, π]` using the same native Gfx_DrawArcRing convention as the hour-hand alert sector
+/// (angle 0 points at 6 o'clock).
+fn watch_minute_angle(minutes: f32) -> f32 {
+    let minute_fraction = minutes.rem_euclid(60.0) / 60.0;
     let mut angle = minute_fraction * std::f32::consts::TAU + std::f32::consts::PI;
     while angle > std::f32::consts::PI {
         angle -= std::f32::consts::TAU;
@@ -895,6 +903,26 @@ fn watch_minute_angle(hours: f32) -> f32 {
         angle += std::f32::consts::TAU;
     }
     angle
+}
+
+/// Sets `floatParam1` on the map HUD shader. The native `MAPMODE_CLOCK_HR` alert branch mutes it
+/// to `0.0` for its overlay draw and restores `1.0` afterwards; matching that prevents the
+/// previous marker body's value from tinting our arc/ticks.
+unsafe fn set_map_hud_float(value: f32) {
+    let Some(shader) = rd::<usize>(MAP_HUD_SHADER) else {
+        return;
+    };
+    if !plausible(shader) {
+        return;
+    }
+    let Some(property) = rd::<usize>(shader + 0x1c0) else {
+        return;
+    };
+    if !plausible(property) {
+        return;
+    }
+    let set: unsafe extern "win64" fn(usize, *const f32) = std::mem::transmute(PROPERTY_SET_FLOAT);
+    set(property, &value);
 }
 
 /// Caches the selected escadra's active-barrage landing end (or, while a queued preview has a
@@ -969,7 +997,8 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
     if !time_of_day.is_finite() {
         return;
     }
-    let start_angle = watch_minute_angle(time_of_day);
+    let current_minute = (time_of_day * 60.0).rem_euclid(60.0);
+    let start_angle = watch_minute_angle(current_minute);
     let remaining_minutes = remaining_hours * WATCH_ARC_FULL_TURN_MINUTES;
     let sweep = ((remaining_minutes / WATCH_ARC_FULL_TURN_MINUTES)
         * f64::from(std::f32::consts::TAU))
@@ -980,8 +1009,35 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
     let end_angle = start_angle + sweep;
     let draw: unsafe extern "win64" fn(usize, f32, f32, f32, f32, u32, f32, f32, f32, u8) =
         std::mem::transmute(DRAW_ARC_RING);
+    let center = element + WATCH_ARC_ELEMENT_CENTER;
+    set_map_hud_float(0.0);
+    // Light the minute-track ticks between the current minute hand and the shelling end
+    // (one tick per minute, up to the full 60-minute dial).
+    let remaining_minutes_f32 = remaining_minutes as f32;
+    for minute in 0..60 {
+        let tick_minute = minute as f32;
+        let delta = (tick_minute - current_minute).rem_euclid(60.0);
+        let lit = remaining_minutes >= WATCH_ARC_FULL_TURN_MINUTES
+            || (delta > 0.0 && delta <= remaining_minutes_f32);
+        if !lit {
+            continue;
+        }
+        let angle = watch_minute_angle(tick_minute);
+        draw(
+            center,
+            WATCH_TICK_RADIUS_OUTER,
+            WATCH_TICK_RADIUS_INNER,
+            angle - WATCH_TICK_HALF_ANGLE,
+            angle + WATCH_TICK_HALF_ANGLE,
+            WATCH_TICK_COLOR,
+            WATCH_TICK_ANGULAR_STEP,
+            1.0,
+            1.0,
+            1,
+        );
+    }
     draw(
-        element + WATCH_ARC_ELEMENT_CENTER,
+        center,
         WATCH_ARC_RADIUS_OUTER,
         WATCH_ARC_RADIUS_INNER,
         start_angle,
@@ -992,6 +1048,7 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
         1.0,
         1,
     );
+    set_map_hud_float(1.0);
 }
 
 /// Installs the post-simulation map visualization and tactical raid.

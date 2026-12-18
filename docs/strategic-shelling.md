@@ -283,17 +283,20 @@ part counts and HP; a template can lose parts and still show 100% HP.
   barrage whose landing end is still in the future (or a queued preview with
   a selected target city and nonzero rounds, whose projected landing end is
   used), the strategic-map watch (`MAPMODE_CLOCK_HR`) draws a thin curved
-  brighter yellow-lime (`0xFFC8FF00`) arc inside the native watch annulus
-  (radii 55–58 px, within the native alert sector's 60 px outer radius so it
-  does not overscan the dial). It runs from the current **minute hand**
-  (`TIME_OF_DAY` fractional hour) clockwise to the shelling landing end,
-  counting in **minutes**: one full dial turn equals 60 minutes (one hour),
-  updating every rendered frame and clamping at one full turn. It is per
-  escadra: it follows the selected fleet and disappears when that escadra has
-  no active barrage/queued plan or its shells have finished landing. The
-  watch render hook enters at the native `MAPMODE_CLOCK_HR` branch
-  (`0x14014f476`) and calls the same `Gfx_DrawArcRing` primitive as the alert
-  sector.
+  bright yellow (`0xFFFFE000`) arc inside the native watch annulus (radii
+  55–58 px, within the native alert sector's 60 px outer radius so it does
+  not overscan the dial) and lights the minute track ticks (the 60 minute
+  indices, radii 47–55 px) in `#B59B09` from the current minute hand to the
+  shelling end, one tick per minute. Both overlays run from the current
+  **minute hand** (`TIME_OF_DAY` fractional hour) clockwise, count in
+  **minutes** (one full dial turn equals 60 minutes), update every rendered
+  frame and clamp at one full turn. Like the native alert branch, the
+  map-HUD shader `floatParam1` is muted to `0.0` around the overlay draw and
+  restored to `1.0`. It is per escadra: it follows the selected fleet and
+  disappears when that escadra has no active barrage/queued plan or its
+  shells have finished landing. The watch render hook enters at the native
+  `MAPMODE_CLOCK_HR` branch (`0x14014f476`) and calls the same
+  `Gfx_DrawArcRing` primitive as the alert sector.
 - Same-city shelling joins into one damage event when the barrages' landing
   windows overlap: a barrage that has finished landing waits while any
   overlapping same-city barrage is still firing/landing, and once the whole
