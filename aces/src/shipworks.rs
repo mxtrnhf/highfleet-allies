@@ -317,6 +317,11 @@ static ACE_OPTION_GUIS: [AtomicUsize; ACE_OPTIONS.len()] =
     [const { AtomicUsize::new(0) }; ACE_OPTIONS.len()];
 static CRASH_GUI: AtomicUsize = AtomicUsize::new(0);
 static CRASH_BUTTON: AtomicBool = AtomicBool::new(false);
+
+/// Live `aces.json` `crash_button` update from the MOD SETTINGS handler.
+pub(crate) fn set_crash_enabled(enabled: bool) {
+    CRASH_BUTTON.store(enabled, Ordering::Relaxed);
+}
 static HOUR_GUI: AtomicUsize = AtomicUsize::new(0);
 static WEATHER_GUI: AtomicUsize = AtomicUsize::new(0);
 static ROW_GUIS: [AtomicUsize; ROSTER_LIMIT] = [const { AtomicUsize::new(0) }; ROSTER_LIMIT];

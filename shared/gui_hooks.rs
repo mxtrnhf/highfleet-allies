@@ -33,6 +33,7 @@ const CLICK_STOLEN: [u8; 26] = [
 pub const ACES: usize = 0;
 pub const CCU: usize = 1;
 pub const ALLY: usize = 2;
+pub const SETTINGS: usize = 3;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -49,7 +50,7 @@ pub struct GuiHost {
     swap_mask: unsafe extern "C" fn(u32, *mut u32) -> bool,
 }
 
-static CALLBACKS: [OnceLock<Callbacks>; 3] = [const { OnceLock::new() }; 3];
+static CALLBACKS: [OnceLock<Callbacks>; 4] = [const { OnceLock::new() }; 4];
 static OWNER: AtomicBool = AtomicBool::new(false);
 static HOST: OnceLock<&'static GuiHost> = OnceLock::new();
 static LOCAL_HOST: GuiHost = GuiHost {

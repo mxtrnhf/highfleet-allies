@@ -4,7 +4,8 @@
 
 Use stable Rust. Run this command separately from each crate directory:
 [`ally/`](../ally), [`ai/`](../ai), [`aces/`](../aces), [`ccu/`](../ccu),
-[`ammo_extended/`](../ammo_extended), and the optional [`qol/`](../qol) companion.
+[`mod_settings/`](../mod_settings), [`ammo_extended/`](../ammo_extended), and the
+optional [`qol/`](../qol) companion.
 
 ```sh
 cargo xwin build --release --locked --no-default-features --target x86_64-pc-windows-msvc
@@ -14,8 +15,8 @@ The command uses `cargo-xwin` to build Windows DLLs from Linux. On Windows, use
 `cargo build` with the same options instead. A successful build doesn't validate
 hooks or gameplay; verify those in Steam 1.163 before claiming in-game support.
 
-The split builds output `ally.dll`, `hf_ai.dll`, `aces.dll`, `ccu.dll`, and
-`ammo_extended.dll`. Use the matching `hf_<mod>_v<version>.dll` filename when
+The split builds output `ally.dll`, `hf_ai.dll`, `aces.dll`, `ccu.dll`,
+`mod_settings.dll`, and `ammo_extended.dll`. Use the matching `hf_<mod>_v<version>.dll` filename when
 installing a tester build. They use Modloader v4.2.0-preview.1's shared Patchy API;
 the vendored Ammo Extended pins the client revision its upstream release ships.
 

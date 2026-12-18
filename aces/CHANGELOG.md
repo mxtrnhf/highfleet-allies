@@ -1,3 +1,26 @@
+# 0.4.6
+
+- Move the native **MOD SETTINGS** entry, page, and crash-button toggle into the standalone
+  `hf_mod_settings` handler mod.
+- Export `hf_aces_set_crash_button_v1` so MOD SETTINGS can apply `crash_button` changes live.
+
+# 0.4.5
+
+- Add a **CRASH BUTTON: ON / OFF** toggle to the **MOD SETTINGS** page. It flips
+  `crash_button` in `Modloader/config/aces.json` and applies the change immediately.
+
+# 0.4.4
+
+- Move **MOD SETTINGS** and **УПРАВЛЕНИЕ** up so all Settings rows use equal vertical spacing.
+- Remove every stock Settings control when opening the empty **MOD SETTINGS** page, including
+  rows with long heap-stored native identifiers.
+
+# 0.4.3
+
+- Add a native **MOD SETTINGS** button to the stock **Settings** screen, directly above
+  **УПРАВЛЕНИЕ**; the controls button moves down one stock row. Clicking **MOD SETTINGS**
+  opens an empty placeholder page and its back arrow returns to Settings.
+
 # 0.4.2
 
 - Label the weather button **RAIN ON / RAIN OFF** instead of **CLEAR / RAIN**.
