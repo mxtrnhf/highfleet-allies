@@ -17,10 +17,25 @@ const SND_SHELL: [&[u8]; 4] = [
 ];
 /// One heavy report that opens every barrage before the per-barrel volley.
 const SND_SHELL_LOUD: &[u8] = b"shell_out_big_far_01\0";
-/// The warning round's incoming whistle. The loose file lives below the game
-/// folder; passing the path needs no vanilla `sound.res` edit (see
-/// `hf_notes/docs/sound.md`).
-const SND_INCOMING_WHISTLE: &[u8] = b"Media\\Snd\\ARTILLERY\\incoming_whistle_1.ogg\0";
+/// Incoming whistle variants and their lengths in seconds. The loose files live
+/// below the game folder; passing the path needs no vanilla `sound.res` edit
+/// (see `hf_notes/docs/sound.md`).
+const SND_INCOMING_WHISTLES: [(&[u8], f64); 4] = [
+    (b"Media\\Snd\\ARTILLERY\\incoming_whistle_1.ogg\0", 3.44),
+    (b"Media\\Snd\\ARTILLERY\\incoming_whistle_2.ogg\0", 1.70),
+    (b"Media\\Snd\\ARTILLERY\\incoming_whistle_3.ogg\0", 1.88),
+    (b"Media\\Snd\\ARTILLERY\\incoming_whistle_4.ogg\0", 1.71),
+];
+pub(crate) const INCOMING_WHISTLE_VARIANTS: usize = SND_INCOMING_WHISTLES.len();
+/// Stock `Media/Snd/voice_alert_0x.ogg` lines, played by loose file path.
+const SND_VOICE_ALERT: [&[u8]; 5] = [
+    b"Media\\Snd\\voice_alert_01.ogg\0",
+    b"Media\\Snd\\voice_alert_02.ogg\0",
+    b"Media\\Snd\\voice_alert_03.ogg\0",
+    b"Media\\Snd\\voice_alert_04.ogg\0",
+    b"Media\\Snd\\voice_alert_05.ogg\0",
+];
+const VOICE_ALERT_VOLUME: f32 = 60.0;
 const SND_SHELL_RUMBLE: [&[u8]; 4] = [
     b"explosion_big_far_01\0",
     b"explosion_big_far_02\0",
@@ -120,12 +135,28 @@ pub(crate) unsafe fn shelling_opening_shot(weight: u32) {
     }
 }
 
+/// Duration of one incoming whistle variant, in seconds.
+pub(crate) fn incoming_whistle_seconds(variant: usize) -> f64 {
+    SND_INCOMING_WHISTLES[variant % INCOMING_WHISTLE_VARIANTS].1
+}
+
 /// Incoming whistle for the warning round or a sampled barrage shell. The
-/// warning starts when the replay opens; a barrage cue starts 3.44 s before its
-/// shell's delayed landing so the cue ends on the impact.
-pub(crate) unsafe fn shelling_incoming_whistle(volume: f32) {
+/// selected variant's full length times the warning round and the cue tail.
+pub(crate) unsafe fn shelling_incoming_whistle(variant: usize, volume: f32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
-        play_sfx(SND_INCOMING_WHISTLE, volume, "shelling incoming whistle");
+        let name = SND_INCOMING_WHISTLES[variant % INCOMING_WHISTLE_VARIANTS].0;
+        play_sfx(name, volume, "shelling incoming whistle");
+    }
+}
+
+/// Plays one random stock alert voice line right after the leading round lands.
+pub(crate) unsafe fn shelling_voice_alert() {
+    if SHELLING_SOUNDS.load(Ordering::Relaxed) {
+        play_sfx(
+            SND_VOICE_ALERT[pick(SND_VOICE_ALERT.len())],
+            VOICE_ALERT_VOLUME,
+            "shelling alert voice",
+        );
     }
 }
 

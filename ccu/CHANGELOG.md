@@ -1,3 +1,8 @@
+# 0.4.89
+
+- Add `incoming_whistle_2..4.ogg` to the game install and release media, and randomly pick one of the four whistle variants; each variant's cue length drives the warning round and sampled-shell landing timing.
+- Trigger a random stock `Media/Snd/voice_alert_01..05.ogg` voice line right after the leading (delayed warning) round lands; 100% chance for now.
+
 # 0.4.88
 
 - Watch artillery overlay: remove the continuous arc stroke and leave only the minute ticks/marks. Make the ticks discrete — round current minute and remaining time to whole minutes, and draw each lit tick at full alpha (`1.0`) with no partial illumination; >60-minute overlap ticks still recolor to `#FFFF4D`.

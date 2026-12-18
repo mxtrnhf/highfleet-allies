@@ -107,15 +107,16 @@ const PER_SHIP_REAL_GAP: f64 = 0.35;
 const AIM_JITTER_SHARE: f32 = 0.6;
 /// After the last shell lands, let secondary explosions, fires and sinking play out.
 const SHELL_SETTLE_SECONDS: f64 = 4.0;
-/// `Media/Snd/ARTILLERY/incoming_whistle_1.ogg` is 3.44 s long. The warning round
-/// uses the same visible descent as every other shell and lands 0.5 s before the
-/// cue tail; it waits above the viewport while the whistle builds.
-const INCOMING_WHISTLE_SECONDS: f64 = 3.44;
-const WARNING_IMPACT_SECONDS: f64 = INCOMING_WHISTLE_SECONDS - 0.5;
+/// The warning round uses the same visible descent as every other shell and
+/// lands 0.5 s before the selected whistle's cue tail; it waits above the
+/// viewport while the whistle builds.
+const WARNING_IMPACT_LEAD_SECONDS: f64 = 0.5;
 /// Every Nth scheduled shell also gets the incoming whistle. Its visible
-/// descent stays at the normal speed; the cue runs for the full 3.44 s and the
-/// shell enters the viewport for the final 0.6 s, landing as the cue ends.
+/// descent stays at the normal speed; the cue runs for its variant's full
+/// length and the shell enters the viewport for the final stretch.
 const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
+/// Chance (percent) that the leading round's landing triggers a voice alert.
+const VOICE_ALERT_CHANCE_PERCENT: u32 = 100;
 const AFTERMATH_SECONDS: f64 = 1.8;
 // Tactical raid tracer descent. A shell cannot exceed the Box2D per-step translation clamp
 // (2.0 m per 0.02 s step = 100 m/s = 2000 world units/s, `b2Island_Solve` 0x140323be0), so both
@@ -1211,13 +1212,17 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         return u8::from(now < finish);
     }
     let play_wind = !raid.opening_started;
+    let mut warning_whistle = None;
     if play_wind {
         raid.opening_started = true;
         // One cosmetic ranging round arrives before the barrage. It waits above
-        // the viewport while the whistle plays, then descends at the standard
-        // shell speed and lands just before the cue ends.
+        // the viewport while the selected whistle plays, then descends at the
+        // standard shell speed and lands just before the cue ends.
+        let variant = raid.roll() as usize % sound::INCOMING_WHISTLE_VARIANTS;
+        warning_whistle = Some(variant);
         let cue = raid.roll();
-        let impact_at = now + WARNING_IMPACT_SECONDS;
+        let impact_at =
+            now + (sound::incoming_whistle_seconds(variant) - WARNING_IMPACT_LEAD_SECONDS);
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
             let depth = Depth::Near;
             let point = raid
@@ -1269,24 +1274,26 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         raid.finish_at = Some(now + AFTERMATH_SECONDS);
     }
     let intensity = raid.intensity;
+    let opening_landed = landed.iter().flatten().any(|flight| flight.opening);
+    let alert_voice = opening_landed && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT;
     for flight in landed.iter().flatten() {
         raid.ground_impacts += 1;
         raid.near_misses += u32::from(flight.near_miss);
     }
     drop(state);
 
-    if play_wind {
+    if let Some(variant) = warning_whistle {
         // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI
         // root; the whistle is timed to the warning round's flight so both end together.
         log::info!("CCU: shelling barrage started");
-        sound::shelling_incoming_whistle(sound::WARNING_WHISTLE_VOLUME);
+        sound::shelling_incoming_whistle(variant, sound::WARNING_WHISTLE_VOLUME);
         sound::shelling_wind();
         fade_blackout_out(0.7);
     }
-    if let Some(depth) = whistle_depth {
+    if let Some((variant, depth)) = whistle_depth {
         // SAFETY: the native raid scene is live on its game thread. The cue is
         // timed to this shell's delayed landing and follows its depth.
-        sound::shelling_incoming_whistle(depth.whistle_volume());
+        sound::shelling_incoming_whistle(variant, depth.whistle_volume());
     }
     for flight in landed.into_iter().flatten() {
         if flight.point.iter().all(|coordinate| coordinate.is_finite()) {
@@ -1299,6 +1306,11 @@ unsafe fn barrage_tick(now: f64) -> u8 {
                 flight.depth,
             );
         }
+    }
+    if alert_voice {
+        // SAFETY: the native raid scene is live on its game thread; the leading
+        // round has just landed and the voice line follows its impact.
+        sound::shelling_voice_alert();
     }
     1
 }
@@ -1361,8 +1373,8 @@ fn tick_background_shells(raid: &mut Raid, now: f64) {
 }
 
 /// Schedule the next round of the barrage: a real shell or a cosmetic ground miss.
-/// Returns the round's depth when it also starts an incoming whistle.
-unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
+/// Returns the whistle variant and round depth when it also starts an incoming whistle.
+unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<(usize, Depth)> {
     let real_left = raid.real_shells_left();
     let ground_left = raid.ground_left;
     if real_left == 0 && ground_left == 0 {
@@ -1380,6 +1392,7 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
     let whistle = raid
         .scheduled_shells
         .is_multiple_of(WHISTLE_EVERY_NTH_SHELL);
+    let whistle_variant = whistle.then(|| raid.roll() as usize % sound::INCOMING_WHISTLE_VARIANTS);
     if raid.sample() < real_chance && spawn_real_shell(raid, now) {
         // Space the real shells out: a few shells land far apart, a heavy barrage tightens up.
         let gap =
@@ -1388,7 +1401,7 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         // A real shell is drawn and detonated by the game; only its whistle is ours.
         let depth = Depth::Near;
         raid.space_next_launch(now);
-        return whistle.then_some(depth);
+        return whistle_variant.map(|variant| (variant, depth));
     }
     if ground_left == 0 {
         raid.space_next_launch(now);
@@ -1409,11 +1422,11 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         .as_ref()
         .map_or(point, |frame| frame.depth_point(point, depth, hulls));
     // At the engine's shell speed ceiling, like the real shells. A whistling
-    // round keeps that descent but lands when the 3.44 s cue ends, so it waits
-    // above the viewport until the last stretch.
+    // round keeps that descent but lands when its selected cue ends, so it
+    // waits above the viewport until the last stretch.
     let descent = descent_seconds(sky_top(point), point, raid.incoming_direction);
-    let (fired_at, lands_at) = if whistle {
-        let lands_at = now + INCOMING_WHISTLE_SECONDS;
+    let (fired_at, lands_at) = if let Some(variant) = whistle_variant {
+        let lands_at = now + sound::incoming_whistle_seconds(variant);
         (lands_at - descent, lands_at)
     } else {
         (
@@ -1432,7 +1445,7 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<Depth> {
         cue,
     });
     raid.space_next_launch(now);
-    whistle.then_some(depth)
+    whistle_variant.map(|variant| (variant, depth))
 }
 
 /// World y just above the framed viewport for a shell aimed at `target`.

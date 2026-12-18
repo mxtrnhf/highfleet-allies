@@ -185,11 +185,13 @@ active raid's tracked plain-shell bodies, so their off-level entry survives to
 impact while every other out-of-bounds body keeps the stock kill. The raid log
 counts ground bursts near the ships. The barrage opens with a few wide ranging rounds before the real shells
 begin. Before the first ranging cluster, one warning round uses the
-same 0.60 s descent as every other cosmetic shell. It waits above the viewport while the
-whistle builds, enters around 2.34 s, and lands at 2.94 s, 0.5 s before its
-3.44-second `incoming_whistle_1.ogg` cue ends. That opening blast is visibly
-larger and uses a heavier three-layer bass impact. The ordinary barrage then
-resumes. Every 10th scheduled shell also carries the whistle. Ground bursts use four
+same descent as every other cosmetic shell. It waits above the viewport while a
+randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
+that cue ends. Right after the opening round lands, a random stock
+`Media/Snd/voice_alert_01..05.ogg` voice line plays (100% chance for now). That
+opening blast is visibly larger and uses a heavier three-layer bass impact.
+The ordinary barrage then resumes. Every 10th scheduled shell also carries a
+randomly chosen incoming-whistle variant. Ground bursts use four
 faked depth bands: far rounds search up to about 2.4 hull widths for a higher
 clear terrain point, so the burst is a real ground hit on the distant ridge
 instead of a free-air explosion, then run smaller and dimmer with the thin
