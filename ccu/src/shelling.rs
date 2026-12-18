@@ -80,10 +80,11 @@ const WATCH_ARC_ELEMENT_CENTER: usize = 0x964;
 const WATCH_ARC_RADIUS_OUTER: f32 = 58.0;
 const WATCH_ARC_RADIUS_INNER: f32 = 55.0;
 const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
-/// The game's lime/yellow-green HUD accent (`0xFFA8FC00`), also used by TADS markers and the
-/// tactical-alarm flash. `Gfx_DrawArcRing` supplies alpha separately.
-const WATCH_ARC_COLOR: u32 = 0xffa8_fc00;
-const WATCH_ARC_FULL_TURN_HOURS: f64 = 12.0;
+/// Brighter, slightly yellower version of the game's lime/yellow-green HUD accent
+/// (`0xFFA8FC00`). `Gfx_DrawArcRing` supplies alpha separately.
+const WATCH_ARC_COLOR: u32 = 0xffc8_ff00;
+/// The artillery arc uses the minute hand, so one full dial turn is 60 minutes.
+const WATCH_ARC_FULL_TURN_MINUTES: f64 = 60.0;
 const WATCH_ARC_FULL_TURN: f32 = std::f32::consts::TAU;
 
 const ESCADRA_CLASS: u16 = 0x147;
@@ -880,11 +881,13 @@ fn clear_watch_arc() {
     WATCH_ARC_ACTIVE.store(false, Relaxed);
 }
 
-/// Mirrors the native alert-sector hour-to-angle mapping (hours folded into a 12-hour dial and
-/// wrapped to `[-π, π]`; the watch's angle 0 points at 6 o'clock and angles advance clockwise).
-fn watch_angle(hours: f32) -> f32 {
-    let folded = hours.rem_euclid(12.0);
-    let mut angle = (folded / 12.0) * std::f32::consts::TAU + std::f32::consts::PI;
+/// Minute-hand angle on the watch dial. `hours` is `TIME_OF_DAY`; its fractional hour is the
+/// minute-hand position (one full turn per 60 minutes), wrapped to `[-π, π]` using the same
+/// native Gfx_DrawArcRing convention as the hour-hand alert sector (angle 0 points at 6 o'clock,
+/// angles advance clockwise).
+fn watch_minute_angle(hours: f32) -> f32 {
+    let minute_fraction = (hours * 60.0).rem_euclid(60.0) / 60.0;
+    let mut angle = minute_fraction * std::f32::consts::TAU + std::f32::consts::PI;
     while angle > std::f32::consts::PI {
         angle -= std::f32::consts::TAU;
     }
@@ -944,8 +947,9 @@ unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
 }
 
 /// Called from the `MAPMODE_CLOCK_HR` render branch with the watch element in `RCX`. Draws a thin
-/// lime arc from the current hour hand to the selected escadra's shelling end time, inside the
-/// same watch-face annulus as the native red alert sector (radii <= 60, no overscan past the dial).
+/// brighter yellow-lime arc from the current minute hand to the selected escadra's shelling end
+/// time, inside the same watch-face annulus as the native red alert sector (radii <= 60, no
+/// overscan).
 unsafe extern "C" fn on_clock_hr_render(element: usize) {
     if !ENABLED.load(Relaxed) || !WATCH_ARC_ACTIVE.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
@@ -965,9 +969,11 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
     if !time_of_day.is_finite() {
         return;
     }
-    let start_angle = watch_angle(time_of_day);
-    let sweep = ((remaining_hours / WATCH_ARC_FULL_TURN_HOURS) * f64::from(std::f32::consts::TAU))
-        .min(f64::from(WATCH_ARC_FULL_TURN)) as f32;
+    let start_angle = watch_minute_angle(time_of_day);
+    let remaining_minutes = remaining_hours * WATCH_ARC_FULL_TURN_MINUTES;
+    let sweep = ((remaining_minutes / WATCH_ARC_FULL_TURN_MINUTES)
+        * f64::from(std::f32::consts::TAU))
+    .min(f64::from(WATCH_ARC_FULL_TURN)) as f32;
     if !start_angle.is_finite() || !sweep.is_finite() || sweep <= 0.0 {
         return;
     }

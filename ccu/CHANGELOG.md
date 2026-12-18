@@ -1,3 +1,7 @@
+# 0.4.80
+
+- Watch artillery arc now follows the **minute hand** and counts shelling time in minutes: the arc starts at the current minute-hand position, one full dial turn equals 60 minutes (one hour), and longer remaining shelling clamps at a full ring. Use a slightly brighter/yellower shade (`0xFFC8FF00`).
+
 # 0.4.79
 
 - Guard the watch artillery arc render hook to the live campaign map (`CAMPAIGN_MAP != 0`) so a stale cached arc can never draw if another screen renders a `MAPMODE_CLOCK_HR` element during a scene transition.
