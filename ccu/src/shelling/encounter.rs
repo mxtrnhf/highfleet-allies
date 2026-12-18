@@ -1269,7 +1269,6 @@ unsafe fn barrage_tick(now: f64) -> u8 {
             sound::set_voice_ducking(false);
         }
         if voice_close {
-            sound::shelling_voice_alert_close();
             sound::set_voice_ducking(false);
         }
         return u8::from(now < finish);
@@ -1416,8 +1415,6 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         sound::set_voice_ducking(false);
     }
     if voice_close {
-        // SAFETY: the native raid scene is live on its game thread.
-        sound::shelling_voice_alert_close();
         sound::set_voice_ducking(false);
     }
     if let Some(variant) = warning_whistle {

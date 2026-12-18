@@ -189,8 +189,8 @@ same descent as every other cosmetic shell. It waits above the viewport while a
 randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
 that cue ends. With a 70% chance, shortly after the opening round lands a
 random stock `Media/Snd/voice_alert_01..05.ogg` line plays as a distant enemy
-radio transmission: quieter and lower-pitched, opened by a quiet `alarm_radio`
-squelch and closed by an `intercom_out` click after the line's actual length.
+radio transmission: quieter and lower-pitched, with no squelch or close click
+around it.
 During the barrage, periodic 55% probes (2.5–5 s cooldown while a line is not
 active) schedule additional distant radio lines 0.20–0.40 s before a cosmetic
 ground shell lands; that landing cuts the line off mid-sentence by zeroing its

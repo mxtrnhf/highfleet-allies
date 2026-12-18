@@ -54,16 +54,12 @@ const SND_VOICE_ALERT: [(&[u8], f64); 5] = [
     (b"Media\\Snd\\voice_alert_05.ogg\0", 1.47),
 ];
 pub(crate) const VOICE_ALERT_VARIANTS: usize = SND_VOICE_ALERT.len();
-/// Enemy radio traffic sits under the barrage: quiet, slightly dark-pitched,
-/// framed by squelch/intercom clicks so it reads as a distant transmission.
+/// Enemy radio traffic sits under the barrage: quiet and slightly dark-pitched
+/// so it reads as a distant transmission.
 const VOICE_ALERT_VOLUME_BASE: f32 = 32.0;
 const VOICE_ALERT_VOLUME_RANGE: f32 = 8.0;
 const VOICE_ALERT_PITCH_BASE: f32 = 0.89;
 const VOICE_ALERT_PITCH_RANGE: f32 = 0.05;
-const SND_RADIO_SQUELCH: &[u8] = b"alarm_radio\0";
-const RADIO_SQUELCH_VOLUME: f32 = 24.0;
-const RADIO_SQUELCH_PITCH: f32 = 0.86;
-const VOICE_ALERT_CLOSE_VOLUME: f32 = 22.0;
 const SND_SHELL_RUMBLE: [&[u8]; 4] = [
     b"explosion_big_far_01\0",
     b"explosion_big_far_02\0",
@@ -190,15 +186,12 @@ pub(crate) fn voice_alert_seconds(variant: usize) -> f64 {
     SND_VOICE_ALERT[variant % VOICE_ALERT_VARIANTS].1
 }
 
-/// Plays one alert voice line as a distant enemy radio transmission: a quiet
-/// squelch burst opens the channel, then the line plays darkened and quiet,
-/// with an intercom click closing it when [`shelling_voice_alert_close`] runs
-/// at the line's tail.
+/// Plays one alert voice line as a distant enemy radio transmission: quiet and
+/// darkened, with no squelch or close click around it.
 pub(crate) unsafe fn shelling_voice_alert(variant: usize) {
     if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
         return;
     }
-    let _ = play_sfx_silent(SND_RADIO_SQUELCH, RADIO_SQUELCH_VOLUME, RADIO_SQUELCH_PITCH);
     let name = SND_VOICE_ALERT[variant % VOICE_ALERT_VARIANTS].0;
     let volume = VOICE_ALERT_VOLUME_BASE + pick(9) as f32 * (VOICE_ALERT_VOLUME_RANGE / 8.0);
     let pitch = VOICE_ALERT_PITCH_BASE + pick(11) as f32 * (VOICE_ALERT_PITCH_RANGE / 10.0);
@@ -212,13 +205,6 @@ pub(crate) unsafe fn shelling_voice_alert(variant: usize) {
 /// Silences the active alert-voice line immediately, as when an explosion cuts it off.
 pub(crate) fn cut_off_shelling_voice_alert() {
     VOICE_ALERT_STATUS.store(0, Ordering::Relaxed);
-}
-
-/// Closes the alert-voice channel with the stock intercom click after the line ends.
-pub(crate) unsafe fn shelling_voice_alert_close() {
-    if SHELLING_SOUNDS.load(Ordering::Relaxed) {
-        let _ = play_sfx_silent(SND_INTERCOM_OUT, VOICE_ALERT_CLOSE_VOLUME, 0.9);
-    }
 }
 
 /// Localized crew radio confirmation when starting a bombardment.

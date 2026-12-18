@@ -1,3 +1,7 @@
+# 0.4.94
+
+- Remove the `alarm_radio` squelch and `intercom_out` close click from enemy radio voice alerts; the lines now play without added clicks.
+
 # 0.4.93
 
 - Suppress both opening and mid-barrage enemy radio voice alerts when the defenders are airborne.
