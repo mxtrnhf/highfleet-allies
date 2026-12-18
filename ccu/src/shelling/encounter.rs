@@ -118,9 +118,9 @@ const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
 /// Chance (percent) that the enemy crew starts an alert voice line before the
 /// leading round lands. 100% for testing.
 const VOICE_ALERT_CHANCE_PERCENT: u32 = 100;
-/// When the alert triggers, delay the leading round by one extra second so
-/// there is longer preparation before the strike.
-const VOICE_ALERT_PREP_SECONDS: f64 = 1.0;
+/// When the alert triggers, play a 3-second calm-crowd lead-in before the
+/// warning whistle and leading strike (pre-strike delay).
+const PRE_STRIKE_DELAY_SECONDS: f64 = 3.0;
 /// The voice line starts 0.4-0.6 s before the leading round lands and is cut
 /// off by that impact.
 const VOICE_ALERT_LEAD_MIN_SECONDS: f64 = 0.40;
@@ -282,6 +282,10 @@ struct Raid {
     background_burst_left: u32,
     /// Pending enemy-radio warning voice line for this raid.
     voice_alert: Option<VoiceAlert>,
+    /// When the calm-crowd pre-strike ambience should stop.
+    crowd_calm_until: Option<f64>,
+    /// Pending warning whistle `(start_at, variant)`.
+    warning_whistle: Option<(f64, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -584,6 +588,8 @@ pub(super) fn reset_abandoned_on_map() -> bool {
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
     RAID_AIRBORNE.store(false, Ordering::Relaxed);
     sound::set_voice_ducking(false);
+    // SAFETY: called on the game thread; any live crowd clip is audible state only.
+    unsafe { sound::stop_shelling_crowd_calm() };
     airborne::stop();
     clear_shell_bodies();
     log::info!(
@@ -884,6 +890,8 @@ unsafe extern "C" fn after_setup() -> u8 {
         next_background_at: f64::INFINITY,
         background_burst_left: 0,
         voice_alert: None,
+        crowd_calm_until: None,
+        warning_whistle: None,
     }));
     // Every raid reports its own end condition from its first tick.
     RAID_DIAG_AT.store(now.to_bits(), Ordering::Relaxed);
@@ -1241,11 +1249,31 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     if voice_cut {
         raid.voice_alert = None;
     }
+    let mut stop_crowd = false;
+    if raid.crowd_calm_until.is_some_and(|until| now >= until) {
+        raid.crowd_calm_until = None;
+        stop_crowd = true;
+    }
+    let mut warning_whistle_play = None;
+    if let Some((at, variant)) = raid.warning_whistle {
+        if now >= at {
+            raid.warning_whistle = None;
+            warning_whistle_play = Some(variant);
+        }
+    }
     if raid.airborne {
         airborne::tick(now);
         tick_background_shells(raid, now);
     }
     if let Some(finish) = raid.finish_at {
+        if stop_crowd {
+            sound::stop_shelling_crowd_calm();
+        }
+        if let Some(variant) = warning_whistle_play {
+            log::info!("CCU: shelling barrage started");
+            sound::shelling_incoming_whistle(variant, sound::WARNING_WHISTLE_VOLUME);
+            sound::shelling_wind();
+        }
         if let Some(variant) = voice_start {
             sound::set_voice_ducking(true);
             // SAFETY: the native raid scene is live on its game thread.
@@ -1258,14 +1286,13 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         return u8::from(now < finish);
     }
     let play_wind = !raid.opening_started;
-    let mut warning_whistle = None;
+    let mut crowd_calm_seconds = None;
     if play_wind {
         raid.opening_started = true;
         // One cosmetic ranging round arrives before the barrage. It waits above
         // the viewport while the selected whistle plays, then descends at the
         // standard shell speed and lands just before the cue ends.
         let variant = raid.roll() as usize % sound::INCOMING_WHISTLE_VARIANTS;
-        warning_whistle = Some(variant);
         let cue = raid.roll();
         let voice_alert = if !raid.airborne && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT {
             let variant = 0usize;
@@ -1276,13 +1303,18 @@ unsafe fn barrage_tick(now: f64) -> u8 {
             None
         };
         let prep_delay = if voice_alert.is_some() {
-            VOICE_ALERT_PREP_SECONDS
+            PRE_STRIKE_DELAY_SECONDS
         } else {
             0.0
         };
-        let impact_at = now
-            + (sound::incoming_whistle_seconds(variant) - WARNING_IMPACT_LEAD_SECONDS)
-            + prep_delay;
+        let whistle_start_at = now + prep_delay;
+        let impact_at = whistle_start_at
+            + (sound::incoming_whistle_seconds(variant) - WARNING_IMPACT_LEAD_SECONDS);
+        raid.warning_whistle = Some((whistle_start_at, variant));
+        if prep_delay > 0.0 {
+            raid.crowd_calm_until = Some(whistle_start_at);
+            crowd_calm_seconds = Some(prep_delay);
+        }
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
             let depth = Depth::Near;
             let point = raid
@@ -1348,6 +1380,14 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     }
     drop(state);
 
+    if let Some(seconds) = crowd_calm_seconds {
+        // SAFETY: the native raid scene is live on its game thread; the calm
+        // crowd plays during the 3 s pre-strike lead-in.
+        sound::shelling_crowd_calm(seconds);
+    }
+    if stop_crowd {
+        sound::stop_shelling_crowd_calm();
+    }
     if let Some(variant) = voice_start {
         sound::set_voice_ducking(true);
         // SAFETY: the native raid scene is live on its game thread; the enemy
@@ -1360,12 +1400,14 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         sound::cut_off_shelling_voice_alert();
         sound::set_voice_ducking(false);
     }
-    if let Some(variant) = warning_whistle {
+    if let Some(variant) = warning_whistle_play {
         // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI
         // root; the whistle is timed to the warning round's flight so both end together.
         log::info!("CCU: shelling barrage started");
         sound::shelling_incoming_whistle(variant, sound::WARNING_WHISTLE_VOLUME);
         sound::shelling_wind();
+    }
+    if play_wind {
         fade_blackout_out(0.7);
     }
     if let Some((variant, depth)) = whistle_depth {
@@ -1698,6 +1740,8 @@ extern "C" fn after_teardown() {
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
     RAID_AIRBORNE.store(false, Ordering::Relaxed);
     sound::set_voice_ducking(false);
+    // SAFETY: called on the game thread during native raid teardown.
+    unsafe { sound::stop_shelling_crowd_calm() };
     airborne::stop();
     clear_shell_bodies();
     let suppressed = SUPPRESSED_KILL_CUES.load(Ordering::Relaxed);

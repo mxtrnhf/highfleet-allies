@@ -1,11 +1,15 @@
 //! Campaign shelling and tactical barrage sounds.
 
+use crate::memory::{rd, readable_span};
 use crate::native_sound::{
     localized_radio_name, play_sfx, play_sfx_silent, play_sfx_silent_with_status,
 };
 use crate::shelling::Depth;
+use crate::standalone;
 use crate::time::pick;
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::OnceLock;
 
 /// Strategic shelling barrage, separate from radio chatter so it can be silenced alone.
 static SHELLING_SOUNDS: AtomicBool = AtomicBool::new(false);
@@ -46,6 +50,26 @@ const SND_INCOMING_WHISTLES: [(&[u8], f64); 4] = [
 pub(crate) const INCOMING_WHISTLE_VARIANTS: usize = SND_INCOMING_WHISTLES.len();
 /// The single stock `Media/Snd/voice_alert_04.ogg` line, played by loose file path.
 const SND_VOICE_ALERT: &[u8] = b"Media\\Snd\\voice_alert_04.ogg\0";
+/// Calm crowd ambience for the pre-strike lead-in, played from a random excerpt.
+const SND_CROWD_CALM: [&[u8]; 2] = [
+    b"Media\\Snd\\crowd_calm_01.wav\0",
+    b"Media\\Snd\\crowd_calm_02.wav\0",
+];
+const CROWD_CALM_VOLUME: f32 = 52.0;
+const CROWD_CALM_MARGIN_SECONDS: f64 = 0.35;
+static CROWD_CALM_STATUS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+static CROWD_CALM_HANDLE: AtomicU32 = AtomicU32::new(0);
+static BASS_STOP: OnceLock<Option<usize>> = OnceLock::new();
+static BASS_GET_LENGTH: OnceLock<Option<usize>> = OnceLock::new();
+static BASS_SECONDS_TO_BYTES: OnceLock<Option<usize>> = OnceLock::new();
+static BASS_SET_POSITION: OnceLock<Option<usize>> = OnceLock::new();
+/// Native `Sound` audio container table, per-channel slot counts, and record fields.
+const SOUND_AUDIO_TABLE: usize = 0x1_47fc_7660;
+const SOUND_CHANNEL_COUNTS: usize = 0x1_403c_2cc0;
+const SOUND_CHANNEL_KINDS: usize = 13;
+const SOUND_CHANNEL_LIMIT: usize = 4096;
+const SOUND_HANDLE_OFFSET: usize = 0x2c;
+const SOUND_FADE_VOLUME_OFFSET: usize = 0x88;
 /// Enemy radio traffic sits under the barrage: quiet and slightly dark-pitched
 /// so it reads as a distant transmission.
 const VOICE_ALERT_VOLUME_BASE: f32 = 32.0;
@@ -192,6 +216,113 @@ pub(crate) unsafe fn shelling_voice_alert(variant: usize) {
 /// Silences the active alert-voice line immediately, as when an explosion cuts it off.
 pub(crate) fn cut_off_shelling_voice_alert() {
     VOICE_ALERT_STATUS.store(0, Ordering::Relaxed);
+}
+
+unsafe fn bass_export(name: &CStr, cache: &OnceLock<Option<usize>>) -> Option<usize> {
+    *cache.get_or_init(|| standalone::find_export(name))
+}
+
+/// Finds the BASS handle of the live native sound record carrying `fade` as its volume pointer.
+unsafe fn find_sound_handle(fade: *const AtomicU32) -> Option<u32> {
+    let table = rd::<usize>(SOUND_AUDIO_TABLE)?;
+    if !readable_span(table, SOUND_CHANNEL_KINDS * std::mem::size_of::<usize>()) {
+        return None;
+    }
+    let fade_address = fade as usize;
+    for kind in 0..SOUND_CHANNEL_KINDS {
+        let count = rd::<i32>(SOUND_CHANNEL_COUNTS + kind * 4)?;
+        if count <= 0 || count as usize > SOUND_CHANNEL_LIMIT {
+            continue;
+        }
+        let Some(array) = rd::<usize>(table + kind * 8) else {
+            continue;
+        };
+        if !readable_span(array, count as usize * std::mem::size_of::<usize>()) {
+            continue;
+        }
+        for slot in 0..count as usize {
+            let Some(record) = rd::<usize>(array + slot * 8) else {
+                continue;
+            };
+            if record < 0x1_0000 || !readable_span(record, SOUND_FADE_VOLUME_OFFSET + 8) {
+                continue;
+            }
+            if rd::<usize>(record + SOUND_FADE_VOLUME_OFFSET) != Some(fade_address) {
+                continue;
+            }
+            if let Some(handle) = rd::<i32>(record + SOUND_HANDLE_OFFSET) {
+                if handle != 0 {
+                    return Some(handle as u32);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Stops any calm crowd clip currently playing.
+pub(crate) unsafe fn stop_shelling_crowd_calm() {
+    let handle = CROWD_CALM_HANDLE.swap(0, Ordering::Relaxed);
+    CROWD_CALM_STATUS.store(0, Ordering::Relaxed);
+    if handle == 0 {
+        return;
+    }
+    let Some(address) = bass_export(c"BASS_ChannelStop", &BASS_STOP) else {
+        return;
+    };
+    let stop: unsafe extern "system" fn(u32) -> i32 = std::mem::transmute(address);
+    let _ = stop(handle);
+}
+
+/// Starts a random calm-crowd file at a random excerpt that still has at least
+/// `play_seconds` of audio left; the caller stops it when the pre-strike window closes.
+pub(crate) unsafe fn shelling_crowd_calm(play_seconds: f64) {
+    if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
+        return;
+    }
+    stop_shelling_crowd_calm();
+    let variant = pick(SND_CROWD_CALM.len());
+    let name = SND_CROWD_CALM[variant];
+    let result = play_sfx_silent_with_status(name, CROWD_CALM_VOLUME, 1.0, &CROWD_CALM_STATUS);
+    log::info!(
+        "sound (shelling calm crowd) {} -> {result}",
+        String::from_utf8_lossy(&name[..name.len() - 1])
+    );
+    if result <= 0.0 {
+        return;
+    }
+    let Some(handle) = find_sound_handle(&CROWD_CALM_STATUS) else {
+        log::warn!("CCU sound (calm crowd): live record/handle not found; playing from start");
+        return;
+    };
+    CROWD_CALM_HANDLE.store(handle, Ordering::Relaxed);
+    let (Some(get_length), Some(seconds_to_bytes), Some(set_position)) = (
+        bass_export(c"BASS_ChannelGetLength", &BASS_GET_LENGTH),
+        bass_export(c"BASS_ChannelSeconds2Bytes", &BASS_SECONDS_TO_BYTES),
+        bass_export(c"BASS_ChannelSetPosition", &BASS_SET_POSITION),
+    ) else {
+        return;
+    };
+    let get_length: unsafe extern "system" fn(u32, u32) -> u64 = std::mem::transmute(get_length);
+    let seconds_to_bytes: unsafe extern "system" fn(u32, f64) -> u64 =
+        std::mem::transmute(seconds_to_bytes);
+    let set_position: unsafe extern "system" fn(u32, u64, u32) -> i32 =
+        std::mem::transmute(set_position);
+    let total = get_length(handle, 0);
+    let needed = seconds_to_bytes(handle, play_seconds.max(0.0) + CROWD_CALM_MARGIN_SECONDS);
+    if total == 0 || total == u64::MAX || needed == 0 || needed == u64::MAX || total <= needed + 4 {
+        return;
+    }
+    let frames = (total - needed) / 4;
+    if frames == 0 {
+        return;
+    }
+    let seed = ((pick(65_536) as u64) << 16) | pick(65_536) as u64;
+    let offset = (seed % frames) * 4;
+    let moved = set_position(handle, offset, 0);
+    log::info!(
+        "CCU sound (calm crowd): variant {variant}, random offset {offset}/{total} bytes, seek -> {moved}"
+    );
 }
 
 /// Localized crew radio confirmation when starting a bombardment.

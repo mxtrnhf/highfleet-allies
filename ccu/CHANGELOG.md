@@ -1,3 +1,7 @@
+# 0.4.97
+
+- Pre-strike delay is now 3 s: during it the scene plays `crowd_calm_01/02.wav` from a random excerpt (BASS channel seek on the live sound handle), then the warning whistle, then `voice_alert_04.ogg` cut off at the leading round's impact.
+
 # 0.4.96
 
 - Voice alert is now always `voice_alert_04.ogg`, and when the alert triggers the leading strike is delayed by 1 s for longer preparation.
