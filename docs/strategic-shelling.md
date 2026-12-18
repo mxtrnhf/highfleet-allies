@@ -188,14 +188,15 @@ begin. Before the first ranging cluster, one warning round uses the
 same descent as every other cosmetic shell. It waits above the viewport while a
 randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
 that cue ends. With a 100% chance (for testing), just before that leading round
-lands the enemy crew starts a random stock
-`Media/Snd/voice_alert_01..05.ogg` line, 0.40–0.60 s before impact, as a quiet
-lower-pitched transmission. The leading round's impact cuts the line off
-abruptly by zeroing its volume multiplier (`RUN! WE ARE BEING SHELL—`), with no
-squelch or close click. While the line plays, artillery/explosion volume is
-lightly ducked to 70% and restored at the cut-off. There are no random voice
-alerts during the rest of the barrage, and the alert is suppressed when the
-defenders are airborne.
+lands the enemy crew starts `Media/Snd/voice_alert_04.ogg` (only this line),
+0.40–0.60 s before impact, as a quiet lower-pitched transmission; the
+triggering also adds 1 s before the strike for longer preparation. The leading
+round's impact cuts the line off abruptly by zeroing its volume multiplier
+(`RUN! WE ARE BEING SHELL—`), with no squelch or close click. While the line
+plays, artillery/explosion volume is lightly ducked to 70% and restored at the
+cut-off. There are no random voice alerts during the rest of the barrage, and
+the alert (and its extra preparation second) is suppressed when the defenders
+are airborne.
 That opening blast is visibly larger and uses a heavier three-layer bass impact.
 The ordinary barrage then resumes. Every 10th scheduled shell also carries a
 randomly chosen incoming-whistle variant. Ground bursts use four

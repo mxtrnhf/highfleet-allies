@@ -44,15 +44,8 @@ const SND_INCOMING_WHISTLES: [(&[u8], f64); 4] = [
     (b"Media\\Snd\\ARTILLERY\\incoming_whistle_4.ogg\0", 1.71),
 ];
 pub(crate) const INCOMING_WHISTLE_VARIANTS: usize = SND_INCOMING_WHISTLES.len();
-/// Stock `Media/Snd/voice_alert_0x.ogg` lines, played by loose file path.
-const SND_VOICE_ALERT: [&[u8]; 5] = [
-    b"Media\\Snd\\voice_alert_01.ogg\0",
-    b"Media\\Snd\\voice_alert_02.ogg\0",
-    b"Media\\Snd\\voice_alert_03.ogg\0",
-    b"Media\\Snd\\voice_alert_04.ogg\0",
-    b"Media\\Snd\\voice_alert_05.ogg\0",
-];
-pub(crate) const VOICE_ALERT_VARIANTS: usize = SND_VOICE_ALERT.len();
+/// The single stock `Media/Snd/voice_alert_04.ogg` line, played by loose file path.
+const SND_VOICE_ALERT: &[u8] = b"Media\\Snd\\voice_alert_04.ogg\0";
 /// Enemy radio traffic sits under the barrage: quiet and slightly dark-pitched
 /// so it reads as a distant transmission.
 const VOICE_ALERT_VOLUME_BASE: f32 = 32.0;
@@ -186,7 +179,7 @@ pub(crate) unsafe fn shelling_voice_alert(variant: usize) {
     if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
         return;
     }
-    let name = SND_VOICE_ALERT[variant % VOICE_ALERT_VARIANTS];
+    let name = SND_VOICE_ALERT;
     let volume = VOICE_ALERT_VOLUME_BASE + pick(9) as f32 * (VOICE_ALERT_VOLUME_RANGE / 8.0);
     let pitch = VOICE_ALERT_PITCH_BASE + pick(11) as f32 * (VOICE_ALERT_PITCH_RANGE / 10.0);
     let result = play_sfx_silent_with_status(name, volume, pitch, &VOICE_ALERT_STATUS);

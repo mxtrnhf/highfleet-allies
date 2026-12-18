@@ -118,6 +118,9 @@ const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
 /// Chance (percent) that the enemy crew starts an alert voice line before the
 /// leading round lands. 100% for testing.
 const VOICE_ALERT_CHANCE_PERCENT: u32 = 100;
+/// When the alert triggers, delay the leading round by one extra second so
+/// there is longer preparation before the strike.
+const VOICE_ALERT_PREP_SECONDS: f64 = 1.0;
 /// The voice line starts 0.4-0.6 s before the leading round lands and is cut
 /// off by that impact.
 const VOICE_ALERT_LEAD_MIN_SECONDS: f64 = 0.40;
@@ -1264,8 +1267,22 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         let variant = raid.roll() as usize % sound::INCOMING_WHISTLE_VARIANTS;
         warning_whistle = Some(variant);
         let cue = raid.roll();
-        let impact_at =
-            now + (sound::incoming_whistle_seconds(variant) - WARNING_IMPACT_LEAD_SECONDS);
+        let voice_alert = if !raid.airborne && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT {
+            let variant = 0usize;
+            let lead =
+                VOICE_ALERT_LEAD_MIN_SECONDS + raid.sample() * VOICE_ALERT_LEAD_RANGE_SECONDS;
+            Some((variant, lead))
+        } else {
+            None
+        };
+        let prep_delay = if voice_alert.is_some() {
+            VOICE_ALERT_PREP_SECONDS
+        } else {
+            0.0
+        };
+        let impact_at = now
+            + (sound::incoming_whistle_seconds(variant) - WARNING_IMPACT_LEAD_SECONDS)
+            + prep_delay;
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
             let depth = Depth::Near;
             let point = raid
@@ -1284,10 +1301,7 @@ unsafe fn barrage_tick(now: f64) -> u8 {
                 lands_at: impact_at,
                 cue,
             });
-            if !raid.airborne && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT {
-                let variant = raid.roll() as usize % sound::VOICE_ALERT_VARIANTS;
-                let lead =
-                    VOICE_ALERT_LEAD_MIN_SECONDS + raid.sample() * VOICE_ALERT_LEAD_RANGE_SECONDS;
+            if let Some((variant, lead)) = voice_alert {
                 raid.voice_alert = Some(VoiceAlert {
                     variant,
                     play_at: impact_at - lead,
