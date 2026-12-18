@@ -1,3 +1,7 @@
+# 0.5.2
+
+- Balance scene audio: calm crowd volume 58, wind volume 20.
+
 # 0.5.1
 
 - Set final scene wind volume to 28.

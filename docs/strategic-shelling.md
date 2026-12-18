@@ -189,7 +189,7 @@ same descent as every other cosmetic shell. It waits above the viewport while a
 randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
 that cue ends. With a 100% chance (for testing), the alert triggers a full SFX
 scene: a 2 s pre-strike lead-in starts `crowd_calm_01/02.wav` from a random
-excerpt at volume 48 with the quiet wind cue (volume 28) already running; the
+excerpt at volume 58 with the quiet wind cue (volume 20) already running; the
 crowd keeps playing under the
 warning whistle and scream until the first hit, then the warning whistle starts
 after the 2 s lead-in, then 1.1 s before the leading round lands the enemy crew
