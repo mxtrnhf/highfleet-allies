@@ -55,7 +55,7 @@ const SND_CROWD_CALM: [&[u8]; 2] = [
     b"Media\\Snd\\crowd_calm_01.wav\0",
     b"Media\\Snd\\crowd_calm_02.wav\0",
 ];
-const CROWD_CALM_VOLUME: f32 = 52.0;
+const CROWD_CALM_VOLUME: f32 = 38.0;
 const CROWD_CALM_MARGIN_SECONDS: f64 = 0.35;
 static CROWD_CALM_STATUS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static CROWD_CALM_HANDLE: AtomicU32 = AtomicU32::new(0);
@@ -275,7 +275,7 @@ pub(crate) unsafe fn stop_shelling_crowd_calm() {
 }
 
 /// Starts a random calm-crowd file at a random excerpt that still has at least
-/// `play_seconds` of audio left; the caller stops it when the pre-strike window closes.
+/// `play_seconds` of audio left; the caller stops it at the first impact.
 pub(crate) unsafe fn shelling_crowd_calm(play_seconds: f64) {
     if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
         return;

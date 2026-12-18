@@ -118,13 +118,12 @@ const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
 /// Chance (percent) that the enemy crew starts an alert voice line before the
 /// leading round lands. 100% for testing.
 const VOICE_ALERT_CHANCE_PERCENT: u32 = 100;
-/// When the alert triggers, play a 3-second calm-crowd lead-in before the
+/// When the alert triggers, play a 2-second calm-crowd lead-in before the
 /// warning whistle and leading strike (pre-strike delay).
-const PRE_STRIKE_DELAY_SECONDS: f64 = 3.0;
-/// The voice line starts 0.4-0.6 s before the leading round lands and is cut
-/// off by that impact.
-const VOICE_ALERT_LEAD_MIN_SECONDS: f64 = 0.40;
-const VOICE_ALERT_LEAD_RANGE_SECONDS: f64 = 0.20;
+const PRE_STRIKE_DELAY_SECONDS: f64 = 2.0;
+/// The voice line plays its first 1.1 s (out of 1.53 s) before the leading
+/// round's impact cuts off the remaining 0.45 s.
+const VOICE_ALERT_PLAY_SECONDS: f64 = 1.1;
 const AFTERMATH_SECONDS: f64 = 1.8;
 // Tactical raid tracer descent. A shell cannot exceed the Box2D per-step translation clamp
 // (2.0 m per 0.02 s step = 100 m/s = 2000 world units/s, `b2Island_Solve` 0x140323be0), so both
@@ -1272,7 +1271,6 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         if let Some(variant) = warning_whistle_play {
             log::info!("CCU: shelling barrage started");
             sound::shelling_incoming_whistle(variant, sound::WARNING_WHISTLE_VOLUME);
-            sound::shelling_wind();
         }
         if let Some(variant) = voice_start {
             sound::set_voice_ducking(true);
@@ -1295,10 +1293,7 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         let variant = raid.roll() as usize % sound::INCOMING_WHISTLE_VARIANTS;
         let cue = raid.roll();
         let voice_alert = if !raid.airborne && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT {
-            let variant = 0usize;
-            let lead =
-                VOICE_ALERT_LEAD_MIN_SECONDS + raid.sample() * VOICE_ALERT_LEAD_RANGE_SECONDS;
-            Some((variant, lead))
+            Some((0usize, VOICE_ALERT_PLAY_SECONDS))
         } else {
             None
         };
@@ -1312,8 +1307,10 @@ unsafe fn barrage_tick(now: f64) -> u8 {
             + (sound::incoming_whistle_seconds(variant) - WARNING_IMPACT_LEAD_SECONDS);
         raid.warning_whistle = Some((whistle_start_at, variant));
         if prep_delay > 0.0 {
-            raid.crowd_calm_until = Some(whistle_start_at);
-            crowd_calm_seconds = Some(prep_delay);
+            // The crowd starts with the 2 s lead-in and keeps playing under the
+            // whistle and scream until the first shell hits.
+            raid.crowd_calm_until = Some(impact_at);
+            crowd_calm_seconds = Some(impact_at - now);
         }
         if let Some((point, near_miss)) = raid.ground_spots.take(false, cue) {
             let depth = Depth::Near;
@@ -1382,7 +1379,7 @@ unsafe fn barrage_tick(now: f64) -> u8 {
 
     if let Some(seconds) = crowd_calm_seconds {
         // SAFETY: the native raid scene is live on its game thread; the calm
-        // crowd plays during the 3 s pre-strike lead-in.
+        // crowd plays from the lead-in through to the first impact.
         sound::shelling_crowd_calm(seconds);
     }
     if stop_crowd {
@@ -1405,9 +1402,9 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         // root; the whistle is timed to the warning round's flight so both end together.
         log::info!("CCU: shelling barrage started");
         sound::shelling_incoming_whistle(variant, sound::WARNING_WHISTLE_VOLUME);
-        sound::shelling_wind();
     }
     if play_wind {
+        sound::shelling_wind();
         fade_blackout_out(0.7);
     }
     if let Some((variant, depth)) = whistle_depth {

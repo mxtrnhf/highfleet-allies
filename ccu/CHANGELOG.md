@@ -1,3 +1,7 @@
+# 0.4.98
+
+- Pre-strike lead-in is now 2 s; the wind cue starts with the calm crowd, the crowd is lightly muted (volume 38) and keeps playing until the first impact. The voice alert now plays a fixed first 1.1 s (cutting only the last 0.45 s) before the leading impact instead of a random 0.4–0.6 s tail.
+
 # 0.4.97
 
 - Pre-strike delay is now 3 s: during it the scene plays `crowd_calm_01/02.wav` from a random excerpt (BASS channel seek on the live sound handle), then the warning whistle, then `voice_alert_04.ogg` cut off at the leading round's impact.

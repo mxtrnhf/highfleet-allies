@@ -188,15 +188,18 @@ begin. Before the first ranging cluster, one warning round uses the
 same descent as every other cosmetic shell. It waits above the viewport while a
 randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
 that cue ends. With a 100% chance (for testing), the alert triggers a full SFX
-scene: a 3 s pre-strike lead-in plays `crowd_calm_01/02.wav` from a random
-excerpt, then the warning whistle starts, then 0.40–0.60 s before the leading
-round lands the enemy crew starts `Media/Snd/voice_alert_04.ogg` (only this
-line) as a quiet lower-pitched transmission. The leading round's impact cuts
-the line off abruptly by zeroing its volume multiplier (`RUN! WE ARE BEING
-SHELL—`), with no squelch or close click. While the line plays,
-artillery/explosion volume is lightly ducked to 70% and restored at the cut-off.
-There are no random voice alerts during the rest of the barrage, and the alert
-(and its 3 s lead-in) is suppressed when the defenders are airborne.
+scene: a 2 s pre-strike lead-in starts `crowd_calm_01/02.wav` from a random
+excerpt at lightly muted volume with the wind cue already running; the crowd
+keeps playing under the
+warning whistle and scream until the first hit, then the warning whistle starts
+after the 2 s lead-in, then 1.1 s before the leading round lands the enemy crew
+starts `Media/Snd/voice_alert_04.ogg` (only this line) as a quiet lower-pitched
+transmission. The leading round's impact cuts off the last 0.45 s of the line
+abruptly by zeroing its volume multiplier (`RUN! WE ARE BEING SHELL—`), with
+no squelch or close click, and stops the crowd at the same moment. While the line plays, artillery/explosion volume is
+lightly ducked to 70% and restored at the cut-off. There are no random voice
+alerts during the rest of the barrage, and the alert (and its 2 s lead-in) is
+suppressed when the defenders are airborne.
 That opening blast is visibly larger and uses a heavier three-layer bass impact.
 The ordinary barrage then resumes. Every 10th scheduled shell also carries a
 randomly chosen incoming-whistle variant. Ground bursts use four
