@@ -1,3 +1,7 @@
+# 0.5.0
+
+- Lower scene wind volume from 18 to 8.
+
 # 0.4.99
 
 - Raise calm crowd volume from 38 to 48 and lower the scene wind cue from 38 to 18.

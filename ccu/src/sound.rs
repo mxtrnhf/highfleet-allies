@@ -95,7 +95,7 @@ const SHELL_LOUD_VOLUME: f32 = 104.0;
 const SHELL_WINDUP_VOLUME: f32 = 52.0;
 pub(crate) const WARNING_WHISTLE_VOLUME: f32 = 62.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
-const RAID_WIND_VOLUME: f32 = 18.0;
+const RAID_WIND_VOLUME: f32 = 8.0;
 // Bass-heavy stock palette for the tactical barrage. The old small/medium-far
 // samples read thin at the replay's camera distance, so misses and hull hits now
 // both use the big-far family and a lowered pitch.
