@@ -314,10 +314,11 @@ part counts and HP; a template can lose parts and still show 100% HP.
 - **Interrupted warning linger:** when a barrage is interrupted, the blinking
   red `ОБСТРЕЛ ПРЕРВАН` text is armed independently of the target card. If the
   interruption proceeds into the tactical visualization/raid, the warning is
-  pinned to the first screen position where it appears (it does not follow
-  the target card/map camera), survives the level transition, and restarts its
-  blink for **2.5 s** on the campaign map after returning at that same fixed
-  anchor. Normal off-map exit or a clock jump clears it.
+  anchored at a fixed screen offset relative to the interrupted city (so it
+  moves with the map/camera at the same position relative to the city),
+  survives the level transition, and restarts its blink for **2.5 s** on the
+  campaign map after returning at that same city-relative anchor. Normal
+  off-map exit or a clock jump clears it.
   - Initial-split notes for follow-up work: reservations are session-only and
     not saved; active barrages for dead/merged escadras still finish their
     existing end handling while queued previews are pruned; changing a target

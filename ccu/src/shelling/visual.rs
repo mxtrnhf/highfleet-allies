@@ -625,6 +625,8 @@ struct InterruptedWarningClock {
     linger_until: Option<Instant>,
     return_pending: bool,
     city: Option<[f32; 2]>,
+    /// Screen offset from the interrupted city's projected position to the warning anchor.
+    city_offset: Option<[f32; 2]>,
     anchor: Option<(f32, f32)>,
     drew_card_this_frame: bool,
 }
@@ -638,6 +640,7 @@ impl InterruptedWarningClock {
             linger_until: None,
             return_pending: false,
             city: None,
+            city_offset: None,
             anchor: None,
             drew_card_this_frame: false,
         }
@@ -879,6 +882,7 @@ pub(super) fn arm_interrupted_warning(city: Option<[f32; 2]>, now: Instant) {
             Some(now + Duration::from_secs_f32(INTERRUPTED_WARNING_LINGER_SECONDS));
         clock.return_pending = false;
         clock.city = city;
+        clock.city_offset = None;
         clock.anchor = None;
         clock.drew_card_this_frame = false;
     }
@@ -923,12 +927,16 @@ pub(super) fn prune_interrupted_warning(now: Instant, keep_for_aborted_barrage: 
     }
 }
 
-/// Records the warning anchor the first time the target card lays it out; it is never moved
-/// afterward, even if the card/map camera moves under it.
-pub(super) fn record_interrupted_anchor(center_x: f32, box_top: f32) {
-    if center_x.is_finite() && box_top.is_finite() {
+/// Records the warning's city-relative offset the first time the target card lays it out; later
+/// frames re-project the city and add the same offset so the text stays fixed relative to it.
+pub(super) fn record_interrupted_anchor(city_screen: [f32; 2], center_x: f32, box_top: f32) {
+    if city_screen.iter().all(|value| value.is_finite())
+        && center_x.is_finite()
+        && box_top.is_finite()
+    {
         if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-            if clock.armed && clock.anchor.is_none() {
+            if clock.armed && clock.city_offset.is_none() {
+                clock.city_offset = Some([center_x - city_screen[0], box_top - city_screen[1]]);
                 clock.anchor = Some((center_x, box_top));
             }
         }
@@ -989,22 +997,32 @@ fn advance_interrupted_blink(clock: &mut InterruptedWarningClock, now: Instant) 
     clock.elapsed
 }
 
-/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning at its fixed anchor and records that the
-/// target card owns this frame's warning draw.
+/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning at its city-relative anchor and records that
+/// the target card owns this frame's warning draw.
 ///
 /// # Safety
 /// Call on the game thread at the post-`ps_main` campaign render seam, with the HGE resource
 /// manager and native renderer live.
-pub(super) unsafe fn draw_interrupted_warning(center_x: f32, box_top: f32) {
+pub(super) unsafe fn draw_interrupted_warning(city_screen: [f32; 2], center_x: f32, box_top: f32) {
     let (anchor, elapsed) = {
         let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
             return;
         };
         clock.drew_card_this_frame = true;
-        if center_x.is_finite() && box_top.is_finite() && clock.anchor.is_none() {
-            clock.anchor = Some((center_x, box_top));
+        if city_screen.iter().all(|value| value.is_finite())
+            && center_x.is_finite()
+            && box_top.is_finite()
+            && clock.city_offset.is_none()
+        {
+            clock.city_offset = Some([center_x - city_screen[0], box_top - city_screen[1]]);
         }
-        let anchor = clock.anchor.unwrap_or((center_x, box_top));
+        let anchor = clock
+            .city_offset
+            .filter(|_| city_screen.iter().all(|value| value.is_finite()))
+            .map(|offset| (city_screen[0] + offset[0], city_screen[1] + offset[1]))
+            .or_else(|| clock.anchor)
+            .unwrap_or((center_x, box_top));
+        clock.anchor = Some(anchor);
         let elapsed = advance_interrupted_blink(&mut clock, Instant::now());
         (anchor, elapsed)
     };
@@ -1027,18 +1045,32 @@ pub(super) unsafe fn draw_lingering_interrupted_warning() {
         if !clock.linger_until.is_some_and(|until| now < until) {
             return;
         }
-        if clock.anchor.is_none() {
-            // Freeze the fallback anchor on the first lingering frame; re-projecting the city
-            // every frame made the warning drift with the map camera.
+        if clock.city_offset.is_none() {
+            // No card layout was observed before the transition: derive a default city-relative
+            // offset once from the target card geometry.
             if let Some(city) = clock.city {
                 let screen = project(city);
                 if screen.iter().all(|value| value.is_finite()) {
                     let layout = target_card_layout(screen, 0.0, 0, 0, 0);
-                    clock.anchor = Some((layout.left + TARGET_CARD_WIDTH * 0.5, layout.top));
+                    let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
+                    clock.city_offset = Some([center_x - screen[0], layout.top - screen[1]]);
                 }
             }
         }
-        let anchor = clock.anchor;
+        let anchor = clock
+            .city
+            .zip(clock.city_offset)
+            .and_then(|(city, offset)| {
+                let screen = project(city);
+                screen
+                    .iter()
+                    .all(|value| value.is_finite())
+                    .then_some((screen[0] + offset[0], screen[1] + offset[1]))
+            })
+            .or(clock.anchor);
+        if let Some(position) = anchor {
+            clock.anchor = Some(position);
+        }
         let elapsed = advance_interrupted_blink(&mut clock, now);
         (anchor, elapsed)
     };
@@ -1733,7 +1765,7 @@ pub(super) unsafe fn draw_target_card(
     );
     let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
     if interrupted {
-        record_interrupted_anchor(center_x, layout.top);
+        record_interrupted_anchor(screen, center_x, layout.top);
     }
     let Some(card_font) = acquire_card_font() else {
         reset_warnings();
@@ -1816,7 +1848,7 @@ pub(super) unsafe fn draw_target_card(
     }
     if interrupted {
         clear_speed_warning();
-        draw_interrupted_warning(center_x, layout.top);
+        draw_interrupted_warning(screen, center_x, layout.top);
     }
 }
 

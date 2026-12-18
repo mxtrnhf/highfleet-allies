@@ -1,3 +1,7 @@
+# 0.4.87
+
+- Anchor the `ОБСТРЕЛ ПРЕРВАН` warning relative to the target city (fixed screen offset from the city's projected position) instead of a fixed screen point, so it moves with the map/camera like the city/card but keeps the same relative placement before and after visualization.
+
 # 0.4.86
 
 - Pin the `ОБСТРЕЛ ПРЕРВАН` warning to the first screen position where it appears instead of following the target card/map camera; the same fixed anchor is used while the card is visible and during the 2.5 s post-visualization linger.
