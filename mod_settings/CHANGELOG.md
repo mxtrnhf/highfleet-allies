@@ -1,3 +1,8 @@
+# 0.6.10
+
+- Anchor the enlarged Settings panel to its stock top-left corner so the `TITLE_BACK` X button stays
+  flush with the panel border instead of looking offset.
+
 # 0.6.9
 
 - Move the MOD SETTINGS two-column grid down so it clears the back/cancel button, and enlarge the

@@ -102,8 +102,12 @@ const PAGE_TOP_Y: f32 = 64.0;
 const PAGE_ROW_PITCH: f32 = 60.0;
 const ITEM_FONT_SCALE: f32 = 0.92;
 const PANEL_SCALE: f32 = 1.06;
-const PANEL_SHIFT_Y: f32 = 8.0;
+/// `title_empty_menue` atlas hotspot (208x202); scaling around it lets us keep the
+/// panel's top-left corner anchored to the stock `TITLE_BACK` X button.
+const PANEL_HOTSPOT_X: f32 = 208.0;
+const PANEL_HOTSPOT_Y: f32 = 202.0;
 const SPRITES_BEGIN: usize = 0x8c0;
+const SPRITE_POS_X: usize = 0x58;
 const SPRITE_POS_Y: usize = 0x5c;
 const SPRITE_SCALE_X: usize = 0x68;
 const SPRITE_SCALE_Y: usize = 0x6c;
@@ -330,18 +334,27 @@ unsafe fn enlarge_settings_panel(scan: &gui::GuiScan) {
     if !hf_mod_support::native::plausible(sprite) {
         return;
     }
+    let pos_x: f32 = read(sprite + SPRITE_POS_X);
+    let pos_y: f32 = read(sprite + SPRITE_POS_Y);
     let scale_x: f32 = read(sprite + SPRITE_SCALE_X);
     let scale_y: f32 = read(sprite + SPRITE_SCALE_Y);
-    let pos_y: f32 = read(sprite + SPRITE_POS_Y);
-    if ![scale_x, scale_y, pos_y]
+    if ![pos_x, pos_y, scale_x, scale_y]
         .iter()
         .all(|value| value.is_finite())
     {
         return;
     }
+    let grow = PANEL_SCALE - 1.0;
     write(sprite + SPRITE_SCALE_X, scale_x * PANEL_SCALE);
     write(sprite + SPRITE_SCALE_Y, scale_y * PANEL_SCALE);
-    write(sprite + SPRITE_POS_Y, pos_y + PANEL_SHIFT_Y);
+    write(
+        sprite + SPRITE_POS_X,
+        pos_x + PANEL_HOTSPOT_X * scale_x * grow,
+    );
+    write(
+        sprite + SPRITE_POS_Y,
+        pos_y + PANEL_HOTSPOT_Y * scale_y * grow,
+    );
 }
 
 /// Runs at the end of every `setOptions` build, on the game thread.
