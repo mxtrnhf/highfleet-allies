@@ -1102,7 +1102,7 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
         sound::button("Shipworks weather");
         log::info!(
             "ACES: Shipworks testing scenarios set to {}",
-            if rain { "RAIN" } else { "CLEAR" }
+            if rain { "RAIN ON" } else { "RAIN OFF" }
         );
         return true;
     }

@@ -1,3 +1,7 @@
+# 0.4.2
+
+- Label the weather button **RAIN ON / RAIN OFF** instead of **CLEAR / RAIN**.
+
 # 0.4.1
 
 - Add a **CLEAR / RAIN** weather button to the Shipworks toolbar. It selects clear or rainy

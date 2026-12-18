@@ -42,9 +42,9 @@ static REPORTED: AtomicBool = AtomicBool::new(false);
 /// The selected weather, as shown on the toolbar button.
 pub(super) fn label() -> &'static CStr {
     if RAIN_SELECTED.load(Ordering::Relaxed) {
-        c"RAIN"
+        c"RAIN ON"
     } else {
-        c"CLEAR"
+        c"RAIN OFF"
     }
 }
 
