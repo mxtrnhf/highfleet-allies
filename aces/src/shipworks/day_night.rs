@@ -39,7 +39,7 @@ const DEFAULT_HOUR: u32 = 12;
 const APPLIED_FLOOR: f32 = 0.01;
 
 /// Levels that are the editor itself; a test battle never runs in one of them.
-const EDITOR_LEVELS: [&[u8]; 3] = [
+pub(super) const EDITOR_LEVELS: [&[u8]; 3] = [
     b"Editor.seria",
     b"EditorSkirmish.seria",
     b"EditorExtended.seria",

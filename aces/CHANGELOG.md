@@ -1,3 +1,10 @@
+# 0.4.1
+
+- Add a **CLEAR / RAIN** weather button to the Shipworks toolbar. It selects clear or rainy
+  weather for every testing scenario: the editor FIGHT and the A.C.E. Airstrike, Missile Defense,
+  Silent Strike and Shelling scenarios, for the whole battle including its pre-combat screen.
+  Campaign battles are untouched.
+
 # 0.4.0
 
 - Replace the **DAY / NIGHT** button with a **time-of-day slider** from 0 to 24 hours in the

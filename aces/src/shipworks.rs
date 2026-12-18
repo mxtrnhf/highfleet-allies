@@ -11,6 +11,7 @@ mod missile_defense;
 mod shelling;
 mod silent_strike;
 mod strategic_blast;
+mod weather;
 
 use std::{
     ffi::{CStr, CString},
@@ -317,6 +318,7 @@ static ACE_OPTION_GUIS: [AtomicUsize; ACE_OPTIONS.len()] =
 static CRASH_GUI: AtomicUsize = AtomicUsize::new(0);
 static CRASH_BUTTON: AtomicBool = AtomicBool::new(false);
 static HOUR_GUI: AtomicUsize = AtomicUsize::new(0);
+static WEATHER_GUI: AtomicUsize = AtomicUsize::new(0);
 static ROW_GUIS: [AtomicUsize; ROSTER_LIMIT] = [const { AtomicUsize::new(0) }; ROSTER_LIMIT];
 static ENEMY_ROW_GUIS: [AtomicUsize; ENEMY_LIMIT] = [const { AtomicUsize::new(0) }; ENEMY_LIMIT];
 static STATUS_GUI: AtomicUsize = AtomicUsize::new(0);
@@ -558,6 +560,7 @@ pub(crate) unsafe fn tick() {
         return;
     }
     day_night::apply();
+    weather::apply();
     let in_editor = read::<u8>(EDITOR_MODE) != 0;
     if !in_editor {
         ACE_OPEN.store(false, Ordering::Relaxed);
@@ -707,6 +710,17 @@ pub(crate) unsafe fn tick() {
         day_night::take_restore(),
     );
     day_night::set_hour(hour);
+    let weather_x = toolbar_right + BUTTON_GAP + width * 0.5;
+    toolbar_right = weather_x + width * 0.5;
+    show_control(
+        weather::BUTTON.to_bytes_with_nul(),
+        &WEATHER_GUI,
+        &scan.elements,
+        template,
+        weather::label(),
+        button([weather_x, y]),
+        BUTTON_STYLE,
+    );
     if ace_open {
         // Give the longer labels two button widths, lined up with A.C.E.'s left edge.
         for (index, ((name, text), kept)) in ACE_OPTIONS.iter().zip(&ACE_OPTION_GUIS).enumerate() {
@@ -1003,6 +1017,7 @@ unsafe fn hide_panel(listed: &[usize]) {
     hide_control(CLEAR_NAME, &CLEAR_GUI, listed);
     hide_control(CRASH_NAME, &CRASH_GUI, listed);
     hide_control(day_night::SLIDER.to_bytes_with_nul(), &HOUR_GUI, listed);
+    hide_control(weather::BUTTON.to_bytes_with_nul(), &WEATHER_GUI, listed);
     hide_control(STATUS_NAME, &STATUS_GUI, listed);
     hide_control(ENEMY_STATUS_NAME, &ENEMY_STATUS_GUI, listed);
     for (&name, gui) in ROW_NAMES.iter().zip(&ROW_GUIS) {
@@ -1020,6 +1035,7 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
     }
     let panel_toggle = name.as_bytes() == PANEL_TOGGLE_NAME.to_bytes();
     let ace_button = name.as_bytes() == ACE_NAME.to_bytes();
+    let weather_button = name.as_bytes() == weather::BUTTON.to_bytes();
     let ace_option = ACE_OPTIONS
         .iter()
         .any(|(id, _)| name.as_bytes() == id.to_bytes());
@@ -1037,6 +1053,7 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
     let shell_control = shelling::is_control(name);
     if !panel_toggle
         && !ace_button
+        && !weather_button
         && !ace_option
         && !defense_control
         && !air_control
@@ -1074,6 +1091,19 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
     }
     // Consume stale custom click events before they can act on hidden controls.
     if !state.panel_expanded {
+        return true;
+    }
+    if weather_button {
+        if closed_ace {
+            return true;
+        }
+        drop(state);
+        let rain = weather::toggle();
+        sound::button("Shipworks weather");
+        log::info!(
+            "ACES: Shipworks testing scenarios set to {}",
+            if rain { "RAIN" } else { "CLEAR" }
+        );
         return true;
     }
     if ace_option {
@@ -1586,6 +1616,7 @@ unsafe extern "C" fn on_level(path: usize) {
         level_path.push(byte);
     }
     day_night::level_loaded(&level_path);
+    weather::level_loaded(&level_path);
     // A test/landing trip and its return are still the same Shipworks session.
     if level_path != b"Combat.seria" {
         silent_strike::leave();
