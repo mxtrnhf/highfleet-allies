@@ -1,3 +1,7 @@
+# 0.4.93
+
+- Suppress both opening and mid-barrage enemy radio voice alerts when the defenders are airborne.
+
 # 0.4.92
 
 - Shorten mid-barrage voice lead-in to 0.20–0.40 s before the landing explosion (less gets cut off) and lightly duck artillery/explosion volume to 70% while a voice line plays, restoring full volume at cut-off or line end.

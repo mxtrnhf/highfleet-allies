@@ -196,7 +196,8 @@ active) schedule additional distant radio lines 0.20–0.40 s before a cosmetic
 ground shell lands; that landing cuts the line off mid-sentence by zeroing its
 volume multiplier, so the explosion swallows the rest. While a radio line is
 playing, artillery/explosion volume is lightly ducked to 70% so the voice
-reads through, then restored at the cut-off or line end.
+reads through, then restored at the cut-off or line end. Both the opening and
+mid-barrage radio lines are suppressed when the defenders are airborne.
 That opening blast is visibly larger and uses a heavier three-layer bass impact.
 The ordinary barrage then resumes. Every 10th scheduled shell also carries a
 randomly chosen incoming-whistle variant. Ground bursts use four

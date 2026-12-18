@@ -1327,7 +1327,7 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     if now >= raid.next_at && raid.flights.len() < MAX_IN_FLIGHT {
         whistle_depth = schedule_round(raid, now);
     }
-    if raid.voice_alert.is_none() && now >= raid.next_mid_voice_at {
+    if !raid.airborne && raid.voice_alert.is_none() && now >= raid.next_mid_voice_at {
         let mut candidates = 0usize;
         for flight in &raid.flights {
             if !flight.opening && flight.lands_at >= now + MID_VOICE_MIN_REMAINING_SECONDS {
@@ -1384,7 +1384,7 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     }
     let intensity = raid.intensity;
     let opening_landed = landed.iter().flatten().any(|flight| flight.opening);
-    if opening_landed && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT {
+    if !raid.airborne && opening_landed && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT {
         let variant = raid.roll() as usize % sound::VOICE_ALERT_VARIANTS;
         let play_at =
             now + VOICE_ALERT_DELAY_MIN_SECONDS + raid.sample() * VOICE_ALERT_DELAY_RANGE_SECONDS;
