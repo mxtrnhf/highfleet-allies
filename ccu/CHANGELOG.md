@@ -1,3 +1,7 @@
+# 0.5.4
+
+- Remove the old artillery GUI boxes from the bottom of the strategic map (status/rounds label, FIRE/CANCEL/ABORT and −100/−10/+10/+100 buttons). Rounds are adjusted with the native fleet-panel knobs and counter; the artillery button cancels the preview or interrupts an active barrage, and the lanyard fires.
+
 # 0.5.3
 
 - Set scene wind volume to 30 and calm crowd volume to 70; use only `crowd_calm_01.wav`.

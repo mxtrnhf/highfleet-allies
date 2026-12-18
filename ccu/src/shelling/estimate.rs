@@ -87,7 +87,6 @@ pub(super) enum Estimate {
         range_km: f32,
     },
     InRange {
-        rounds: u32,
         first_impact_minutes: f32,
         expected_hits: f64,
         any_hit_percent: f64,
@@ -203,7 +202,6 @@ pub(super) fn estimate(
     // the expected number of hits is the quantity the raid consumes.
     let any_hit = 1.0 - (1.0 - round_chance).powi(i32::try_from(rounds).unwrap_or(i32::MAX));
     Some(Estimate::InRange {
-        rounds,
         first_impact_minutes: (flight_seconds(distance_km) / SECONDS_PER_MINUTE) as f32,
         expected_hits: f64::from(rounds) * round_chance,
         any_hit_percent: 100.0 * any_hit,

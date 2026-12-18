@@ -19,9 +19,9 @@ and stages the current roster in the spectator barrage. Its **DMG VIEW** shows
 the captured module panels after the raid. See [Shipworks test encounters](shipworks-test-allies.md).
 
 On the campaign map, select a player fleet with at least one working 180 mm
-gun, click **SHELLING**, then left-click a visible city marker. Set the round
-count with **−100**, **−10**, **+10**, and **+100**. A new plan starts at 100
-rounds or the available stock, whichever is lower. Selecting a city drops a
+gun, click the native fleet-panel artillery button, then left-click a visible
+city marker. Set the round count with the two native fleet-panel knobs, which
+step the amount shown by the six-digit shell counter. Selecting a city drops a
 lanyard handle on a rope from under the fleet/artillery panel. The rope is a
 real jointed chain of point-mass segments solved with position-based distance
 constraints, with the handle block as the heavy end mass; it is 40% shorter
@@ -50,8 +50,8 @@ target city toward the view centre), native slow decay `source *= 0.95`,
 `SLOW_SHAKE = (SLOW_SHAKE + source) * 0.99` clamped to 100, and a 0.45 s
 decaying random rumble burst at 18% scale. Panels receive the native smoothed
 `FAST_SHAKE` panel offset plus the directional slow shove (scaled by the
-per-panel native factor). **CANCEL** leaves
-the preview. During a barrage **ABORT** leaves unlaunched rounds in stock.
+per-panel native factor). Clicking the artillery button again leaves the
+preview; during a barrage it interrupts shelling and leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
 sizes, and reload times. This is a strategic pacing estimate and skips
@@ -657,9 +657,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   leave from the white player circle; in high zoom each airborne tracer fades the
   launch marker's `Gfx_WorldToScreenShaken` parallax offset out along its flight so
   it starts on the marker and lands on the plain city projection.
-- The preview uses the ally DLL's existing game-thread GUI input and click
-  dispatch for the round buttons and **SHELLING**/**CANCEL**, with bounded
-  fleet, gun and GUI-list reads. The lanyard adds two small hook sites: a
+- The preview uses the shared game-thread GUI click dispatch for the native
+  fleet-panel artillery button, knobs and counter, with bounded fleet, gun and
+  GUI-list reads. The old bottom-screen status, round and cancel/abort boxes
+  were removed in v0.5.4. The lanyard adds two small hook sites: a
   detour on `HGE_Impl::Input_PushEvent` (`0x140173910`) that swallows the left
   press/release on the handle, and a call-site trampoline at `0x14026c89f`
   (`UpdateZoom`) that runs the native `Gui_ApplyMapModePanelShake`
@@ -667,9 +668,9 @@ part counts and HP; a template can lose parts and still show 100% HP.
   map-mode panels. The lanyard and handle are drawn with native screen-space
   `Gfx_DrawWorldLine` strokes at the post-`ps_main` overlay seam
   (`0x14030da75`); the targeting arrow is drawn pre-fisheye in `on_map_frame`.
-  The lanyard anchor follows the native `MAPMODE_FLEET` shake plus the same firing shake. The native control
-  lives on stage 67, after the stage 65/66 cockpit panels, rather than on the
-  default stage 60 shared with map markers.
+  The lanyard anchor follows the native `MAPMODE_FLEET` shake plus the same firing shake. The native controls
+  live on the fleet panel (button/knobs on stage 2, counter on stage 3), with
+  the lanyard drawn post-`ps_main`.
 
 ## Next gameplay slice
 
@@ -734,7 +735,7 @@ cities alone.
   the cockpit panels should shake briefly with each report. Change the fleet's
   orders or altitude and confirm they still work. The countdown must advance
   with time compression and the gunfire must stop when another fleet is
-  selected. **ABORT** must cancel the barrage without changing the fleet's
+  selected. Pressing the artillery button again must interrupt the barrage without changing the fleet's
   orders and leave unlaunched rounds available for the next order.
 - Pull the lanyard and keep both the fleet and target in view. Bright native-line
   shell tracers must visibly leave from the drawn white player marker, travel the
