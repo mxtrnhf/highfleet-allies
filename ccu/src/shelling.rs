@@ -87,8 +87,8 @@ const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
 /// Warm amber-gold HUD overlay color (`#E89518`) for the first minute-track pass.
 const WATCH_ARC_COLOR: u32 = 0xffe8_9518;
 const WATCH_TICK_COLOR: u32 = 0xffe8_9518;
-/// Slightly lighter amber shade for minutes that overlap after the first 60-minute turn.
-const WATCH_OVERLAP_COLOR: u32 = 0xfff2_a62e;
+/// Clearly lighter, yellower shade for minutes that overlap after the first 60-minute turn.
+const WATCH_OVERLAP_COLOR: u32 = 0xffff_d84d;
 const WATCH_TICK_RADIUS_OUTER: f32 = 79.0;
 const WATCH_TICK_RADIUS_INNER: f32 = 68.0;
 const WATCH_TICK_HALF_ANGLE: f32 = 0.015;
@@ -950,19 +950,32 @@ unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
         }
     } else if let (Some(fleet), Phase::Preview { city }) = (fleet, state.phase) {
         let rounds = state.planned;
-        if rounds == 0 {
+        let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
+        let target_airborne = strike::garrison_airborne(city);
+        let can_shell = rounds != 0
+            && distance.is_finite()
+            && target_in_range(fleet.position, city)
+            && !too_fast(fleet.speed_mps)
+            && matches!(
+                estimate(
+                    distance,
+                    rounds,
+                    fleet
+                        .radar
+                        .hit_multiplier(fleet.position, city, target_airborne),
+                    speed_kmh(fleet.speed_mps),
+                ),
+                Some(Estimate::InRange { .. })
+            );
+        if !can_shell {
             None
         } else {
             let firing_seconds = fleet.battery.firing_seconds(rounds);
-            let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
             let duration_seconds = firing_seconds + estimate::flight_seconds(distance);
             let end = clock + duration_seconds / SECONDS_PER_HOUR;
-            (distance.is_finite()
-                && duration_seconds.is_finite()
-                && duration_seconds > 0.0
-                && end.is_finite()
-                && end > clock)
+            (duration_seconds.is_finite() && duration_seconds > 0.0 && end.is_finite())
                 .then_some(end)
+                .filter(|&end| end > clock)
         }
     } else {
         None

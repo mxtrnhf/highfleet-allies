@@ -288,8 +288,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   minute track ticks (the 60 minute indices, radii 68–79 px) in `#E89518`
   from the current minute hand to the shelling end, one tick per minute.
   When the estimate exceeds 60 minutes, the overlapping second pass (minute
-  61 onward) is drawn in a slightly lighter amber (`#F2A62E`) on arc and
-  ticks, clamped to one extra turn. Both overlays run from the current
+  61 onward) is drawn in a clearly lighter yellow (`#FFD84D`) on arc and
+  ticks, clamped to one extra turn. For a queued preview the overlay only
+  appears when the fleet can actually shell the selected city (in range, not
+  too fast, nonzero rounds, valid firing solution). Both overlays run from the current
   **minute hand** (`TIME_OF_DAY` fractional hour) clockwise, count in
   **minutes** (one full dial turn equals 60 minutes), update every rendered
   frame and clamp at one full turn. Like the native alert branch, the

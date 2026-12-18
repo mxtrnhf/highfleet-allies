@@ -1,3 +1,7 @@
+# 0.4.84
+
+- Watch artillery overlay: make the >60-minute overlap shade clearly distinct (`#FFD84D`), and only show the overlay for a queued preview when the selected fleet can actually shell the selected city (within range, not too fast, nonzero rounds, valid firing solution).
+
 # 0.4.83
 
 - Watch artillery overlay: if the remaining shelling estimate exceeds 60 minutes, draw the overlapping minutes after the first full 60-minute turn (minute 61 onward) in a slightly lighter amber shade (`#F2A62E`) on both the arc and the minute ticks, so the second pass is visible instead of being clamped invisibly.
