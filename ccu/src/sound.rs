@@ -55,7 +55,7 @@ const SND_CROWD_CALM: [&[u8]; 2] = [
     b"Media\\Snd\\crowd_calm_01.wav\0",
     b"Media\\Snd\\crowd_calm_02.wav\0",
 ];
-const CROWD_CALM_VOLUME: f32 = 38.0;
+const CROWD_CALM_VOLUME: f32 = 48.0;
 const CROWD_CALM_MARGIN_SECONDS: f64 = 0.35;
 static CROWD_CALM_STATUS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static CROWD_CALM_HANDLE: AtomicU32 = AtomicU32::new(0);
@@ -95,7 +95,7 @@ const SHELL_LOUD_VOLUME: f32 = 104.0;
 const SHELL_WINDUP_VOLUME: f32 = 52.0;
 pub(crate) const WARNING_WHISTLE_VOLUME: f32 = 62.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
-const RAID_WIND_VOLUME: f32 = 38.0;
+const RAID_WIND_VOLUME: f32 = 18.0;
 // Bass-heavy stock palette for the tactical barrage. The old small/medium-far
 // samples read thin at the replay's camera distance, so misses and hull hits now
 // both use the big-far family and a lowered pitch.
