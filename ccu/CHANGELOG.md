@@ -1,3 +1,8 @@
+# 0.5.5
+
+- Map shelling dispersion now uses a seeded 2D Gaussian scatter (truncated at three sigma) instead of small-modulus lattice offsets, and the lateral arc spread uses a truncated Gaussian; this removes the square/diagonal patterns visible at high game speed.
+- Map launch intervals are jittered per barrage around the nominal cadence while staying in round order; the campaign firing/debit schedule and the tactical `Missile.seria` raid are unchanged.
+
 # 0.5.4
 
 - Remove the old artillery GUI boxes from the bottom of the strategic map (status/rounds label, FIRE/CANCEL/ABORT and −100/−10/+10/+100 buttons). Rounds are adjusted with the native fleet-panel knobs and counter; the artillery button cancels the preview or interrupts an active barrage, and the lanyard fires.

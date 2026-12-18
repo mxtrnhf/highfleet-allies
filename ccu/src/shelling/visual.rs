@@ -20,7 +20,34 @@ use crate::{
     native_layout::Body,
 };
 
-use super::estimate::flight_seconds;
+use super::estimate::{flight_seconds, round_roll};
+
+/// Bound on the map-only launch-time delay as a fraction of the nominal interval. Delays stay
+/// non-negative so a map round never visually launches before the campaign schedule records it,
+/// and below `1.0` so the jittered schedule stays strictly increasing.
+const LAUNCH_TIME_JITTER_SHARE: f64 = 0.35;
+const LAUNCH_TIME_SALT: u64 = 0x6c8e_9cf4_3a71_b5d2;
+
+/// Map-only launch time of round `index`, in seconds from the start of the barrage. The first
+/// round leaves at time zero; later rounds are delayed around their nominal tick by a seeded
+/// deterministic jitter.
+fn map_launch_time(seed: u64, period: f64, index: u32) -> f64 {
+    if index == 0 {
+        return 0.0;
+    }
+    let roll = round_roll(seed ^ LAUNCH_TIME_SALT, index);
+    let unit = (roll >> 40) as f64 / f64::from(1u32 << 24);
+    period * (f64::from(index) + unit * LAUNCH_TIME_JITTER_SHARE)
+}
+
+/// 2D Gaussian dispersion radius (one sigma, in world units) before the magazine weight scale.
+/// Rounds are truncated at three sigma, matching the old scatter envelope without a grid.
+const SCATTER_SIGMA_WORLD: f32 = 5.0;
+/// Gaussian dispersion of the cosmetic lateral arc bow, in world units, truncated at three sigma.
+const SPREAD_SIGMA_WORLD: f32 = 5.5;
+const GAUSSIAN_TRUNCATION_SIGMA: f32 = 3.0;
+const SCATTER_SALT: u64 = 0x2f1d_9a6c_4b83_e705;
+const MAX_GAUSSIAN_ATTEMPTS: usize = 8;
 
 /// Upper bound on individually rendered shells in one frame. All rounds remain simulated; at
 /// extreme cadence the drawn rounds are sampled across the entire route instead of at the muzzle.
@@ -273,6 +300,83 @@ impl Composition {
     }
 }
 
+/// One round's precomputed visual sample: jittered launch time, truncated Gaussian impact
+/// scatter and lateral arc spread. Generated once from the barrage seed so every frame and the
+/// campaign firing schedule agree on the same sequence.
+#[derive(Clone, Copy, Debug, Default)]
+struct RoundSample {
+    launch_seconds: f64,
+    scatter: [f32; 2],
+    spread: f32,
+}
+
+/// Small splitmix64 stream used only to build the visual samples.
+struct SampleRng(u64);
+
+impl SampleRng {
+    fn new(seed: u64) -> Self {
+        Self(seed)
+    }
+
+    fn next_u64(&mut self) -> u64 {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut value = self.0;
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        value ^ (value >> 31)
+    }
+
+    fn next_unit(&mut self) -> f64 {
+        (self.next_u64() >> 11) as f64 / (1_u64 << 53) as f64
+    }
+
+    /// Two independent standard normal samples via Box-Muller, truncated to a radius of
+    /// `GAUSSIAN_TRUNCATION_SIGMA` sigmas by rejection.
+    fn truncated_gaussian_pair(&mut self, sigma: f32) -> [f32; 2] {
+        for _ in 0..MAX_GAUSSIAN_ATTEMPTS {
+            let u1 = self.next_unit().max(f64::EPSILON);
+            let u2 = self.next_unit();
+            let radius = (-2.0 * u1.ln()).sqrt();
+            let angle = std::f64::consts::TAU * u2;
+            let x = radius * angle.cos();
+            let y = radius * angle.sin();
+            let limit = f64::from(GAUSSIAN_TRUNCATION_SIGMA);
+            if x * x + y * y <= limit * limit {
+                return [(x as f32) * sigma, (y as f32) * sigma];
+            }
+        }
+        self.gaussian_pair_clamped(sigma)
+    }
+
+    fn gaussian_pair_clamped(&mut self, sigma: f32) -> [f32; 2] {
+        let u1 = self.next_unit().max(f64::EPSILON);
+        let u2 = self.next_unit();
+        let radius = (-2.0 * u1.ln()).sqrt();
+        let angle = std::f64::consts::TAU * u2;
+        let limit = f64::from(GAUSSIAN_TRUNCATION_SIGMA);
+        let mut x = radius * angle.cos();
+        let mut y = radius * angle.sin();
+        let length = (x * x + y * y).sqrt();
+        if length > limit {
+            x *= limit / length;
+            y *= limit / length;
+        }
+        [(x as f32) * sigma, (y as f32) * sigma]
+    }
+
+    fn truncated_gaussian(&mut self, sigma: f32) -> f32 {
+        for _ in 0..MAX_GAUSSIAN_ATTEMPTS {
+            let u1 = self.next_unit().max(f64::EPSILON);
+            let u2 = self.next_unit();
+            let value = (-2.0 * u1.ln()).sqrt() * (std::f64::consts::TAU * u2).cos();
+            if value.abs() <= f64::from(GAUSSIAN_TRUNCATION_SIGMA) {
+                return (value as f32) * sigma;
+            }
+        }
+        self.gaussian_pair_clamped(sigma)[0]
+    }
+}
+
 /// Fixed arrival schedule and hit results, plus launch origins sampled from the moving battery.
 #[derive(Clone, Debug)]
 pub struct Plan {
@@ -288,7 +392,7 @@ pub struct Plan {
     burst_lifetime: f64,
     cannon: Cannon,
     mounts: u32,
-    magazine_weight: u32,
+    samples: Vec<RoundSample>,
     effective_hits: Vec<u32>,
 }
 
@@ -299,6 +403,7 @@ impl Plan {
         start_clock: f64,
         duration_seconds: f64,
         composition: Composition,
+        seed: u64,
     ) -> Option<Self> {
         let finite = origin
             .iter()
@@ -320,6 +425,17 @@ impl Plan {
         let tracer_stride = peak_airborne.min(rounds).max(1).div_ceil(MAX_SHELLS as u32);
         let mut tracer_origins = Vec::with_capacity(rounds.div_ceil(tracer_stride) as usize);
         tracer_origins.push(origin);
+        let scatter_scale = 1.0 + composition.magazine_weight.min(96) as f32 * 0.006;
+        let mut rng = SampleRng::new(seed ^ SCATTER_SALT);
+        let mut samples = Vec::with_capacity(rounds as usize);
+        for index in 0..rounds {
+            let scatter = rng.truncated_gaussian_pair(SCATTER_SIGMA_WORLD * scatter_scale);
+            samples.push(RoundSample {
+                launch_seconds: map_launch_time(seed, period_seconds, index),
+                scatter,
+                spread: rng.truncated_gaussian(SPREAD_SIGMA_WORLD),
+            });
+        }
         Some(Self {
             target,
             last_observation: (0.0, origin),
@@ -333,7 +449,7 @@ impl Plan {
             burst_lifetime: (duration_seconds * BURST_FRACTION).max(MIN_BURST_SECONDS),
             cannon: composition.cannon,
             mounts: composition.mounts,
-            magazine_weight: composition.magazine_weight,
+            samples,
             effective_hits: Vec::new(),
         })
     }
@@ -353,11 +469,43 @@ impl Plan {
     }
 
     fn launch_time(&self, index: u32) -> f64 {
-        f64::from(index) * self.period_seconds
+        self.samples
+            .get(index as usize)
+            .map_or(f64::INFINITY, |sample| sample.launch_seconds)
+    }
+
+    /// Number of rounds whose launch time is at or before `time`.
+    fn launches_at_or_before(&self, time: f64) -> u32 {
+        let mut low = 0_u32;
+        let mut high = self.rounds;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.launch_time(mid) <= time {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        low
+    }
+
+    /// First round index whose launch time is at or after `time`.
+    fn first_launch_at_or_after(&self, time: f64) -> u32 {
+        let mut low = 0_u32;
+        let mut high = self.rounds;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            if self.launch_time(mid) < time {
+                low = mid + 1;
+            } else {
+                high = mid;
+            }
+        }
+        low
     }
 
     fn last_launched(&self, elapsed: f64) -> u32 {
-        super::estimate::launched_rounds(elapsed, self.period_seconds, self.rounds) - 1
+        self.launches_at_or_before(elapsed).saturating_sub(1)
     }
 
     /// Seal the origins of newly launched tracers. Interpolate during a map-time jump, but
@@ -389,16 +537,16 @@ impl Plan {
         self.effective_hits.binary_search(&index).is_ok()
     }
 
-    fn shell_spread(index: u32) -> f32 {
-        ((index.wrapping_mul(37) % 17) as f32 - 8.0) * 2.0
+    fn shell_spread(&self, index: u32) -> f32 {
+        self.samples
+            .get(index as usize)
+            .map_or(0.0, |sample| sample.spread)
     }
 
     fn impact_scatter(&self, index: u32) -> [f32; 2] {
-        let scale = 1.0 + self.magazine_weight.min(96) as f32 * 0.006;
-        [
-            ((index.wrapping_mul(29) % 13) as f32 - 6.0) * 2.5 * scale,
-            ((index.wrapping_mul(53) % 11) as f32 - 5.0) * 2.5 * scale,
-        ]
+        self.samples
+            .get(index as usize)
+            .map_or([0.0, 0.0], |sample| sample.scatter)
     }
 }
 
@@ -452,8 +600,7 @@ pub fn sample_frame(plan: &Plan, elapsed: f64) -> Frame {
     // swaps dots out mid-flight and looks like sparkles instead of movement.
     let stride = plan.tracer_stride;
     let last_index = plan.last_launched(elapsed);
-    let first_index =
-        (((elapsed - plan.flight_seconds) / plan.period_seconds).floor() as i64 + 1).max(0) as u32;
+    let first_index = plan.launches_at_or_before(elapsed - plan.flight_seconds);
     if first_index <= last_index {
         let first_visible = first_index.div_ceil(stride) * stride;
         for index in (first_visible..=last_index).step_by(stride as usize) {
@@ -480,23 +627,22 @@ pub fn sample_frame(plan: &Plan, elapsed: f64) -> Frame {
                 launch_origin: origin,
                 progress: fraction,
                 rotation: direction[1].atan2(direction[0]),
-                spread: Plan::shell_spread(index) * (1.0 + plan.mounts.min(32) as f32 * 0.02),
+                spread: plan.shell_spread(index) * (1.0 + plan.mounts.min(32) as f32 * 0.02),
             };
             frame.shell_count += 1;
         }
     }
 
-    let landed_latest = ((elapsed - plan.flight_seconds) / plan.period_seconds).floor() as i64;
-    if landed_latest >= 0 {
-        let oldest = (((elapsed - plan.flight_seconds - plan.burst_lifetime) / plan.period_seconds)
-            .floor() as i64)
-            .max(0);
-        let newest = (landed_latest as u64).min(u64::from(plan.rounds.saturating_sub(1)));
-        for step in 0..newest.saturating_sub(oldest as u64) + 1 {
+    let landed = plan.launches_at_or_before(elapsed - plan.flight_seconds);
+    if landed > 0 {
+        let oldest = u64::from(
+            plan.first_launch_at_or_after(elapsed - plan.flight_seconds - plan.burst_lifetime),
+        );
+        let newest = u64::from(landed - 1).min(u64::from(plan.rounds.saturating_sub(1)));
+        for index in (oldest..=newest).rev() {
             if frame.impact_count >= MAX_IMPACTS {
                 break;
             }
-            let index = newest - step;
             // Only the rounds that had a dot on the map leave a shockwave: a burst belongs to the
             // shell the player watched arrive, never to one of the unsampled rounds in between.
             if index % u64::from(stride) != 0
@@ -661,8 +807,16 @@ pub(crate) fn begin(
     start_clock: f64,
     duration_seconds: f64,
     composition: Composition,
+    seed: u64,
 ) {
-    let Some(plan) = Plan::new(origin, target, start_clock, duration_seconds, composition) else {
+    let Some(plan) = Plan::new(
+        origin,
+        target,
+        start_clock,
+        duration_seconds,
+        composition,
+        seed,
+    ) else {
         return;
     };
     if let Ok(mut state) = STATE.try_lock() {
@@ -733,6 +887,7 @@ pub(crate) fn truncate(fleet: super::FleetId, rounds: u32) {
     if rounds < plan.rounds {
         plan.rounds = rounds;
         plan.end_seconds = plan.period_seconds * f64::from(rounds) + plan.flight_seconds;
+        plan.samples.truncate(rounds as usize);
         let needed = ((rounds - 1) / plan.tracer_stride + 1) as usize;
         plan.tracer_origins.truncate(needed);
     }

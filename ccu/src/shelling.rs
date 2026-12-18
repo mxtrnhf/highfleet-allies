@@ -1482,6 +1482,7 @@ unsafe fn begin_firing(barrage: &mut Barrage, clock: f64) {
             battery.sound_weight,
             barrage.firing_seconds,
         ),
+        barrage.seed,
     );
 }
 

@@ -437,10 +437,14 @@ part counts and HP; a template can lose parts and still show 100% HP.
   concentric `Gfx_DrawCircleClipped` rings (0.5 and 1.2 px radius, 1 px stroke) so
   the strokes close into a small disc; a single wide stroke over the primitive's
   six-segment ring draws radial spokes. Dots keep travelling
-  when another fleet is selected and follow the battery's launch cadence. At high
-  cadence up to 24 airborne rounds are sampled by a fixed per-barrage stride, so
-  a dot keeps its identity through impact instead of jumping as the sampling
-  window moves. A landed round leaves a shockwave: one `Gfx_DrawCircleClipped`
+  when another fleet is selected and follow the battery's launch cadence. On the
+  strategic map only, each barrage derives seeded per-round launch delays
+  (bounded so round order is preserved), a truncated 2D Gaussian scatter
+  (three sigma, scaled by magazine weight) and truncated Gaussian arc spread;
+  the campaign firing/debit schedule and the tactical raid presentation are
+  unchanged. At high cadence up to 24 airborne rounds are sampled by a fixed
+  per-barrage stride, so a dot keeps its identity through impact instead of
+  jumping as the sampling window moves. A landed round leaves a shockwave: one `Gfx_DrawCircleClipped`
   ring that expands from the landing point and fades, small and pale for a miss
   and larger and orange for an effective hit. Only the rounds that had a dot on
   the map leave a ring, so every shockwave belongs to a shell the player watched
