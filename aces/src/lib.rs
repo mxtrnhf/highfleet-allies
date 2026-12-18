@@ -12,6 +12,7 @@ use hf_mod_support::{
     patchy, ship_health, standalone, time,
 };
 
+mod settings_provider;
 mod shipworks;
 mod sound;
 
@@ -47,13 +48,6 @@ unsafe extern "C" fn init() -> bool {
             false
         }
     }
-}
-
-/// Live crash-button update for the standalone MOD SETTINGS handler.
-#[no_mangle]
-pub extern "C" fn hf_aces_set_crash_button_v1(enabled: u8) -> bool {
-    shipworks::set_crash_enabled(enabled != 0);
-    true
 }
 
 unsafe fn install() -> Result<(), String> {

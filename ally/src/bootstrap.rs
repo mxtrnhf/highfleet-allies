@@ -146,15 +146,14 @@ unsafe fn prepare(config: &Config) -> Result<(), String> {
         ally_panels::install(&mut session);
     }
     let reticle_scale = config.ally_reticle_scale;
-    if reticle_scale != 0.0 || config.debug_overlay.enable {
-        // the reticle module owns the single per-frame battle HUD post-pass that both features draw from
-        ally_reticles::install(
-            &mut session,
-            ally_damage_color,
-            reticle_scale,
-            &config.debug_overlay,
-        );
-    }
+    // The reticle module owns the single per-frame battle HUD post-pass that both features draw from.
+    // Install it even when both start off so MOD SETTINGS can enable the debug overlay live.
+    ally_reticles::install(
+        &mut session,
+        ally_damage_color,
+        reticle_scale,
+        &config.debug_overlay,
+    );
     plane_loadouts::EXTRA_GUNPOD.store(config.extra_gunpod, Ordering::Relaxed);
     plane_loadouts::K13_ON.store(config.plane_k13, Ordering::Relaxed);
 

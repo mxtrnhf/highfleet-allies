@@ -1,3 +1,17 @@
+# 0.4.9
+
+- Move the ACES provider to the `hf_settings_provider_v3` entry ABI (adds restart-required flags).
+
+# 0.4.8
+
+- Export the `hf_settings_provider_v2` provider ABI with recursive subdirectories; ACES keeps its
+  top-level **CRASH BUTTON** control.
+
+# 0.4.7
+
+- Export the ACES `hf_settings_provider_v1` settings provider with its own display name and the
+  **CRASH BUTTON** control; MOD SETTINGS now discovers it instead of hardcoding ACES.
+
 # 0.4.6
 
 - Move the native **MOD SETTINGS** entry, page, and crash-button toggle into the standalone

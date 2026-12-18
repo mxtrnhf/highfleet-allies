@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "hf-mod-settings"
-version = "0.1.0"
+version = "0.6.9"
 dependencies = [
  "hf-mod-support",
  "highfleet",
@@ -13,6 +13,7 @@ dependencies = [
  "log",
  "serde",
  "serde_json",
+ "windows-sys",
 ]
 
 [[package]]

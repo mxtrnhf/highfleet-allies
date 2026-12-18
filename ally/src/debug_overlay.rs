@@ -133,7 +133,38 @@ type RenderTextFn = unsafe extern "win64" fn(
     f32,
 ) -> f32;
 
-/// Store the effective overlay settings; called once from [`crate::ally_reticles::install`].
+/// Apply an external live update from the MOD SETTINGS handler.
+///
+/// # Safety
+/// `circles` must be null or point to `circle_count` readable `f32` values for this call.
+pub unsafe fn apply_live(
+    enable: bool,
+    ai_waypoint: bool,
+    prediction_marker: bool,
+    pointer_length: f32,
+    circles: *const f32,
+    circle_count: usize,
+) -> bool {
+    if circle_count > MAX_CIRCLES || (circle_count != 0 && circles.is_null()) {
+        return false;
+    }
+    let mut radii = Vec::with_capacity(circle_count);
+    for index in 0..circle_count {
+        // SAFETY: caller guarantees `circle_count` readable values at `circles`.
+        radii.push(circles.add(index).read_unaligned());
+    }
+    configure(&crate::config::DebugOverlayConfig {
+        enable,
+        circles: radii,
+        ai_waypoint,
+        prediction_marker,
+        pointer_length,
+    });
+    true
+}
+
+/// Store the effective overlay settings; called once from [`crate::ally_reticles::install`]
+/// and from [`apply_live`] when MOD SETTINGS changes them.
 pub fn configure(config: &crate::config::DebugOverlayConfig) {
     ENABLED.store(config.enable, Ordering::Relaxed);
     AI_WAYPOINT.store(config.ai_waypoint, Ordering::Relaxed);
@@ -161,12 +192,18 @@ pub fn configure(config: &crate::config::DebugOverlayConfig) {
     );
 }
 
-unsafe extern "win64" fn draw_aim_ray(ship: usize, _range: f32, tail: f32, near: f32, alpha: f32) {
+unsafe extern "win64" fn draw_aim_ray(ship: usize, range: f32, tail: f32, near: f32, alpha: f32) {
+    let native: unsafe extern "win64" fn(usize, f32, f32, f32, f32) = std::mem::transmute(AIM_RAY);
+    if !ENABLED.load(Ordering::Relaxed) {
+        // Preserve the stock aim ray while the debug overlay is off so it can be
+        // enabled live later without changing vanilla behaviour in the meantime.
+        native(ship, range, tail, near, alpha);
+        return;
+    }
     let length = f32::from_bits(POINTER_LENGTH.load(Ordering::Relaxed));
     if length == 0.0 {
         return;
     }
-    let native: unsafe extern "win64" fn(usize, f32, f32, f32, f32) = std::mem::transmute(AIM_RAY);
     // SAFETY: same synchronous HUD call, native arguments and ABI; no object is retained.
     native(ship, length, tail, near.min(length), alpha);
 }

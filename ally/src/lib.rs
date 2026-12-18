@@ -45,6 +45,7 @@ mod precombat;
 // Shows the ship a second human player flies (profile slot 1) in the first small panel.
 // Self-contained: it only reads the game's player table; it knows nothing about the mod that fills it.
 mod second_player;
+mod settings_provider;
 mod ship_switch;
 mod sound;
 mod support_carrier;

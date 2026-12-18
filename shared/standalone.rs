@@ -45,6 +45,14 @@ pub fn check_game() -> Result<(), String> {
 /// The returned address is borrowed from a loaded module and must remain unpublished
 /// if that module can unload.
 pub unsafe fn find_export(name: &CStr) -> Option<usize> {
+    find_exports(name).into_iter().next()
+}
+
+/// Locate every loaded module exporting `name`.
+///
+/// # Safety
+/// Same contract as [`find_export`]. Returned addresses stay borrowed from loaded modules.
+pub unsafe fn find_exports(name: &CStr) -> Vec<usize> {
     let mut modules: Vec<HMODULE> = vec![std::ptr::null_mut(); 256];
     let mut needed = 0;
     loop {
@@ -56,7 +64,7 @@ pub unsafe fn find_export(name: &CStr) -> Option<usize> {
             &mut needed,
         ) == 0
         {
-            return None;
+            return Vec::new();
         }
         if needed <= bytes {
             modules.truncate(needed as usize / size_of::<HMODULE>());
@@ -64,13 +72,16 @@ pub unsafe fn find_export(name: &CStr) -> Option<usize> {
         }
         let count = needed as usize / size_of::<HMODULE>();
         if count > 4096 {
-            return None;
+            return Vec::new();
         }
         modules.resize(count, std::ptr::null_mut());
     }
-    modules.into_iter().find_map(|module| {
-        GetProcAddress(module, name.as_ptr().cast()).map(|address| address as usize)
-    })
+    modules
+        .into_iter()
+        .filter_map(|module| {
+            GetProcAddress(module, name.as_ptr().cast()).map(|address| address as usize)
+        })
+        .collect()
 }
 
 /// Read the JSON config, creating a default file on the first launch.

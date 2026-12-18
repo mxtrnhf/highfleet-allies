@@ -1,3 +1,28 @@
+## v1.5.6
+
+- Move the ALLIES provider to `hf_settings_provider_v3`; mark settings that only take effect
+  after restart (top-level enable/bomber AI and the logging switches), while random ammo and
+  debug overlay remain live.
+
+## v1.5.5
+
+- Move the ALLIES settings provider to `hf_settings_provider_v2` with nested subdirectories:
+  top-level **ENABLE**, **BOMBER AI**, **ALLY RANDOM AMMO**, plus **DEBUG OVERLAY** and
+  **LOGGING** pages; `ally_ai_ammo` and debug-overlay changes apply live.
+
+## v1.5.4
+
+- Export the ALLIES `hf_settings_provider_v1` provider declaring the `debug_overlay` controls
+  (`DEBUG OVERLAY`, `AI WAYPOINT`, `PREDICTION MARKER`, `CIRCLES`, `POINTER LENGTH`); MOD
+  SETTINGS discovers the provider and its labels instead of hardcoding hf_ally.
+
+## v1.5.3
+
+- Add `hf_ally_set_debug_overlay_v1` so the standalone MOD SETTINGS handler can change
+  `debug_overlay` settings live (enable, circles, AI waypoint, prediction marker, pointer length).
+- Always install the battle HUD post-pass and pointer wrapper so the debug overlay can be enabled
+  live even when it started disabled; the wrapper preserves the stock aim ray while disabled.
+
 # hf_ally changelog (development history, newest first is NOT guaranteed; see git tags)
 
 ## v1.5.2
