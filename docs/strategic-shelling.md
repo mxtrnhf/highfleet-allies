@@ -192,9 +192,11 @@ random stock `Media/Snd/voice_alert_01..05.ogg` line plays as a distant enemy
 radio transmission: quieter and lower-pitched, opened by a quiet `alarm_radio`
 squelch and closed by an `intercom_out` click after the line's actual length.
 During the barrage, periodic 55% probes (2.5–5 s cooldown while a line is not
-active) schedule additional distant radio lines 0.45–0.90 s before a cosmetic
+active) schedule additional distant radio lines 0.20–0.40 s before a cosmetic
 ground shell lands; that landing cuts the line off mid-sentence by zeroing its
-volume multiplier, so the explosion swallows the rest.
+volume multiplier, so the explosion swallows the rest. While a radio line is
+playing, artillery/explosion volume is lightly ducked to 70% so the voice
+reads through, then restored at the cut-off or line end.
 That opening blast is visibly larger and uses a heavier three-layer bass impact.
 The ordinary barrage then resumes. Every 10th scheduled shell also carries a
 randomly chosen incoming-whistle variant. Ground bursts use four

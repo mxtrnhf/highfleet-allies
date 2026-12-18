@@ -11,6 +11,19 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 static SHELLING_SOUNDS: AtomicBool = AtomicBool::new(false);
 /// Volume multiplier for the active enemy-radio voice line; zero cuts it off.
 static VOICE_ALERT_STATUS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+/// Light artillery ducking while a radio voice line is playing.
+static ARTILLERY_DUCK: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+const VOICE_DUCK_GAIN: f32 = 0.70;
+
+fn artillery_volume(volume: f32) -> f32 {
+    volume * f32::from_bits(ARTILLERY_DUCK.load(Ordering::Relaxed))
+}
+
+/// Lightly lowers or restores the artillery/explosion mix around a voice line.
+pub(crate) fn set_voice_ducking(ducking: bool) {
+    let gain = if ducking { VOICE_DUCK_GAIN } else { 1.0 };
+    ARTILLERY_DUCK.store(gain.to_bits(), Ordering::Relaxed);
+}
 
 /// The four stock `Media/Snd/shell_out_big_far_*` samples.
 const SND_SHELL: [&[u8]; 4] = [
@@ -110,7 +123,7 @@ pub(crate) unsafe fn shelling_ranging_shot(weight: u32) {
         let volume = SHELL_VOLUME + 12.0 * (weight.min(48) as f32 / 48.0);
         play_sfx(
             SND_SHELL[pick(SND_SHELL.len())],
-            volume,
+            artillery_volume(volume),
             "shelling rangefinding round",
         );
     }
@@ -138,7 +151,11 @@ pub(crate) unsafe fn shelling_windup() {
 pub(crate) unsafe fn shelling_loud_shot(weight: u32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
         let volume = SHELL_LOUD_VOLUME + 10.0 * (weight.min(48) as f32 / 48.0);
-        play_sfx(SND_SHELL_LOUD, volume, "shelling opening report");
+        play_sfx(
+            SND_SHELL_LOUD,
+            artillery_volume(volume),
+            "shelling opening report",
+        );
     }
 }
 
@@ -146,7 +163,11 @@ pub(crate) unsafe fn shelling_loud_shot(weight: u32) {
 pub(crate) unsafe fn shelling_opening_shot(weight: u32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
         let volume = SHELL_VOLUME + 12.0 * (weight.min(48) as f32 / 48.0);
-        play_sfx(SND_SHELL[pick(SND_SHELL.len())], volume, "shelling opening");
+        play_sfx(
+            SND_SHELL[pick(SND_SHELL.len())],
+            artillery_volume(volume),
+            "shelling opening",
+        );
     }
 }
 
@@ -160,7 +181,7 @@ pub(crate) fn incoming_whistle_seconds(variant: usize) -> f64 {
 pub(crate) unsafe fn shelling_incoming_whistle(variant: usize, volume: f32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
         let name = SND_INCOMING_WHISTLES[variant % INCOMING_WHISTLE_VARIANTS].0;
-        play_sfx(name, volume, "shelling incoming whistle");
+        play_sfx(name, artillery_volume(volume), "shelling incoming whistle");
     }
 }
 
@@ -221,14 +242,14 @@ pub(crate) unsafe fn shelling_burst_shot(weight: u32) {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
         let pitch = 0.90 + pick(15) as f32 * 0.01;
         let volume = 80.0 + 12.0 * (weight.min(48) as f32 / 48.0);
-        let _ = play_sfx_silent(SND_SHELL[0], volume, pitch);
+        let _ = play_sfx_silent(SND_SHELL[0], artillery_volume(volume), pitch);
     }
 }
 
 /// Start a single stock wind cue before any tactical rounds appear.
 pub(crate) unsafe fn shelling_wind() {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
-        let _ = play_sfx_silent(SND_RAID_WIND, RAID_WIND_VOLUME, 1.0);
+        let _ = play_sfx_silent(SND_RAID_WIND, artillery_volume(RAID_WIND_VOLUME), 1.0);
     }
 }
 
@@ -283,7 +304,11 @@ pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32, dep
         };
         (sample, gain, pitch + variation)
     };
-    let _ = play_sfx_silent(sample, gain + 8.0 * strength + 6.0 * intensity, pitch);
+    let _ = play_sfx_silent(
+        sample,
+        artillery_volume(gain + 8.0 * strength + 6.0 * intensity),
+        pitch,
+    );
     // Roll a low echo under every other non-far landing so salvos keep rumbling
     // across the basin instead of stopping at the sample tail. Far rounds stay
     // dry so they read as distant.
@@ -291,7 +316,7 @@ pub(crate) unsafe fn shelling_impact(ground: bool, intensity: f32, cue: u32, dep
         let rumble_pitch = 0.58 + ((cue >> 19) & 0x3f) as f32 * (0.12 / 63.0);
         let _ = play_sfx_silent(
             SND_SHELL_RUMBLE[variant % SND_SHELL_RUMBLE.len()],
-            52.0 + 12.0 * intensity,
+            artillery_volume(52.0 + 12.0 * intensity),
             rumble_pitch,
         );
     }
@@ -306,17 +331,17 @@ pub(crate) unsafe fn shelling_opening_impact(cue: u32) {
     let variant = (cue >> 3) as usize;
     let _ = play_sfx_silent(
         SND_RAID_CLIPPED[variant % SND_RAID_CLIPPED.len()],
-        116.0,
+        artillery_volume(116.0),
         0.66,
     );
     let _ = play_sfx_silent(
         SND_RAID_DISTANT[variant % SND_RAID_DISTANT.len()],
-        92.0,
+        artillery_volume(92.0),
         0.58,
     );
     let _ = play_sfx_silent(
         SND_SHELL_RUMBLE[(variant + 2) % SND_SHELL_RUMBLE.len()],
-        70.0,
+        artillery_volume(70.0),
         0.52,
     );
 }

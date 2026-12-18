@@ -129,9 +129,9 @@ const MID_VOICE_COOLDOWN_MIN_SECONDS: f64 = 2.5;
 const MID_VOICE_COOLDOWN_RANGE_SECONDS: f64 = 2.5;
 /// Only target cosmetic flights with enough remaining flight time to hear a
 /// partial line before their landing.
-const MID_VOICE_MIN_REMAINING_SECONDS: f64 = 0.55;
-const MID_VOICE_LEAD_MIN_SECONDS: f64 = 0.45;
-const MID_VOICE_LEAD_RANGE_SECONDS: f64 = 0.45;
+const MID_VOICE_MIN_REMAINING_SECONDS: f64 = 0.25;
+const MID_VOICE_LEAD_MIN_SECONDS: f64 = 0.20;
+const MID_VOICE_LEAD_RANGE_SECONDS: f64 = 0.20;
 const AFTERMATH_SECONDS: f64 = 1.8;
 // Tactical raid tracer descent. A shell cannot exceed the Box2D per-step translation clamp
 // (2.0 m per 0.02 s step = 100 m/s = 2000 world units/s, `b2Island_Solve` 0x140323be0), so both
@@ -593,6 +593,7 @@ pub(super) fn reset_abandoned_on_map() -> bool {
     RETURN_SCENE_ACTIVE.store(false, Ordering::Relaxed);
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
     RAID_AIRBORNE.store(false, Ordering::Relaxed);
+    sound::set_voice_ducking(false);
     airborne::stop();
     clear_shell_bodies();
     log::info!(
@@ -1259,14 +1260,17 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     }
     if let Some(finish) = raid.finish_at {
         if let Some(variant) = voice_start {
+            sound::set_voice_ducking(true);
             // SAFETY: the native raid scene is live on its game thread.
             sound::shelling_voice_alert(variant);
         }
         if voice_cut {
             sound::cut_off_shelling_voice_alert();
+            sound::set_voice_ducking(false);
         }
         if voice_close {
             sound::shelling_voice_alert_close();
+            sound::set_voice_ducking(false);
         }
         return u8::from(now < finish);
     }
@@ -1400,6 +1404,7 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     drop(state);
 
     if let Some(variant) = voice_start {
+        sound::set_voice_ducking(true);
         // SAFETY: the native raid scene is live on its game thread; this is the
         // late enemy radio transmission.
         sound::shelling_voice_alert(variant);
@@ -1408,10 +1413,12 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         // The target shell is landing this tick; cut the radio line abruptly
         // under the explosion instead of letting it finish.
         sound::cut_off_shelling_voice_alert();
+        sound::set_voice_ducking(false);
     }
     if voice_close {
         // SAFETY: the native raid scene is live on its game thread.
         sound::shelling_voice_alert_close();
+        sound::set_voice_ducking(false);
     }
     if let Some(variant) = warning_whistle {
         // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI
@@ -1750,6 +1757,7 @@ extern "C" fn after_teardown() {
     }
     KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
     RAID_AIRBORNE.store(false, Ordering::Relaxed);
+    sound::set_voice_ducking(false);
     airborne::stop();
     clear_shell_bodies();
     let suppressed = SUPPRESSED_KILL_CUES.load(Ordering::Relaxed);

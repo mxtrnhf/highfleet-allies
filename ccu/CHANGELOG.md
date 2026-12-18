@@ -1,3 +1,7 @@
+# 0.4.92
+
+- Shorten mid-barrage voice lead-in to 0.20–0.40 s before the landing explosion (less gets cut off) and lightly duck artillery/explosion volume to 70% while a voice line plays, restoring full volume at cut-off or line end.
+
 # 0.4.91
 
 - Add mid-barrage enemy radio voice alerts: 55% chance per 2.5–5 s probe, scheduled 0.45–0.90 s before an upcoming cosmetic shell lands, and abruptly cut off mid-sentence at that landing via a zeroed native volume multiplier so the explosion swallows the tail.
