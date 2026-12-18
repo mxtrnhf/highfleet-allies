@@ -279,6 +279,19 @@ part counts and HP; a template can lose parts and still show 100% HP.
   the single native raid scene is serialized; the remaining barrages stay
   queued on the map and continue after the raid returns. Other escadras'
   active barrages are paused across a CCU raid rather than discarded.
+- **Watch artillery-time stroke:** while the selected escadra has an active
+  barrage whose landing end is still in the future (or a queued preview with
+  a selected target city and nonzero rounds, whose projected landing end is
+  used), the strategic-map watch (`MAPMODE_CLOCK_HR`) draws a thin curved
+  lime (`0xFFA8FC00`) arc inside the native watch annulus (radii 55–58 px,
+  within the native alert sector's 60 px outer radius so it does not overscan
+  the dial). It runs from the current hour hand (`TIME_OF_DAY`) clockwise to
+  the shelling landing end, updating every rendered frame and clamping at one
+  12-hour dial turn. It is per escadra: it follows the selected fleet and
+  disappears when that escadra has no active barrage/queued plan or its
+  shells have finished landing. The watch render hook enters at the native
+  `MAPMODE_CLOCK_HR` branch (`0x14014f476`) and calls the same
+  `Gfx_DrawArcRing` primitive as the alert sector.
 - Same-city shelling joins into one damage event when the barrages' landing
   windows overlap: a barrage that has finished landing waits while any
   overlapping same-city barrage is still firing/landing, and once the whole

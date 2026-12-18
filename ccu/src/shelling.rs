@@ -17,7 +17,7 @@ use std::{
     mem::{offset_of, size_of},
     ops::Range,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed},
         Mutex,
     },
     time::{Duration as WallDuration, Instant},
@@ -51,6 +51,8 @@ const MAX_PROFILE_LOCATIONS: usize = 4096;
 /// Campaign hour clock (`hourCount_`); barrages and shell flight use map time, so
 /// time compression advances them. `GAME_CLOCK` (0x143a119c0) is real game time.
 const CAMPAIGN_HOUR_CLOCK: usize = 0x1_43a1_19c8;
+/// Current time of day in hours (0..24), shown by the strategic-map watch.
+const TIME_OF_DAY: usize = 0x1_43a1_19d0;
 const SECONDS_PER_HOUR: f64 = 3_600.0;
 const GET_PROPERTY_LINKED_OBJECT: usize = 0x1_4021_b070;
 const GET_STATS: usize = 0x1_4028_1e00;
@@ -68,6 +70,21 @@ const MAP_FRAME_SEAM: usize = 0x1_4030_d620;
 /// seam above so they warp with the white marker and native map markers.
 const MAP_OVERLAY_SEAM: usize = 0x1_4030_da75;
 const FLUSH: usize = 0x1_4008_3b50;
+/// `Gui_RenderElementPass` enters its `MAPMODE_CLOCK_HR` body at `0x14014f476` with the
+/// watch element in `R15`; the original instruction is a 5-byte call to `Get_Profile_`.
+const WATCH_RENDER_HOOK: usize = 0x1_4014_f476;
+const WATCH_RENDER_RESUME: usize = 0x1_4014_f47b;
+/// `Gfx_DrawArcRing(centre, outer, inner, start, end, rgb, step, alpha0, alpha1, screenSpace)`.
+const DRAW_ARC_RING: usize = 0x1_4024_af20;
+const WATCH_ARC_ELEMENT_CENTER: usize = 0x964;
+const WATCH_ARC_RADIUS_OUTER: f32 = 58.0;
+const WATCH_ARC_RADIUS_INNER: f32 = 55.0;
+const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
+/// The game's lime/yellow-green HUD accent (`0xFFA8FC00`), also used by TADS markers and the
+/// tactical-alarm flash. `Gfx_DrawArcRing` supplies alpha separately.
+const WATCH_ARC_COLOR: u32 = 0xffa8_fc00;
+const WATCH_ARC_FULL_TURN_HOURS: f64 = 12.0;
+const WATCH_ARC_FULL_TURN: f32 = std::f32::consts::TAU;
 
 const ESCADRA_CLASS: u16 = 0x147;
 const LOCATION_CLASS: u16 = 0xc7;
@@ -185,6 +202,10 @@ const ROUND_BUTTON_Y: f32 = BUTTON_Y - BUTTON_HEIGHT - BUTTON_GAP;
 const COCKPIT_CONTROL_STAGE: i32 = 67;
 
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Selected escadra's active-barrage end clock (absolute campaign hours, as f64 bits) for the
+/// watch overlay. Updated by `tick`; read by the native watch render hook.
+static WATCH_ARC_ACTIVE: AtomicBool = AtomicBool::new(false);
+static WATCH_ARC_END_CLOCK_BITS: AtomicU64 = AtomicU64::new(0);
 /// Whether the map-fleet contact lamp should glow: at least one city is within shelling range
 /// (100 km) and inside the selected fleet's ground-mode FCR picture.
 static LAMP_ON: AtomicBool = AtomicBool::new(false);
@@ -566,6 +587,7 @@ impl Depth {
     }
 }
 
+#[derive(Clone, Copy)]
 enum Phase {
     Closed,
     PickCity,
@@ -580,6 +602,7 @@ pub(crate) fn configure(enabled: bool) {
     ENABLED.store(enabled, Relaxed);
     if !enabled {
         LAMP_ON.store(false, Relaxed);
+        clear_watch_arc();
     }
 }
 
@@ -853,12 +876,134 @@ pub extern "C" fn hf_ccu_shelling_v1() -> *const ShellingApi {
     }
 }
 
+fn clear_watch_arc() {
+    WATCH_ARC_ACTIVE.store(false, Relaxed);
+}
+
+/// Mirrors the native alert-sector hour-to-angle mapping (hours folded into a 12-hour dial and
+/// wrapped to `[-π, π]`; the watch's angle 0 points at 6 o'clock and angles advance clockwise).
+fn watch_angle(hours: f32) -> f32 {
+    let folded = hours.rem_euclid(12.0);
+    let mut angle = (folded / 12.0) * std::f32::consts::TAU + std::f32::consts::PI;
+    while angle > std::f32::consts::PI {
+        angle -= std::f32::consts::TAU;
+    }
+    while angle < -std::f32::consts::PI {
+        angle += std::f32::consts::TAU;
+    }
+    angle
+}
+
+/// Caches the selected escadra's active-barrage landing end (or, while a queued preview has a
+/// target city and selected rounds, the projected landing end if fired now) for the watch render
+/// hook. The arc is strictly per-escadra: switching selection swaps or removes it, and finished
+/// barrages draw nothing while waiting for other same-city barrages or after landing.
+unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
+    if !ENABLED.load(Relaxed) || !clock.is_finite() {
+        clear_watch_arc();
+        return;
+    }
+    let Some(selected) = current_selected_identity() else {
+        clear_watch_arc();
+        return;
+    };
+    let Some(state) = menu.state(selected) else {
+        clear_watch_arc();
+        return;
+    };
+    let end = if let Some(barrage) = state.barrage.as_ref() {
+        match barrage.landing_window() {
+            Some((_, end)) if end.is_finite() && end > clock => Some(end),
+            _ => None,
+        }
+    } else if let (Some(fleet), Phase::Preview { city }) = (fleet, state.phase) {
+        let rounds = state.planned;
+        if rounds == 0 {
+            None
+        } else {
+            let firing_seconds = fleet.battery.firing_seconds(rounds);
+            let distance = (fleet.position[0] - city[0]).hypot(fleet.position[1] - city[1]);
+            let duration_seconds = firing_seconds + estimate::flight_seconds(distance);
+            let end = clock + duration_seconds / SECONDS_PER_HOUR;
+            (distance.is_finite()
+                && duration_seconds.is_finite()
+                && duration_seconds > 0.0
+                && end.is_finite()
+                && end > clock)
+                .then_some(end)
+        }
+    } else {
+        None
+    };
+    let Some(end) = end else {
+        clear_watch_arc();
+        return;
+    };
+    WATCH_ARC_END_CLOCK_BITS.store(end.to_bits(), Relaxed);
+    WATCH_ARC_ACTIVE.store(true, Relaxed);
+}
+
+/// Called from the `MAPMODE_CLOCK_HR` render branch with the watch element in `RCX`. Draws a thin
+/// lime arc from the current hour hand to the selected escadra's shelling end time, inside the
+/// same watch-face annulus as the native red alert sector (radii <= 60, no overscan past the dial).
+unsafe extern "C" fn on_clock_hr_render(element: usize) {
+    if !ENABLED.load(Relaxed) || !WATCH_ARC_ACTIVE.load(Relaxed) {
+        return;
+    }
+    if !plausible(element)
+        || !readable_span(element, WATCH_ARC_ELEMENT_CENTER + size_of::<[f32; 2]>())
+    {
+        return;
+    }
+    let end_clock = f64::from_bits(WATCH_ARC_END_CLOCK_BITS.load(Relaxed));
+    let now_clock = read::<f64>(CAMPAIGN_HOUR_CLOCK);
+    let remaining_hours = end_clock - now_clock;
+    if !remaining_hours.is_finite() || remaining_hours <= 0.0 {
+        return;
+    }
+    let time_of_day = read::<f32>(TIME_OF_DAY);
+    if !time_of_day.is_finite() {
+        return;
+    }
+    let start_angle = watch_angle(time_of_day);
+    let sweep = ((remaining_hours / WATCH_ARC_FULL_TURN_HOURS) * f64::from(std::f32::consts::TAU))
+        .min(f64::from(WATCH_ARC_FULL_TURN)) as f32;
+    if !start_angle.is_finite() || !sweep.is_finite() || sweep <= 0.0 {
+        return;
+    }
+    let end_angle = start_angle + sweep;
+    let draw: unsafe extern "win64" fn(usize, f32, f32, f32, f32, u32, f32, f32, f32, u8) =
+        std::mem::transmute(DRAW_ARC_RING);
+    draw(
+        element + WATCH_ARC_ELEMENT_CENTER,
+        WATCH_ARC_RADIUS_OUTER,
+        WATCH_ARC_RADIUS_INNER,
+        start_angle,
+        end_angle,
+        WATCH_ARC_COLOR,
+        WATCH_ARC_ANGULAR_STEP,
+        1.0,
+        1.0,
+        1,
+    );
+}
+
 /// Installs the post-simulation map visualization and tactical raid.
 ///
 /// # Safety
 /// Call during serialized initialization after verifying the Steam 1.163 image base.
 /// The fixed seam must remain mapped; patchy rejects a conflicting patch.
 pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
+    // Intercept the clock's `Get_Profile_` call: it is the single point every rendered
+    // `MAPMODE_CLOCK_HR` element enters, and preserves the element in R15 for our overlay.
+    let mut watch_render = Trampoline::new();
+    watch_render.bytes(&[0x4c, 0x89, 0xf9]); // mov rcx, r15
+    watch_render.absolute_call(on_clock_hr_render as *const ());
+    watch_render.absolute_call(GET_PROFILE as *const ());
+    watch_render.absolute_jump(WATCH_RENDER_RESUME);
+    session
+        .detour_trampoline(WATCH_RENDER_HOOK, 5, watch_render)
+        .map_err(|error| error.to_string())?;
     let mut map_frame = Trampoline::new();
     map_frame.preserved_call(on_map_frame as *const (), &[], &[], ReturnType::None);
     map_frame.absolute_call(FLUSH as *const ());
@@ -1562,6 +1707,7 @@ unsafe fn battery_stats(ship: usize) -> Option<Battery> {
 /// Called by the existing game-thread GUI input callback, before rendering.
 unsafe fn reset_when_off_map() {
     LAMP_ON.store(false, Relaxed);
+    clear_watch_arc();
     lanyard::reset();
     // A CCU shelling raid temporarily leaves the campaign map for Missile.seria. Other escadras'
     // active barrages are paused across that tactical scene and keep their reservations; only
@@ -1595,6 +1741,7 @@ unsafe fn reset_all_state() {
         menu.last_refresh = None;
         menu.last_control_click = None;
     }
+    clear_watch_arc();
     lanyard::reset();
     visual::clear_all();
 }
@@ -1604,6 +1751,7 @@ unsafe fn reset_after_clock_jump(menu: &mut Menu) {
     menu.escadras.clear();
     menu.last_refresh = None;
     menu.last_control_click = None;
+    clear_watch_arc();
     lanyard::reset();
     visual::clear_all();
 }
@@ -2296,6 +2444,7 @@ unsafe fn paint_shelling_controls(
 pub(crate) unsafe fn tick() {
     if !ENABLED.load(Relaxed) {
         LAMP_ON.store(false, Relaxed);
+        clear_watch_arc();
         lanyard::reset();
         return;
     }
@@ -2382,6 +2531,11 @@ pub(crate) unsafe fn tick() {
         menu.last_refresh = None;
     }
     let view = snapshot_preview(&mut menu, active, wall_now, clock);
+    if active {
+        refresh_watch_arc(&menu, view.fleet.as_ref(), clock);
+    } else {
+        clear_watch_arc();
+    }
     let fleet_identity = view.fleet.as_ref().map(|fleet| fleet.identity);
     let reserved_others = fleet_identity.map(|fleet| menu.reserved_excluding(fleet));
     let total_reserved = menu.total_reserved();

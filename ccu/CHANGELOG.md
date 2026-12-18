@@ -1,3 +1,7 @@
+# 0.4.78
+
+- Add a per-escadra artillery-time arc to the strategic-map watch using the native watch/alarm ring path: the `MAPMODE_CLOCK_HR` render branch gets a thin curved lime (`0xFFA8FC00`) stroke inside the watch annulus from the current hour hand to the selected escadra's active barrage landing end. The sweep follows campaign time in real time, clamps at one 12-hour dial turn, follows the selected escadra, and covers both an active barrage and a queued preview with a selected city and rounds. It clears when that escadra has no active barrage/queued plan or has finished landing.
+
 # 0.4.77
 
 - Allow two or more escadras to shell the same city in one combined damage event: overlapping landing windows are grouped per city, finished barrages wait while the rest of the group is still firing/landing, and the group resolves once into one combined raid visualization with all shots. Non-overlapping same-city barrages (A lands before B's shells start reaching) remain separate sequential events. Close-range handoff stays immediate per barrage.
