@@ -509,6 +509,21 @@ impl Barrage {
     fn reserved_rounds(&self) -> u32 {
         self.rounds.saturating_sub(self.spent_rounds)
     }
+
+    /// Campaign-clock interval over which this barrage's shells reach the target, from the first
+    /// round's impact to the last round's scheduled landing. Two barrages on the same city combine
+    /// into one damage event when these intervals overlap; if A lands before B's first shell
+    /// arrives, they remain two separate events.
+    fn landing_window(&self) -> Option<(f64, f64)> {
+        let start = self.start_clock?;
+        (start.is_finite() && self.firing_seconds.is_finite() && self.flight_seconds.is_finite())
+            .then(|| {
+                (
+                    start + self.flight_seconds / SECONDS_PER_HOUR,
+                    start + (self.firing_seconds + self.flight_seconds) / SECONDS_PER_HOUR,
+                )
+            })
+    }
 }
 
 enum BarrageReport {
@@ -1615,7 +1630,9 @@ unsafe fn abort_barrage_if_too_fast(menu: &mut Menu, active: bool, clock: f64, w
         let speed_abort = state
             .barrage
             .as_ref()
-            .filter(|barrage| !barrage.aborted)
+            .filter(|barrage| {
+                !barrage.aborted && remaining(barrage, clock).is_some_and(|left| left > 0.0)
+            })
             .and_then(|barrage| {
                 let fleet = live_fleet(barrage.fleet)?;
                 let speed_mps: f32 = read(fleet + MAP_SPEED);
@@ -1638,15 +1655,171 @@ unsafe fn abort_barrage_if_too_fast(menu: &mut Menu, active: bool, clock: f64, w
     }
 }
 
-/// One barrage that reached its end condition and needs the native single-raid scene.
+/// One barrage (or a same-city combined group) that needs the native single-raid scene.
 struct RaidRequest {
-    fleet: FleetId,
+    notice_fleets: Vec<FleetId>,
     fleets: Vec<usize>,
     volume: encounter::Bombardment,
     city: [f32; 2],
     /// Set for a close-range handoff with the number of launched rounds; `None` is a completed
     /// barrage. A close-range handoff with zero launched rounds only reports `BARRAGE ABORTED`.
     close_rounds: Option<u32>,
+}
+
+/// A barrage's landing interval used to decide whether same-city barrages form one combined
+/// damage event.
+struct LandingEntry {
+    fleet: FleetId,
+    city: [f32; 2],
+    start: f64,
+    end: f64,
+    finished: bool,
+}
+
+fn same_shelling_city(a: [f32; 2], b: [f32; 2]) -> bool {
+    (a[0] - b[0]).abs() <= 0.01 && (a[1] - b[1]).abs() <= 0.01
+}
+
+/// Finalizes finished barrages into single-raid requests, combining same-city barrages whose
+/// landing windows overlap. A finished barrage waits while any overlapping same-city barrage is
+/// still firing/landing; once the whole overlap group is finished, all its shots become one
+/// combined damage event. Non-overlapping same-city barrages stay separate events.
+unsafe fn finalize_completed_raids(
+    menu: &mut Menu,
+    clock: f64,
+    wall_now: Instant,
+) -> Option<RaidRequest> {
+    let mut entries = Vec::new();
+    for (&fleet, state) in &menu.escadras {
+        let Some(barrage) = state.barrage.as_ref() else {
+            continue;
+        };
+        let Some((start, end)) = barrage.landing_window() else {
+            continue;
+        };
+        let finished = remaining(barrage, clock).is_some_and(|left| left <= 0.0);
+        entries.push(LandingEntry {
+            fleet,
+            city: barrage.city,
+            start,
+            end,
+            finished,
+        });
+    }
+    if !entries.iter().any(|entry| entry.finished) {
+        return None;
+    }
+    let mut visited = vec![false; entries.len()];
+    for seed_index in 0..entries.len() {
+        if visited[seed_index] {
+            continue;
+        }
+        let mut component = Vec::new();
+        let mut stack = vec![seed_index];
+        visited[seed_index] = true;
+        while let Some(index) = stack.pop() {
+            component.push(index);
+            let (city, start, end) = {
+                let entry = &entries[index];
+                (entry.city, entry.start, entry.end)
+            };
+            for other in 0..entries.len() {
+                if visited[other] {
+                    continue;
+                }
+                let candidate = &entries[other];
+                if same_shelling_city(city, candidate.city)
+                    && start <= candidate.end
+                    && candidate.start <= end
+                {
+                    visited[other] = true;
+                    stack.push(other);
+                }
+            }
+        }
+        let finished_any = component.iter().any(|&index| entries[index].finished);
+        let all_finished = component.iter().all(|&index| entries[index].finished);
+        if !finished_any || !all_finished {
+            continue;
+        }
+        component.sort_by(|&a, &b| {
+            entries[a]
+                .start
+                .total_cmp(&entries[b].start)
+                .then_with(|| entries[a].fleet.cmp(&entries[b].fleet))
+        });
+        let ids: Vec<FleetId> = component
+            .iter()
+            .map(|&index| entries[index].fleet)
+            .collect();
+        let city = entries[component[0]].city;
+        let fleets = strike::garrison_fleets(city);
+        let mut shots = Vec::new();
+        let mut seed = 0_u64;
+        let mut incoming_direction = -1.0_f32;
+        let mut rounds = 0_u32;
+        for (position, &fleet) in ids.iter().enumerate() {
+            let Some(state) = menu.escadras.get_mut(&fleet) else {
+                continue;
+            };
+            let Some(mut barrage) = state.barrage.take() else {
+                continue;
+            };
+            if position == 0 {
+                seed = barrage.seed;
+                incoming_direction = if barrage.origin[0] <= city[0] {
+                    -1.0
+                } else {
+                    1.0
+                };
+            }
+            rounds = rounds.saturating_add(barrage.rounds);
+            shots.append(&mut barrage.shots);
+            state.phase = Phase::Closed;
+            state.clear_target();
+        }
+        menu.last_refresh = None;
+        if fleets.is_empty() {
+            let message = "BARRAGE: NO GARRISON";
+            if ids.len() > 1 {
+                log::info!(
+                    "CCU: {message} at {city:?} ({} combined escadras)",
+                    ids.len()
+                );
+            } else {
+                log::info!("CCU: {message} at {city:?}");
+            }
+            for fleet in ids {
+                if let Some(state) = menu.escadras.get_mut(&fleet) {
+                    state.notice(wall_now, message);
+                }
+            }
+            continue;
+        }
+        if ids.len() > 1 {
+            log::info!(
+                "CCU: combined shelling event at {city:?}: {} escadras, {} composed rounds, {} launched shots combined",
+                ids.len(),
+                rounds,
+                shots.len(),
+            );
+        }
+        let volume = encounter::Bombardment {
+            shots,
+            seed,
+            incoming_direction,
+            target_side: -1.0,
+            campaign: true,
+        };
+        return Some(RaidRequest {
+            notice_fleets: ids,
+            fleets,
+            volume,
+            city,
+            close_rounds: None,
+        });
+    }
+    None
 }
 
 /// Advances every active barrage independently: starts its visualization, debits launched rounds,
@@ -1714,7 +1887,7 @@ unsafe fn advance_barrages(
                     state.clear_target();
                     visual::clear(fleet_id);
                     request = Some(RaidRequest {
-                        fleet: fleet_id,
+                        notice_fleets: vec![fleet_id],
                         fleets,
                         volume,
                         city,
@@ -1725,52 +1898,18 @@ unsafe fn advance_barrages(
                 }
             }
         }
-        match remaining(&barrage, clock) {
-            Some(left) if active && !raid_busy && left <= 0.0 => {
-                let city = barrage.city;
-                let volume = encounter::Bombardment {
-                    shots: std::mem::take(&mut barrage.shots),
-                    seed: barrage.seed,
-                    incoming_direction: if barrage.origin[0] <= city[0] {
-                        -1.0
-                    } else {
-                        1.0
-                    },
-                    target_side: -1.0,
-                    campaign: true,
-                };
-                state.phase = Phase::Closed;
-                state.clear_target();
-                changed = true;
-                // The raid resolves the real shell count from the defenders' own hull sizes, so a
-                // preview with no expected hit still opens the scene.
-                let fleets = strike::garrison_fleets(city);
-                if fleets.is_empty() {
-                    let message = "BARRAGE: NO GARRISON";
-                    log::info!("CCU: {message} at {city:?}");
-                    state.notice(wall_now, message);
-                } else {
-                    request = Some(RaidRequest {
-                        fleet: fleet_id,
-                        fleets,
-                        volume,
-                        city,
-                        close_rounds: None,
-                    });
-                    break;
-                }
-            }
-            None if barrage.start_clock.is_some() => {
-                state.phase = Phase::Closed;
-                state.clear_target();
-                visual::clear(fleet_id);
-                state.notice(wall_now, "BARRAGE LOST");
-                changed = true;
-            }
-            _ => {
-                state.barrage = Some(barrage);
-            }
+        if remaining(&barrage, clock).is_none() && barrage.start_clock.is_some() {
+            state.phase = Phase::Closed;
+            state.clear_target();
+            visual::clear(fleet_id);
+            state.notice(wall_now, "BARRAGE LOST");
+            changed = true;
+            continue;
         }
+        state.barrage = Some(barrage);
+    }
+    if request.is_none() && active && !raid_busy {
+        request = finalize_completed_raids(menu, clock, wall_now);
     }
     if changed {
         menu.last_refresh = None;
@@ -1778,11 +1917,11 @@ unsafe fn advance_barrages(
     request
 }
 
-/// Starts the single native raid scene for a completed/close-range barrage. The level loader may
-/// invalidate the campaign GUI, so the caller returns immediately after this.
+/// Starts the single native raid scene for a completed/close-range barrage or a combined group.
+/// The level loader may invalidate the campaign GUI, so the caller returns immediately after this.
 unsafe fn launch_raid_request(request: RaidRequest, wall_now: Instant) {
     let RaidRequest {
-        fleet,
+        notice_fleets,
         fleets,
         volume,
         city,
@@ -1812,8 +1951,9 @@ unsafe fn launch_raid_request(request: RaidRequest, wall_now: Instant) {
     }
     if let Some(message) = message {
         if let Ok(mut menu) = MENU.try_lock() {
-            let state = menu.state_mut(fleet);
-            state.notice(wall_now, message);
+            for fleet in notice_fleets {
+                menu.state_mut(fleet).notice(wall_now, message);
+            }
             menu.last_refresh = None;
         }
     }

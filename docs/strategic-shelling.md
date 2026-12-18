@@ -279,6 +279,15 @@ part counts and HP; a template can lose parts and still show 100% HP.
   the single native raid scene is serialized; the remaining barrages stay
   queued on the map and continue after the raid returns. Other escadras'
   active barrages are paused across a CCU raid rather than discarded.
+- Same-city shelling joins into one damage event when the barrages' landing
+  windows overlap: a barrage that has finished landing waits while any
+  overlapping same-city barrage is still firing/landing, and once the whole
+  overlap group finishes, all of its shots resolve in one combined raid
+  visualization (the earliest barrage supplies the raid seed and incoming
+  side). If A's last shell lands before B's first shell reaches the city, the
+  landing windows do not overlap, so A's visualization starts immediately and
+  B follows as a separate event after its own landing. Close-range handoff
+  remains an immediate per-barrage handoff.
   - Initial-split notes for follow-up work: reservations are session-only and
     not saved; active barrages for dead/merged escadras still finish their
     existing end handling while queued previews are pruned; changing a target

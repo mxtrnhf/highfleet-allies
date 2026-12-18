@@ -1,3 +1,7 @@
+# 0.4.77
+
+- Allow two or more escadras to shell the same city in one combined damage event: overlapping landing windows are grouped per city, finished barrages wait while the rest of the group is still firing/landing, and the group resolves once into one combined raid visualization with all shots. Non-overlapping same-city barrages (A lands before B's shells start reaching) remain separate sequential events. Close-range handoff stays immediate per barrage.
+
 # 0.4.76
 
 - Treat a queued shell plan as selected shells for shelling, not only a started barrage: dialling/queueing shells in an escadra's preview immediately reserves them first-come first-served in the shared ledger, lowers other escadras' counters, and carries the same reservation into the active barrage when firing starts. Cancelling the preview or aborting releases the unlaunched/queued remainder. Stale queued previews for escadras that leave the live roster are pruned.
