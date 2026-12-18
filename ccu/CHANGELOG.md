@@ -1,3 +1,7 @@
+# 0.4.86
+
+- Pin the `ОБСТРЕЛ ПРЕРВАН` warning to the first screen position where it appears instead of following the target card/map camera; the same fixed anchor is used while the card is visible and during the 2.5 s post-visualization linger.
+
 # 0.4.85
 
 - Watch artillery overlay: render at 50% opacity and use a brighter yellow (`#FFFF4D`) for the >60-minute overlap pass.

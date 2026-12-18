@@ -923,11 +923,12 @@ pub(super) fn prune_interrupted_warning(now: Instant, keep_for_aborted_barrage: 
     }
 }
 
-/// Records the target card's warning anchor even when the card is still typing.
+/// Records the warning anchor the first time the target card lays it out; it is never moved
+/// afterward, even if the card/map camera moves under it.
 pub(super) fn record_interrupted_anchor(center_x: f32, box_top: f32) {
     if center_x.is_finite() && box_top.is_finite() {
         if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-            if clock.armed {
+            if clock.armed && clock.anchor.is_none() {
                 clock.anchor = Some((center_x, box_top));
             }
         }
@@ -988,24 +989,26 @@ fn advance_interrupted_blink(clock: &mut InterruptedWarningClock, now: Instant) 
     clock.elapsed
 }
 
-/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning centered above the shelling status box and
-/// records that the target card owns this frame's warning draw.
+/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning at its fixed anchor and records that the
+/// target card owns this frame's warning draw.
 ///
 /// # Safety
 /// Call on the game thread at the post-`ps_main` campaign render seam, with the HGE resource
 /// manager and native renderer live.
 pub(super) unsafe fn draw_interrupted_warning(center_x: f32, box_top: f32) {
-    let elapsed = {
+    let (anchor, elapsed) = {
         let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
             return;
         };
         clock.drew_card_this_frame = true;
-        if center_x.is_finite() && box_top.is_finite() {
+        if center_x.is_finite() && box_top.is_finite() && clock.anchor.is_none() {
             clock.anchor = Some((center_x, box_top));
         }
-        advance_interrupted_blink(&mut clock, Instant::now())
+        let anchor = clock.anchor.unwrap_or((center_x, box_top));
+        let elapsed = advance_interrupted_blink(&mut clock, Instant::now());
+        (anchor, elapsed)
     };
-    draw_interrupted_warning_text(center_x, box_top, elapsed);
+    draw_interrupted_warning_text(anchor.0, anchor.1, elapsed);
 }
 
 /// Draws the independent lingering warning when the target card is no longer drawing it.
