@@ -279,23 +279,24 @@ part counts and HP; a template can lose parts and still show 100% HP.
   the single native raid scene is serialized; the remaining barrages stay
   queued on the map and continue after the raid returns. Other escadras'
   active barrages are paused across a CCU raid rather than discarded.
-- **Watch artillery-time stroke:** while the selected escadra has an active
+- **Watch artillery-time ticks:** while the selected escadra has an active
   barrage whose landing end is still in the future (or a queued preview with
   a selected target city and nonzero rounds, whose projected landing end is
-  used), the strategic-map watch (`MAPMODE_CLOCK_HR`) draws a thin curved
-  warm amber-gold (`#E89518`) arc on the outer chapter ring (radii 77–80 px
-  inside the 160×160 watch gauge, so it does not overscan) and lights the
-  minute track ticks (the 60 minute indices, radii 68–79 px) in `#E89518`
-  from the current minute hand to the shelling end, one tick per minute.
-  The overlay is drawn at 50% opacity. When the estimate exceeds 60 minutes,
-  the overlapping second pass (minute 61 onward) is drawn in a clearly
-  brighter yellow (`#FFFF4D`) on arc and ticks, clamped to one extra turn.
-  For a queued preview the overlay only appears when the fleet can actually
-  shell the selected city (in range, not too fast, nonzero rounds, valid
-  firing solution). Both overlays run from the current
-  **minute hand** (`TIME_OF_DAY` fractional hour) clockwise, count in
-  **minutes** (one full dial turn equals 60 minutes), update every rendered
-  frame and clamp at one full turn. Like the native alert branch, the
+  used), the strategic-map watch (`MAPMODE_CLOCK_HR`) lights the minute track
+  ticks (the 60 minute indices, radii 68–79 px inside the 160×160 watch
+  gauge, so it does not overscan) in warm amber-gold (`#E89518`), one tick
+  per whole minute from the current minute to the shelling end. Only the
+  ticks are drawn — no arc stroke. The display is discrete: the current clock
+  minute and remaining time are rounded to whole minutes, and each tick is
+  either fully on (alpha `1.0`) or not drawn at all, with no partial
+  illumination. When the estimate exceeds 60 minutes, the overlapping second
+  pass (minute 61 onward) recolors those ticks in a clearly brighter yellow
+  (`#FFFF4D`), clamped to one extra turn. For a queued preview the ticks only
+  appear when the fleet can actually shell the selected city (in range, not
+  too fast, nonzero rounds, valid firing solution). The ticks run clockwise
+  from the rounded **minute hand** (`TIME_OF_DAY` fractional hour), count in
+  whole **minutes** (one full dial turn equals 60 minutes), update every
+  rendered frame and clamp at one full turn. Like the native alert branch, the
   map-HUD shader `floatParam1` is muted to `0.0` around the overlay draw and
   restored to `1.0`. It is per escadra: it follows the selected fleet and
   disappears when that escadra has no active barrage/queued plan or its

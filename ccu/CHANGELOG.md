@@ -1,3 +1,7 @@
+# 0.4.88
+
+- Watch artillery overlay: remove the continuous arc stroke and leave only the minute ticks/marks. Make the ticks discrete — round current minute and remaining time to whole minutes, and draw each lit tick at full alpha (`1.0`) with no partial illumination; >60-minute overlap ticks still recolor to `#FFFF4D`.
+
 # 0.4.87
 
 - Anchor the `ОБСТРЕЛ ПРЕРВАН` warning relative to the target city (fixed screen offset from the city's projected position) instead of a fixed screen point, so it moves with the map/camera like the city/card but keeps the same relative placement before and after visualization.

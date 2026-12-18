@@ -81,21 +81,17 @@ const DRAW_ARC_RING: usize = 0x1_4024_af20;
 const MAP_HUD_SHADER: usize = 0x1_43a1_3a20;
 const PROPERTY_SET_FLOAT: usize = 0x1_400a_0010;
 const WATCH_ARC_ELEMENT_CENTER: usize = 0x964;
-const WATCH_ARC_RADIUS_OUTER: f32 = 80.0;
-const WATCH_ARC_RADIUS_INNER: f32 = 77.0;
-const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
 /// Warm amber-gold HUD overlay color (`#E89518`) for the first minute-track pass.
-const WATCH_ARC_COLOR: u32 = 0xffe8_9518;
 const WATCH_TICK_COLOR: u32 = 0xffe8_9518;
 /// Clearly brighter yellow for minutes that overlap after the first 60-minute turn.
 const WATCH_OVERLAP_COLOR: u32 = 0xffff_ff4d;
-/// The clock overlay is intentionally semi-transparent over the watch art.
-const WATCH_OVERLAY_ALPHA: f32 = 0.5;
+/// Ticks are fully on (1.0) or not drawn at all (0) — no partial illumination.
+const WATCH_TICK_ALPHA: f32 = 1.0;
 const WATCH_TICK_RADIUS_OUTER: f32 = 79.0;
 const WATCH_TICK_RADIUS_INNER: f32 = 68.0;
 const WATCH_TICK_HALF_ANGLE: f32 = 0.015;
 const WATCH_TICK_ANGULAR_STEP: f32 = 0.05;
-/// The artillery arc uses the minute hand, so one full dial turn is 60 minutes.
+/// One full dial turn is 60 minutes.
 const WATCH_ARC_FULL_TURN_MINUTES: f64 = 60.0;
 
 const ESCADRA_CLASS: u16 = 0x147;
@@ -990,9 +986,10 @@ unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
     WATCH_ARC_ACTIVE.store(true, Relaxed);
 }
 
-/// Called from the `MAPMODE_CLOCK_HR` render branch with the watch element in `RCX`. Draws the
-/// outer-ring minute track ticks and a thin arc from the current minute hand to the selected
-/// escadra's shelling end time, inside the 160x160 watch gauge (radii <= 80, no overscan).
+/// Called from the `MAPMODE_CLOCK_HR` render branch with the watch element in `RCX`. Draws only
+/// discrete outer-ring minute ticks from the current minute to the selected escadra's shelling
+/// end time, inside the 160x160 watch gauge (radii <= 80, no overscan). Each tick is either fully
+/// on or absent; both the clock minute and remaining time are rounded to whole minutes.
 unsafe extern "C" fn on_clock_hr_render(element: usize) {
     if !ENABLED.load(Relaxed) || !WATCH_ARC_ACTIVE.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
@@ -1012,33 +1009,22 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
     if !time_of_day.is_finite() {
         return;
     }
-    let current_minute = (time_of_day * 60.0).rem_euclid(60.0);
-    let start_angle = watch_minute_angle(current_minute);
-    let remaining_minutes = remaining_hours * WATCH_ARC_FULL_TURN_MINUTES;
-    let base_minutes = remaining_minutes.min(WATCH_ARC_FULL_TURN_MINUTES);
-    let overlap_minutes =
-        (remaining_minutes - WATCH_ARC_FULL_TURN_MINUTES).clamp(0.0, WATCH_ARC_FULL_TURN_MINUTES);
-    let base_sweep =
-        ((base_minutes / WATCH_ARC_FULL_TURN_MINUTES) * f64::from(std::f32::consts::TAU)) as f32;
-    if !start_angle.is_finite() || !base_sweep.is_finite() || base_sweep <= 0.0 {
+    let current_minute = ((time_of_day * 60.0).round() as i64).rem_euclid(60);
+    let remaining_minutes = (remaining_hours * WATCH_ARC_FULL_TURN_MINUTES).round() as i64;
+    if remaining_minutes <= 0 {
         return;
     }
+    let full_turn_minutes = WATCH_ARC_FULL_TURN_MINUTES as i64;
+    let base_ticks = remaining_minutes.min(full_turn_minutes);
+    let overlap_ticks = (remaining_minutes - full_turn_minutes).clamp(0, full_turn_minutes);
     let draw: unsafe extern "win64" fn(usize, f32, f32, f32, f32, u32, f32, f32, f32, u8) =
         std::mem::transmute(DRAW_ARC_RING);
     let center = element + WATCH_ARC_ELEMENT_CENTER;
     set_map_hud_float(0.0);
-    // First pass: light the minute-track ticks between the current minute hand and the shelling
-    // end (one tick per minute, up to the full 60-minute dial).
-    let base_minutes_f32 = base_minutes as f32;
-    let base_full_turn = remaining_minutes >= WATCH_ARC_FULL_TURN_MINUTES;
-    for minute in 0..60 {
-        let tick_minute = minute as f32;
-        let delta = (tick_minute - current_minute).rem_euclid(60.0);
-        let lit = base_full_turn || (delta > 0.0 && delta <= base_minutes_f32);
-        if !lit {
-            continue;
-        }
-        let angle = watch_minute_angle(tick_minute);
+    // One discrete tick per whole minute ahead of the rounded current minute.
+    for step in 1..=base_ticks {
+        let minute = (current_minute + step).rem_euclid(60) as f32;
+        let angle = watch_minute_angle(minute);
         draw(
             center,
             WATCH_TICK_RADIUS_OUTER,
@@ -1047,61 +1033,26 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
             angle + WATCH_TICK_HALF_ANGLE,
             WATCH_TICK_COLOR,
             WATCH_TICK_ANGULAR_STEP,
-            WATCH_OVERLAY_ALPHA,
-            WATCH_OVERLAY_ALPHA,
+            WATCH_TICK_ALPHA,
+            WATCH_TICK_ALPHA,
             1,
         );
     }
-    draw(
-        center,
-        WATCH_ARC_RADIUS_OUTER,
-        WATCH_ARC_RADIUS_INNER,
-        start_angle,
-        start_angle + base_sweep,
-        WATCH_ARC_COLOR,
-        WATCH_ARC_ANGULAR_STEP,
-        WATCH_OVERLAY_ALPHA,
-        WATCH_OVERLAY_ALPHA,
-        1,
-    );
     // Minutes beyond the first hour overlap the same dial positions; draw that pass in a
-    // slightly lighter shade so the overlap is visible instead of silently clamping.
-    if overlap_minutes > 0.0 {
-        let overlap_f32 = overlap_minutes as f32;
-        let overlap_full_turn = overlap_minutes >= WATCH_ARC_FULL_TURN_MINUTES;
-        for minute in 0..60 {
-            let tick_minute = minute as f32;
-            let delta = (tick_minute - current_minute).rem_euclid(60.0);
-            let lit = overlap_full_turn || (delta > 0.0 && delta <= overlap_f32);
-            if !lit {
-                continue;
-            }
-            let angle = watch_minute_angle(tick_minute);
-            draw(
-                center,
-                WATCH_TICK_RADIUS_OUTER,
-                WATCH_TICK_RADIUS_INNER,
-                angle - WATCH_TICK_HALF_ANGLE,
-                angle + WATCH_TICK_HALF_ANGLE,
-                WATCH_OVERLAP_COLOR,
-                WATCH_TICK_ANGULAR_STEP,
-                WATCH_OVERLAY_ALPHA,
-                WATCH_OVERLAY_ALPHA,
-                1,
-            );
-        }
-        let overlap_sweep = ((overlap_minutes / WATCH_ARC_FULL_TURN_MINUTES)
-            * f64::from(std::f32::consts::TAU)) as f32;
+    // brighter yellow so the overlap is visible instead of silently clamping.
+    for step in 1..=overlap_ticks {
+        let minute = (current_minute + step).rem_euclid(60) as f32;
+        let angle = watch_minute_angle(minute);
         draw(
             center,
-            WATCH_ARC_RADIUS_OUTER,
-            WATCH_ARC_RADIUS_INNER,
-            start_angle,
-            start_angle + overlap_sweep,
+            WATCH_TICK_RADIUS_OUTER,
+            WATCH_TICK_RADIUS_INNER,
+            angle - WATCH_TICK_HALF_ANGLE,
+            angle + WATCH_TICK_HALF_ANGLE,
             WATCH_OVERLAP_COLOR,
-            WATCH_ARC_ANGULAR_STEP,
-            WATCH_OVERLAY_ALPHA,
-            WATCH_OVERLAY_ALPHA,
+            WATCH_TICK_ANGULAR_STEP,
+            WATCH_TICK_ALPHA,
+            WATCH_TICK_ALPHA,
             1,
         );
     }
