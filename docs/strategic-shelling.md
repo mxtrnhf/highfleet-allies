@@ -187,17 +187,15 @@ counts ground bursts near the ships. The barrage opens with a few wide ranging r
 begin. Before the first ranging cluster, one warning round uses the
 same descent as every other cosmetic shell. It waits above the viewport while a
 randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
-that cue ends. With a 70% chance, shortly after the opening round lands a
-random stock `Media/Snd/voice_alert_01..05.ogg` line plays as a distant enemy
-radio transmission: quieter and lower-pitched, with no squelch or close click
-around it.
-During the barrage, periodic 55% probes (2.5–5 s cooldown while a line is not
-active) schedule additional distant radio lines 0.20–0.40 s before a cosmetic
-ground shell lands; that landing cuts the line off mid-sentence by zeroing its
-volume multiplier, so the explosion swallows the rest. While a radio line is
-playing, artillery/explosion volume is lightly ducked to 70% so the voice
-reads through, then restored at the cut-off or line end. Both the opening and
-mid-barrage radio lines are suppressed when the defenders are airborne.
+that cue ends. With a 100% chance (for testing), just before that leading round
+lands the enemy crew starts a random stock
+`Media/Snd/voice_alert_01..05.ogg` line, 0.40–0.60 s before impact, as a quiet
+lower-pitched transmission. The leading round's impact cuts the line off
+abruptly by zeroing its volume multiplier (`RUN! WE ARE BEING SHELL—`), with no
+squelch or close click. While the line plays, artillery/explosion volume is
+lightly ducked to 70% and restored at the cut-off. There are no random voice
+alerts during the rest of the barrage, and the alert is suppressed when the
+defenders are airborne.
 That opening blast is visibly larger and uses a heavier three-layer bass impact.
 The ordinary barrage then resumes. Every 10th scheduled shell also carries a
 randomly chosen incoming-whistle variant. Ground bursts use four

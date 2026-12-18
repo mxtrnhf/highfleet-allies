@@ -1,3 +1,7 @@
+# 0.4.95
+
+- Rework the enemy voice alert around the opening round only: remove random mid-barrage voice lines; with a 100% chance (testing) the line starts 0.40–0.60 s before the leading round lands and is cut off exactly at that impact while artillery stays lightly ducked until the cut.
+
 # 0.4.94
 
 - Remove the `alarm_radio` squelch and `intercom_out` close click from enemy radio voice alerts; the lines now play without added clicks.
