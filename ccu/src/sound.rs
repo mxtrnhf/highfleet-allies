@@ -51,11 +51,8 @@ pub(crate) const INCOMING_WHISTLE_VARIANTS: usize = SND_INCOMING_WHISTLES.len();
 /// The single stock `Media/Snd/voice_alert_04.ogg` line, played by loose file path.
 const SND_VOICE_ALERT: &[u8] = b"Media\\Snd\\voice_alert_04.ogg\0";
 /// Calm crowd ambience for the pre-strike lead-in, played from a random excerpt.
-const SND_CROWD_CALM: [&[u8]; 2] = [
-    b"Media\\Snd\\crowd_calm_01.wav\0",
-    b"Media\\Snd\\crowd_calm_02.wav\0",
-];
-const CROWD_CALM_VOLUME: f32 = 58.0;
+const SND_CROWD_CALM: &[u8] = b"Media\\Snd\\crowd_calm_01.wav\0";
+const CROWD_CALM_VOLUME: f32 = 70.0;
 const CROWD_CALM_MARGIN_SECONDS: f64 = 0.35;
 static CROWD_CALM_STATUS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 static CROWD_CALM_HANDLE: AtomicU32 = AtomicU32::new(0);
@@ -95,7 +92,7 @@ const SHELL_LOUD_VOLUME: f32 = 104.0;
 const SHELL_WINDUP_VOLUME: f32 = 52.0;
 pub(crate) const WARNING_WHISTLE_VOLUME: f32 = 62.0;
 const SND_RAID_WIND: &[u8] = b"wind_02\0";
-const RAID_WIND_VOLUME: f32 = 20.0;
+const RAID_WIND_VOLUME: f32 = 30.0;
 // Bass-heavy stock palette for the tactical barrage. The old small/medium-far
 // samples read thin at the replay's camera distance, so misses and hull hits now
 // both use the big-far family and a lowered pitch.
@@ -281,8 +278,7 @@ pub(crate) unsafe fn shelling_crowd_calm(play_seconds: f64) {
         return;
     }
     stop_shelling_crowd_calm();
-    let variant = pick(SND_CROWD_CALM.len());
-    let name = SND_CROWD_CALM[variant];
+    let name = SND_CROWD_CALM;
     let result = play_sfx_silent_with_status(name, CROWD_CALM_VOLUME, 1.0, &CROWD_CALM_STATUS);
     log::info!(
         "sound (shelling calm crowd) {} -> {result}",
@@ -321,7 +317,7 @@ pub(crate) unsafe fn shelling_crowd_calm(play_seconds: f64) {
     let offset = (seed % frames) * 4;
     let moved = set_position(handle, offset, 0);
     log::info!(
-        "CCU sound (calm crowd): variant {variant}, random offset {offset}/{total} bytes, seek -> {moved}"
+        "CCU sound (calm crowd): crowd_calm_01, random offset {offset}/{total} bytes, seek -> {moved}"
     );
 }
 

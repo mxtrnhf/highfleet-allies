@@ -1,3 +1,7 @@
+# 0.5.3
+
+- Set scene wind volume to 30 and calm crowd volume to 70; use only `crowd_calm_01.wav`.
+
 # 0.5.2
 
 - Balance scene audio: calm crowd volume 58, wind volume 20.
