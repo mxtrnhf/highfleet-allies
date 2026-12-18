@@ -283,11 +283,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   barrage whose landing end is still in the future (or a queued preview with
   a selected target city and nonzero rounds, whose projected landing end is
   used), the strategic-map watch (`MAPMODE_CLOCK_HR`) draws a thin curved
-  bright yellow (`0xFFFFE000`) arc inside the native watch annulus (radii
-  55–58 px, within the native alert sector's 60 px outer radius so it does
-  not overscan the dial) and lights the minute track ticks (the 60 minute
-  indices, radii 47–55 px) in `#B59B09` from the current minute hand to the
-  shelling end, one tick per minute. Both overlays run from the current
+  warm amber-gold (`#E89518`) arc on the outer chapter ring (radii 77–80 px
+  inside the 160×160 watch gauge, so it does not overscan) and lights the
+  minute track ticks (the 60 minute indices, radii 68–79 px) in `#E89518`
+  from the current minute hand to the shelling end, one tick per minute. Both overlays run from the current
   **minute hand** (`TIME_OF_DAY` fractional hour) clockwise, count in
   **minutes** (one full dial turn equals 60 minutes), update every rendered
   frame and clamp at one full turn. Like the native alert branch, the

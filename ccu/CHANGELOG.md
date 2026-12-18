@@ -1,3 +1,7 @@
+# 0.4.82
+
+- Move the watch artillery arc and minute-tick overlay to the outer chapter ring so the tick overlays cover the watch's actual minute marks: ticks at radii 68–79 px, arc at 77–80 px (watch gauge is 160x160, no overscan beyond radius 80). Use warm amber-gold `#E89518` for both overlays.
+
 # 0.4.81
 
 - Watch artillery overlay: brighten and yellow-shift the continuous arc to `0xFFFFE000`, mute the map-HUD shader `floatParam1` around the overlay like the native clock alert branch so the previous marker's value cannot tint it, and light the 60-minute track ticks (`#B59B09`) from the current minute hand to the shelling end (one tick per minute, up to the full dial).

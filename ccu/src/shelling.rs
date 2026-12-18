@@ -81,15 +81,14 @@ const DRAW_ARC_RING: usize = 0x1_4024_af20;
 const MAP_HUD_SHADER: usize = 0x1_43a1_3a20;
 const PROPERTY_SET_FLOAT: usize = 0x1_400a_0010;
 const WATCH_ARC_ELEMENT_CENTER: usize = 0x964;
-const WATCH_ARC_RADIUS_OUTER: f32 = 58.0;
-const WATCH_ARC_RADIUS_INNER: f32 = 55.0;
+const WATCH_ARC_RADIUS_OUTER: f32 = 80.0;
+const WATCH_ARC_RADIUS_INNER: f32 = 77.0;
 const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
-/// Brighter, yellower HUD overlay color for the continuous minute arc.
-const WATCH_ARC_COLOR: u32 = 0xffff_e000;
-/// Minute-track overlay color for the lit minute ticks (`#B59B09`).
-const WATCH_TICK_COLOR: u32 = 0xffb5_9b09;
-const WATCH_TICK_RADIUS_OUTER: f32 = 55.0;
-const WATCH_TICK_RADIUS_INNER: f32 = 47.0;
+/// Warm amber-gold HUD overlay color (`#E89518`) for the arc and lit minute ticks.
+const WATCH_ARC_COLOR: u32 = 0xffe8_9518;
+const WATCH_TICK_COLOR: u32 = 0xffe8_9518;
+const WATCH_TICK_RADIUS_OUTER: f32 = 79.0;
+const WATCH_TICK_RADIUS_INNER: f32 = 68.0;
 const WATCH_TICK_HALF_ANGLE: f32 = 0.015;
 const WATCH_TICK_ANGULAR_STEP: f32 = 0.05;
 /// The artillery arc uses the minute hand, so one full dial turn is 60 minutes.
@@ -974,10 +973,9 @@ unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
     WATCH_ARC_ACTIVE.store(true, Relaxed);
 }
 
-/// Called from the `MAPMODE_CLOCK_HR` render branch with the watch element in `RCX`. Draws a thin
-/// brighter yellow-lime arc from the current minute hand to the selected escadra's shelling end
-/// time, inside the same watch-face annulus as the native red alert sector (radii <= 60, no
-/// overscan).
+/// Called from the `MAPMODE_CLOCK_HR` render branch with the watch element in `RCX`. Draws the
+/// outer-ring minute track ticks and a thin arc from the current minute hand to the selected
+/// escadra's shelling end time, inside the 160x160 watch gauge (radii <= 80, no overscan).
 unsafe extern "C" fn on_clock_hr_render(element: usize) {
     if !ENABLED.load(Relaxed) || !WATCH_ARC_ACTIVE.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
