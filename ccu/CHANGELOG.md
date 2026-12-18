@@ -1,3 +1,8 @@
+# 0.4.85
+
+- Watch artillery overlay: render at 50% opacity and use a brighter yellow (`#FFFF4D`) for the >60-minute overlap pass.
+- Freeze the lingering `ОБСТРЕЛ ПРЕРВАН` warning anchor on its first frame so it stays at a fixed screen position instead of drifting with the map camera after shelling/visualization.
+
 # 0.4.84
 
 - Watch artillery overlay: make the >60-minute overlap shade clearly distinct (`#FFD84D`), and only show the overlay for a queued preview when the selected fleet can actually shell the selected city (within range, not too fast, nonzero rounds, valid firing solution).

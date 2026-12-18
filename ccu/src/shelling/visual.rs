@@ -1024,15 +1024,18 @@ pub(super) unsafe fn draw_lingering_interrupted_warning() {
         if !clock.linger_until.is_some_and(|until| now < until) {
             return;
         }
-        let anchor = clock.anchor.or_else(|| {
-            let city = clock.city?;
-            let screen = project(city);
-            if !screen.iter().all(|value| value.is_finite()) {
-                return None;
+        if clock.anchor.is_none() {
+            // Freeze the fallback anchor on the first lingering frame; re-projecting the city
+            // every frame made the warning drift with the map camera.
+            if let Some(city) = clock.city {
+                let screen = project(city);
+                if screen.iter().all(|value| value.is_finite()) {
+                    let layout = target_card_layout(screen, 0.0, 0, 0, 0);
+                    clock.anchor = Some((layout.left + TARGET_CARD_WIDTH * 0.5, layout.top));
+                }
             }
-            let layout = target_card_layout(screen, 0.0, 0, 0, 0);
-            Some((layout.left + TARGET_CARD_WIDTH * 0.5, layout.top))
-        });
+        }
+        let anchor = clock.anchor;
         let elapsed = advance_interrupted_blink(&mut clock, now);
         (anchor, elapsed)
     };

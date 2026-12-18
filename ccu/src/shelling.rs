@@ -87,8 +87,10 @@ const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
 /// Warm amber-gold HUD overlay color (`#E89518`) for the first minute-track pass.
 const WATCH_ARC_COLOR: u32 = 0xffe8_9518;
 const WATCH_TICK_COLOR: u32 = 0xffe8_9518;
-/// Clearly lighter, yellower shade for minutes that overlap after the first 60-minute turn.
-const WATCH_OVERLAP_COLOR: u32 = 0xffff_d84d;
+/// Clearly brighter yellow for minutes that overlap after the first 60-minute turn.
+const WATCH_OVERLAP_COLOR: u32 = 0xffff_ff4d;
+/// The clock overlay is intentionally semi-transparent over the watch art.
+const WATCH_OVERLAY_ALPHA: f32 = 0.5;
 const WATCH_TICK_RADIUS_OUTER: f32 = 79.0;
 const WATCH_TICK_RADIUS_INNER: f32 = 68.0;
 const WATCH_TICK_HALF_ANGLE: f32 = 0.015;
@@ -1045,8 +1047,8 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
             angle + WATCH_TICK_HALF_ANGLE,
             WATCH_TICK_COLOR,
             WATCH_TICK_ANGULAR_STEP,
-            1.0,
-            1.0,
+            WATCH_OVERLAY_ALPHA,
+            WATCH_OVERLAY_ALPHA,
             1,
         );
     }
@@ -1058,8 +1060,8 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
         start_angle + base_sweep,
         WATCH_ARC_COLOR,
         WATCH_ARC_ANGULAR_STEP,
-        1.0,
-        1.0,
+        WATCH_OVERLAY_ALPHA,
+        WATCH_OVERLAY_ALPHA,
         1,
     );
     // Minutes beyond the first hour overlap the same dial positions; draw that pass in a
@@ -1083,8 +1085,8 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
                 angle + WATCH_TICK_HALF_ANGLE,
                 WATCH_OVERLAP_COLOR,
                 WATCH_TICK_ANGULAR_STEP,
-                1.0,
-                1.0,
+                WATCH_OVERLAY_ALPHA,
+                WATCH_OVERLAY_ALPHA,
                 1,
             );
         }
@@ -1098,8 +1100,8 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
             start_angle + overlap_sweep,
             WATCH_OVERLAP_COLOR,
             WATCH_ARC_ANGULAR_STEP,
-            1.0,
-            1.0,
+            WATCH_OVERLAY_ALPHA,
+            WATCH_OVERLAY_ALPHA,
             1,
         );
     }

@@ -287,11 +287,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   inside the 160×160 watch gauge, so it does not overscan) and lights the
   minute track ticks (the 60 minute indices, radii 68–79 px) in `#E89518`
   from the current minute hand to the shelling end, one tick per minute.
-  When the estimate exceeds 60 minutes, the overlapping second pass (minute
-  61 onward) is drawn in a clearly lighter yellow (`#FFD84D`) on arc and
-  ticks, clamped to one extra turn. For a queued preview the overlay only
-  appears when the fleet can actually shell the selected city (in range, not
-  too fast, nonzero rounds, valid firing solution). Both overlays run from the current
+  The overlay is drawn at 50% opacity. When the estimate exceeds 60 minutes,
+  the overlapping second pass (minute 61 onward) is drawn in a clearly
+  brighter yellow (`#FFFF4D`) on arc and ticks, clamped to one extra turn.
+  For a queued preview the overlay only appears when the fleet can actually
+  shell the selected city (in range, not too fast, nonzero rounds, valid
+  firing solution). Both overlays run from the current
   **minute hand** (`TIME_OF_DAY` fractional hour) clockwise, count in
   **minutes** (one full dial turn equals 60 minutes), update every rendered
   frame and clamp at one full turn. Like the native alert branch, the
@@ -315,8 +316,8 @@ part counts and HP; a template can lose parts and still show 100% HP.
   interruption proceeds into the tactical visualization/raid, the warning is
   suspended across the level transition and restarts its blink for **2.5 s**
   on the campaign map after returning; it uses the last target-card anchor or
-  the interrupted city's card position. Normal off-map exit or a clock jump
-  clears it.
+  freezes the interrupted city's card position on the first lingering frame so
+  the text stays put. Normal off-map exit or a clock jump clears it.
   - Initial-split notes for follow-up work: reservations are session-only and
     not saved; active barrages for dead/merged escadras still finish their
     existing end handling while queued previews are pruned; changing a target
