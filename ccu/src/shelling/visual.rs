@@ -611,11 +611,22 @@ pub(super) enum CardWarning {
     OutOfRange,
 }
 
-/// Blink clock for the red `ОБСТРЕЛ ПРЕРВАН` notice shown above the shelling status box while an
-/// interrupted barrage's launched shells are still resolving.
+/// How long the blinking `ОБСТРЕЛ ПРЕРВАН` warning lingers after interruption/visualization.
+const INTERRUPTED_WARNING_LINGER_SECONDS: f32 = 2.5;
+
+/// Blink clock and short-lived post-interruption state for the red `ОБСТРЕЛ ПРЕРВАН` notice.
+/// While the target card is visible it draws the warning and records its anchor; after the
+/// campaign visualization/raid returns (or when the card is gone) the warning lingers at that
+/// anchor for [`INTERRUPTED_WARNING_LINGER_SECONDS`] with the same blink cadence.
 struct InterruptedWarningClock {
     elapsed: f32,
     last_tick: Option<Instant>,
+    armed: bool,
+    linger_until: Option<Instant>,
+    return_pending: bool,
+    city: Option<[f32; 2]>,
+    anchor: Option<(f32, f32)>,
+    drew_card_this_frame: bool,
 }
 
 impl InterruptedWarningClock {
@@ -623,7 +634,17 @@ impl InterruptedWarningClock {
         Self {
             elapsed: 0.0,
             last_tick: None,
+            armed: false,
+            linger_until: None,
+            return_pending: false,
+            city: None,
+            anchor: None,
+            drew_card_this_frame: false,
         }
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new();
     }
 }
 
@@ -840,23 +861,80 @@ unsafe fn projection_divisor() -> f32 {
     }
 }
 
-/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning centered above the shelling status box.
-///
-/// # Safety
-/// Call on the game thread at the post-`ps_main` campaign render seam, with the HGE resource
-/// manager and native renderer live.
-pub(super) unsafe fn draw_interrupted_warning(center_x: f32, box_top: f32) {
-    let elapsed = {
-        let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
-            return;
-        };
-        let now = Instant::now();
-        if let Some(last) = clock.last_tick {
-            clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+/// Marks the start of one map render frame so a card-drawn warning suppresses the independent
+/// lingering overlay for that frame.
+pub(super) fn begin_map_frame() {
+    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
+        clock.drew_card_this_frame = false;
+    }
+}
+
+/// Arms the persistent post-interruption warning as soon as a barrage is interrupted.
+pub(super) fn arm_interrupted_warning(city: Option<[f32; 2]>, now: Instant) {
+    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
+        clock.elapsed = 0.0;
+        clock.last_tick = None;
+        clock.armed = true;
+        clock.linger_until =
+            Some(now + Duration::from_secs_f32(INTERRUPTED_WARNING_LINGER_SECONDS));
+        clock.return_pending = false;
+        clock.city = city;
+        clock.anchor = None;
+        clock.drew_card_this_frame = false;
+    }
+}
+
+/// Keeps an armed warning across a CCU shelling visualization/raid and schedules its linger when
+/// the campaign map comes back.
+pub(super) fn suspend_interrupted_warning_for_scene() {
+    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
+        if clock.armed {
+            clock.return_pending = true;
+            clock.linger_until = None;
+            clock.last_tick = None;
         }
-        clock.last_tick = Some(now);
-        clock.elapsed
-    };
+    }
+}
+
+/// Starts the 2.5 s blink linger when the campaign map is observed again after a visualization.
+pub(super) fn resume_interrupted_warning_on_map(now: Instant) {
+    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
+        if clock.armed && clock.return_pending {
+            clock.return_pending = false;
+            clock.linger_until =
+                Some(now + Duration::from_secs_f32(INTERRUPTED_WARNING_LINGER_SECONDS));
+            clock.elapsed = 0.0;
+            clock.last_tick = None;
+        }
+    }
+}
+
+/// Drops the persistent warning once its linger window has elapsed and no interrupted barrage is
+/// still landing on the map.
+pub(super) fn prune_interrupted_warning(now: Instant, keep_for_aborted_barrage: bool) {
+    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
+        if clock.armed
+            && !clock.return_pending
+            && !keep_for_aborted_barrage
+            && clock.linger_until.is_some_and(|until| now >= until)
+        {
+            clock.reset();
+        }
+    }
+}
+
+/// Records the target card's warning anchor even when the card is still typing.
+pub(super) fn record_interrupted_anchor(center_x: f32, box_top: f32) {
+    if center_x.is_finite() && box_top.is_finite() {
+        if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
+            if clock.armed {
+                clock.anchor = Some((center_x, box_top));
+            }
+        }
+    }
+}
+
+unsafe fn draw_interrupted_warning_text(center_x: f32, box_top: f32, elapsed: f32) {
     if !elapsed.is_finite() || elapsed < 0.0 {
         return;
     }
@@ -902,11 +980,70 @@ pub(super) unsafe fn draw_interrupted_warning(center_x: f32, box_top: f32) {
     style(SPEED_WARNING_FONT.as_ptr(), old_scale, old_blend, old_color);
 }
 
-/// Resets the blinking `ОБСТРЕЛ ПРЕРВАН` warning clock when the warning is hidden.
+fn advance_interrupted_blink(clock: &mut InterruptedWarningClock, now: Instant) -> f32 {
+    if let Some(last) = clock.last_tick {
+        clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+    }
+    clock.last_tick = Some(now);
+    clock.elapsed
+}
+
+/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning centered above the shelling status box and
+/// records that the target card owns this frame's warning draw.
+///
+/// # Safety
+/// Call on the game thread at the post-`ps_main` campaign render seam, with the HGE resource
+/// manager and native renderer live.
+pub(super) unsafe fn draw_interrupted_warning(center_x: f32, box_top: f32) {
+    let elapsed = {
+        let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
+            return;
+        };
+        clock.drew_card_this_frame = true;
+        if center_x.is_finite() && box_top.is_finite() {
+            clock.anchor = Some((center_x, box_top));
+        }
+        advance_interrupted_blink(&mut clock, Instant::now())
+    };
+    draw_interrupted_warning_text(center_x, box_top, elapsed);
+}
+
+/// Draws the independent lingering warning when the target card is no longer drawing it.
+///
+/// # Safety
+/// Same render-seam contract as [`draw_interrupted_warning`].
+pub(super) unsafe fn draw_lingering_interrupted_warning() {
+    let (anchor, elapsed) = {
+        let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
+            return;
+        };
+        if !clock.armed || clock.drew_card_this_frame || clock.return_pending {
+            return;
+        }
+        let now = Instant::now();
+        if !clock.linger_until.is_some_and(|until| now < until) {
+            return;
+        }
+        let anchor = clock.anchor.or_else(|| {
+            let city = clock.city?;
+            let screen = project(city);
+            if !screen.iter().all(|value| value.is_finite()) {
+                return None;
+            }
+            let layout = target_card_layout(screen, 0.0, 0, 0, 0);
+            Some((layout.left + TARGET_CARD_WIDTH * 0.5, layout.top))
+        });
+        let elapsed = advance_interrupted_blink(&mut clock, now);
+        (anchor, elapsed)
+    };
+    let (center_x, box_top) = anchor.unwrap_or((SCREEN_WIDTH * 0.5, SCREEN_HEIGHT * 0.25));
+    draw_interrupted_warning_text(center_x, box_top, elapsed);
+}
+
+/// Fully resets the `ОБСТРЕЛ ПРЕРВАН` warning state (normal off-map exit / campaign reload).
 pub(super) fn clear_interrupted_warning() {
     if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-        clock.elapsed = 0.0;
-        clock.last_tick = None;
+        clock.reset();
     }
 }
 
@@ -1539,7 +1676,6 @@ pub(super) unsafe fn draw_target_card(
             warning.elapsed = 0.0;
             warning.last_tick = None;
         }
-        clear_interrupted_warning();
     };
     let visible = matches!(read::<i32>(MAP_ZOOM_MODE), 1 | 2);
     if !visible {
@@ -1589,6 +1725,10 @@ pub(super) unsafe fn draw_target_card(
         face_count,
         frame.civ_erasing_faces,
     );
+    let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
+    if interrupted {
+        record_interrupted_anchor(center_x, layout.top);
+    }
     let Some(card_font) = acquire_card_font() else {
         reset_warnings();
         return;
@@ -1668,12 +1808,9 @@ pub(super) unsafe fn draw_target_card(
         reset_warnings();
         return;
     }
-    let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
     if interrupted {
         clear_speed_warning();
         draw_interrupted_warning(center_x, layout.top);
-    } else {
-        clear_interrupted_warning();
     }
 }
 

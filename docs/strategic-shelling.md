@@ -286,7 +286,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   warm amber-gold (`#E89518`) arc on the outer chapter ring (radii 77–80 px
   inside the 160×160 watch gauge, so it does not overscan) and lights the
   minute track ticks (the 60 minute indices, radii 68–79 px) in `#E89518`
-  from the current minute hand to the shelling end, one tick per minute. Both overlays run from the current
+  from the current minute hand to the shelling end, one tick per minute.
+  When the estimate exceeds 60 minutes, the overlapping second pass (minute
+  61 onward) is drawn in a slightly lighter amber (`#F2A62E`) on arc and
+  ticks, clamped to one extra turn. Both overlays run from the current
   **minute hand** (`TIME_OF_DAY` fractional hour) clockwise, count in
   **minutes** (one full dial turn equals 60 minutes), update every rendered
   frame and clamp at one full turn. Like the native alert branch, the
@@ -305,6 +308,13 @@ part counts and HP; a template can lose parts and still show 100% HP.
   landing windows do not overlap, so A's visualization starts immediately and
   B follows as a separate event after its own landing. Close-range handoff
   remains an immediate per-barrage handoff.
+- **Interrupted warning linger:** when a barrage is interrupted, the blinking
+  red `ОБСТРЕЛ ПРЕРВАН` text is armed independently of the target card. If the
+  interruption proceeds into the tactical visualization/raid, the warning is
+  suspended across the level transition and restarts its blink for **2.5 s**
+  on the campaign map after returning; it uses the last target-card anchor or
+  the interrupted city's card position. Normal off-map exit or a clock jump
+  clears it.
   - Initial-split notes for follow-up work: reservations are session-only and
     not saved; active barrages for dead/merged escadras still finish their
     existing end handling while queued previews are pruned; changing a target

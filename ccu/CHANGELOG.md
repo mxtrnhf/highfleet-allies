@@ -1,3 +1,8 @@
+# 0.4.83
+
+- Watch artillery overlay: if the remaining shelling estimate exceeds 60 minutes, draw the overlapping minutes after the first full 60-minute turn (minute 61 onward) in a slightly lighter amber shade (`#F2A62E`) on both the arc and the minute ticks, so the second pass is visible instead of being clamped invisibly.
+- `ОБСТРЕЛ ПРЕРВАН` warning now persists after shelling visualization/raid returns to the map: it lingers for 2.5 s at the last target-card anchor (falling back to the interrupted city's card position) with the same red blinking cadence. The warning state survives the CCU raid transition and clears on normal off-map exit/reload.
+
 # 0.4.82
 
 - Move the watch artillery arc and minute-tick overlay to the outer chapter ring so the tick overlays cover the watch's actual minute marks: ticks at radii 68–79 px, arc at 77–80 px (watch gauge is 160x160, no overscan beyond radius 80). Use warm amber-gold `#E89518` for both overlays.

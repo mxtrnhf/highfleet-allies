@@ -84,16 +84,17 @@ const WATCH_ARC_ELEMENT_CENTER: usize = 0x964;
 const WATCH_ARC_RADIUS_OUTER: f32 = 80.0;
 const WATCH_ARC_RADIUS_INNER: f32 = 77.0;
 const WATCH_ARC_ANGULAR_STEP: f32 = 0.05;
-/// Warm amber-gold HUD overlay color (`#E89518`) for the arc and lit minute ticks.
+/// Warm amber-gold HUD overlay color (`#E89518`) for the first minute-track pass.
 const WATCH_ARC_COLOR: u32 = 0xffe8_9518;
 const WATCH_TICK_COLOR: u32 = 0xffe8_9518;
+/// Slightly lighter amber shade for minutes that overlap after the first 60-minute turn.
+const WATCH_OVERLAP_COLOR: u32 = 0xfff2_a62e;
 const WATCH_TICK_RADIUS_OUTER: f32 = 79.0;
 const WATCH_TICK_RADIUS_INNER: f32 = 68.0;
 const WATCH_TICK_HALF_ANGLE: f32 = 0.015;
 const WATCH_TICK_ANGULAR_STEP: f32 = 0.05;
 /// The artillery arc uses the minute hand, so one full dial turn is 60 minutes.
 const WATCH_ARC_FULL_TURN_MINUTES: f64 = 60.0;
-const WATCH_ARC_FULL_TURN: f32 = std::f32::consts::TAU;
 
 const ESCADRA_CLASS: u16 = 0x147;
 const LOCATION_CLASS: u16 = 0xc7;
@@ -612,6 +613,7 @@ pub(crate) fn configure(enabled: bool) {
     if !enabled {
         LAMP_ON.store(false, Relaxed);
         clear_watch_arc();
+        visual::clear_interrupted_warning();
     }
 }
 
@@ -998,25 +1000,26 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
     let current_minute = (time_of_day * 60.0).rem_euclid(60.0);
     let start_angle = watch_minute_angle(current_minute);
     let remaining_minutes = remaining_hours * WATCH_ARC_FULL_TURN_MINUTES;
-    let sweep = ((remaining_minutes / WATCH_ARC_FULL_TURN_MINUTES)
-        * f64::from(std::f32::consts::TAU))
-    .min(f64::from(WATCH_ARC_FULL_TURN)) as f32;
-    if !start_angle.is_finite() || !sweep.is_finite() || sweep <= 0.0 {
+    let base_minutes = remaining_minutes.min(WATCH_ARC_FULL_TURN_MINUTES);
+    let overlap_minutes =
+        (remaining_minutes - WATCH_ARC_FULL_TURN_MINUTES).clamp(0.0, WATCH_ARC_FULL_TURN_MINUTES);
+    let base_sweep =
+        ((base_minutes / WATCH_ARC_FULL_TURN_MINUTES) * f64::from(std::f32::consts::TAU)) as f32;
+    if !start_angle.is_finite() || !base_sweep.is_finite() || base_sweep <= 0.0 {
         return;
     }
-    let end_angle = start_angle + sweep;
     let draw: unsafe extern "win64" fn(usize, f32, f32, f32, f32, u32, f32, f32, f32, u8) =
         std::mem::transmute(DRAW_ARC_RING);
     let center = element + WATCH_ARC_ELEMENT_CENTER;
     set_map_hud_float(0.0);
-    // Light the minute-track ticks between the current minute hand and the shelling end
-    // (one tick per minute, up to the full 60-minute dial).
-    let remaining_minutes_f32 = remaining_minutes as f32;
+    // First pass: light the minute-track ticks between the current minute hand and the shelling
+    // end (one tick per minute, up to the full 60-minute dial).
+    let base_minutes_f32 = base_minutes as f32;
+    let base_full_turn = remaining_minutes >= WATCH_ARC_FULL_TURN_MINUTES;
     for minute in 0..60 {
         let tick_minute = minute as f32;
         let delta = (tick_minute - current_minute).rem_euclid(60.0);
-        let lit = remaining_minutes >= WATCH_ARC_FULL_TURN_MINUTES
-            || (delta > 0.0 && delta <= remaining_minutes_f32);
+        let lit = base_full_turn || (delta > 0.0 && delta <= base_minutes_f32);
         if !lit {
             continue;
         }
@@ -1039,13 +1042,54 @@ unsafe extern "C" fn on_clock_hr_render(element: usize) {
         WATCH_ARC_RADIUS_OUTER,
         WATCH_ARC_RADIUS_INNER,
         start_angle,
-        end_angle,
+        start_angle + base_sweep,
         WATCH_ARC_COLOR,
         WATCH_ARC_ANGULAR_STEP,
         1.0,
         1.0,
         1,
     );
+    // Minutes beyond the first hour overlap the same dial positions; draw that pass in a
+    // slightly lighter shade so the overlap is visible instead of silently clamping.
+    if overlap_minutes > 0.0 {
+        let overlap_f32 = overlap_minutes as f32;
+        let overlap_full_turn = overlap_minutes >= WATCH_ARC_FULL_TURN_MINUTES;
+        for minute in 0..60 {
+            let tick_minute = minute as f32;
+            let delta = (tick_minute - current_minute).rem_euclid(60.0);
+            let lit = overlap_full_turn || (delta > 0.0 && delta <= overlap_f32);
+            if !lit {
+                continue;
+            }
+            let angle = watch_minute_angle(tick_minute);
+            draw(
+                center,
+                WATCH_TICK_RADIUS_OUTER,
+                WATCH_TICK_RADIUS_INNER,
+                angle - WATCH_TICK_HALF_ANGLE,
+                angle + WATCH_TICK_HALF_ANGLE,
+                WATCH_OVERLAP_COLOR,
+                WATCH_TICK_ANGULAR_STEP,
+                1.0,
+                1.0,
+                1,
+            );
+        }
+        let overlap_sweep = ((overlap_minutes / WATCH_ARC_FULL_TURN_MINUTES)
+            * f64::from(std::f32::consts::TAU)) as f32;
+        draw(
+            center,
+            WATCH_ARC_RADIUS_OUTER,
+            WATCH_ARC_RADIUS_INNER,
+            start_angle,
+            start_angle + overlap_sweep,
+            WATCH_OVERLAP_COLOR,
+            WATCH_ARC_ANGULAR_STEP,
+            1.0,
+            1.0,
+            1,
+        );
+    }
     set_map_hud_float(1.0);
 }
 
@@ -1089,6 +1133,7 @@ unsafe extern "C" fn on_map_frame() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
+    visual::begin_map_frame();
     // Move the map-mode cockpit panels with the native shake simulation before the map scene
     // draws them later in this frame.
     crate::map_overlay::apply_panel_shake_at_render();
@@ -1268,6 +1313,10 @@ unsafe extern "C" fn on_map_frame() {
         let marker = firing_fleet_marker(fleet);
         visual::draw_with_clock_for(fleet, clock, marker);
     }
+    // Linger the interruption warning after the target card / visualization has gone.
+    if map_ready() {
+        visual::draw_lingering_interrupted_warning();
+    }
 }
 
 /// Runs after `ps_main` and the `MAPMODE_FLEET` re-draw, before that flush. Draws the lanyard in
@@ -1275,7 +1324,6 @@ unsafe extern "C" fn on_map_frame() {
 /// `on_map_frame`.
 unsafe extern "C" fn on_map_overlay_post() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
-        visual::clear_interrupted_warning();
         return;
     }
     lanyard::draw();
@@ -1774,6 +1822,7 @@ unsafe fn reset_when_off_map() {
     // active barrages are paused across that tactical scene and keep their reservations; only
     // untracked previews are discarded. Any other departure from the map clears all shelling state.
     if encounter::scene_active() {
+        visual::suspend_interrupted_warning_for_scene();
         if let Ok(mut menu) = MENU.try_lock() {
             menu.last_refresh = None;
             menu.last_control_click = None;
@@ -1785,6 +1834,7 @@ unsafe fn reset_when_off_map() {
         }
         return;
     }
+    visual::clear_interrupted_warning();
     if let Ok(mut menu) = MENU.try_lock() {
         menu.escadras.clear();
         menu.last_clock = None;
@@ -1803,6 +1853,7 @@ unsafe fn reset_all_state() {
         menu.last_control_click = None;
     }
     clear_watch_arc();
+    visual::clear_interrupted_warning();
     lanyard::reset();
     visual::clear_all();
 }
@@ -1813,6 +1864,7 @@ unsafe fn reset_after_clock_jump(menu: &mut Menu) {
     menu.last_refresh = None;
     menu.last_control_click = None;
     clear_watch_arc();
+    visual::clear_interrupted_warning();
     lanyard::reset();
     visual::clear_all();
 }
@@ -2522,6 +2574,9 @@ pub(crate) unsafe fn tick() {
     }
     crate::objective_text::clear_of_hud();
     let active = map_ready();
+    if active {
+        visual::resume_interrupted_warning_on_map(Instant::now());
+    }
     refresh_lamp(active);
     // The lanyard's rope physics and pull gesture run every frame, before the 200 ms preview
     // refresh throttle below.
@@ -2597,6 +2652,13 @@ pub(crate) unsafe fn tick() {
     } else {
         clear_watch_arc();
     }
+    let interrupted_landing = menu.escadras.values().any(|state| {
+        state
+            .barrage
+            .as_ref()
+            .is_some_and(|barrage| barrage.aborted)
+    });
+    visual::prune_interrupted_warning(wall_now, interrupted_landing);
     let fleet_identity = view.fleet.as_ref().map(|fleet| fleet.identity);
     let reserved_others = fleet_identity.map(|fleet| menu.reserved_excluding(fleet));
     let total_reserved = menu.total_reserved();
@@ -2922,6 +2984,7 @@ unsafe fn start_preview_barrage(
 /// # Safety
 /// Call on the game thread with the live campaign clock and a live escadra barrage.
 unsafe fn interrupt_barrage(state: &mut EscadraState, clock: f64, reason: &str) -> bool {
+    let target_city = state.target_city;
     let Some(barrage) = state.barrage.as_mut() else {
         return false;
     };
@@ -2943,7 +3006,9 @@ unsafe fn interrupt_barrage(state: &mut EscadraState, clock: f64, reason: &str) 
         .spent_rounds
         .min(u32::try_from(barrage.shots.len()).unwrap_or(u32::MAX))
         .min(total_rounds);
-    state.interrupted_at = Some(Instant::now());
+    let interrupted_at = Instant::now();
+    state.interrupted_at = Some(interrupted_at);
+    visual::arm_interrupted_warning(target_city, interrupted_at);
     if launched == 0 {
         log::info!("CCU: barrage interrupted ({reason}) before any round launched");
         state.barrage = None;
