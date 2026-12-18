@@ -122,6 +122,16 @@ const VOICE_ALERT_CHANCE_PERCENT: u32 = 70;
 /// starts, so the blast transient clears before the transmission emerges.
 const VOICE_ALERT_DELAY_MIN_SECONDS: f64 = 0.08;
 const VOICE_ALERT_DELAY_RANGE_SECONDS: f64 = 0.14;
+/// Chance (percent) per probe that a mid-barrage enemy radio line starts. The
+/// line is timed to be cut off mid-sentence by an incoming explosion.
+const MID_VOICE_CHANCE_PERCENT: u32 = 55;
+const MID_VOICE_COOLDOWN_MIN_SECONDS: f64 = 2.5;
+const MID_VOICE_COOLDOWN_RANGE_SECONDS: f64 = 2.5;
+/// Only target cosmetic flights with enough remaining flight time to hear a
+/// partial line before their landing.
+const MID_VOICE_MIN_REMAINING_SECONDS: f64 = 0.55;
+const MID_VOICE_LEAD_MIN_SECONDS: f64 = 0.45;
+const MID_VOICE_LEAD_RANGE_SECONDS: f64 = 0.45;
 const AFTERMATH_SECONDS: f64 = 1.8;
 // Tactical raid tracer descent. A shell cannot exceed the Box2D per-step translation clamp
 // (2.0 m per 0.02 s step = 100 m/s = 2000 world units/s, `b2Island_Solve` 0x140323be0), so both
@@ -217,8 +227,9 @@ enum Cadence {
 struct VoiceAlert {
     variant: usize,
     play_at: f64,
-    close_at: f64,
+    end_at: f64,
     started: bool,
+    cut_off: bool,
 }
 
 struct Raid {
@@ -279,6 +290,8 @@ struct Raid {
     background_burst_left: u32,
     /// Pending late enemy-radio warning voice line for this raid.
     voice_alert: Option<VoiceAlert>,
+    /// Next time to probe for a mid-barrage voice line cut off by a shell.
+    next_mid_voice_at: f64,
 }
 
 #[derive(Clone, Copy)]
@@ -836,6 +849,7 @@ unsafe extern "C" fn after_setup() -> u8 {
     }
     let defender_count = shells.len();
     let random = volume.seed.rotate_right(23).max(1);
+    let first_mid_voice_at = now + 2.5 + (random % 2500) as f64 / 1000.0;
     *state = State::Active(Box::new(Raid {
         incoming_direction: if volume.incoming_direction < 0.0 {
             -1.0
@@ -880,6 +894,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         next_background_at: f64::INFINITY,
         background_burst_left: 0,
         voice_alert: None,
+        next_mid_voice_at: first_mid_voice_at,
     }));
     // Every raid reports its own end condition from its first tick.
     RAID_DIAG_AT.store(now.to_bits(), Ordering::Relaxed);
@@ -1222,15 +1237,20 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     raid.time = now;
     let mut voice_start = None;
     let mut voice_close = false;
+    let mut voice_cut = false;
     if let Some(alert) = raid.voice_alert.as_mut() {
         if !alert.started && now >= alert.play_at {
             alert.started = true;
             voice_start = Some(alert.variant);
-        } else if alert.started && now >= alert.close_at {
-            voice_close = true;
+        } else if alert.started && now >= alert.end_at {
+            if alert.cut_off {
+                voice_cut = true;
+            } else {
+                voice_close = true;
+            }
         }
     }
-    if voice_close {
+    if voice_close || voice_cut {
         raid.voice_alert = None;
     }
     if raid.airborne {
@@ -1241,6 +1261,9 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         if let Some(variant) = voice_start {
             // SAFETY: the native raid scene is live on its game thread.
             sound::shelling_voice_alert(variant);
+        }
+        if voice_cut {
+            sound::cut_off_shelling_voice_alert();
         }
         if voice_close {
             sound::shelling_voice_alert_close();
@@ -1300,6 +1323,52 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     if now >= raid.next_at && raid.flights.len() < MAX_IN_FLIGHT {
         whistle_depth = schedule_round(raid, now);
     }
+    if raid.voice_alert.is_none() && now >= raid.next_mid_voice_at {
+        let mut candidates = 0usize;
+        for flight in &raid.flights {
+            if !flight.opening && flight.lands_at >= now + MID_VOICE_MIN_REMAINING_SECONDS {
+                candidates += 1;
+            }
+        }
+        if candidates > 0 && (raid.roll() % 100) < MID_VOICE_CHANCE_PERCENT {
+            let pick_index = raid.roll() as usize % candidates;
+            let mut seen = 0usize;
+            let mut landing = None;
+            for flight in &raid.flights {
+                if !flight.opening && flight.lands_at >= now + MID_VOICE_MIN_REMAINING_SECONDS {
+                    if seen == pick_index {
+                        landing = Some(flight.lands_at);
+                        break;
+                    }
+                    seen += 1;
+                }
+            }
+            if let Some(lands_at) = landing {
+                let variant = raid.roll() as usize % sound::VOICE_ALERT_VARIANTS;
+                let lead =
+                    MID_VOICE_LEAD_MIN_SECONDS + raid.sample() * MID_VOICE_LEAD_RANGE_SECONDS;
+                let play_at = (lands_at - lead).max(now + 0.05);
+                raid.voice_alert = Some(VoiceAlert {
+                    variant,
+                    play_at,
+                    end_at: lands_at,
+                    started: false,
+                    cut_off: true,
+                });
+                raid.next_mid_voice_at = lands_at
+                    + MID_VOICE_COOLDOWN_MIN_SECONDS
+                    + raid.sample() * MID_VOICE_COOLDOWN_RANGE_SECONDS;
+            } else {
+                raid.next_mid_voice_at = now + 0.5;
+            }
+        } else if candidates == 0 {
+            raid.next_mid_voice_at = now + 0.5;
+        } else {
+            raid.next_mid_voice_at = now
+                + MID_VOICE_COOLDOWN_MIN_SECONDS
+                + raid.sample() * MID_VOICE_COOLDOWN_RANGE_SECONDS;
+        }
+    }
     if raid.real_shells_left() == 0
         && raid.ground_left == 0
         && raid.flights.is_empty()
@@ -1315,12 +1384,13 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         let variant = raid.roll() as usize % sound::VOICE_ALERT_VARIANTS;
         let play_at =
             now + VOICE_ALERT_DELAY_MIN_SECONDS + raid.sample() * VOICE_ALERT_DELAY_RANGE_SECONDS;
-        let close_at = play_at + sound::voice_alert_seconds(variant);
+        let end_at = play_at + sound::voice_alert_seconds(variant);
         raid.voice_alert = Some(VoiceAlert {
             variant,
             play_at,
-            close_at,
+            end_at,
             started: false,
+            cut_off: false,
         });
     }
     for flight in landed.iter().flatten() {
@@ -1331,8 +1401,13 @@ unsafe fn barrage_tick(now: f64) -> u8 {
 
     if let Some(variant) = voice_start {
         // SAFETY: the native raid scene is live on its game thread; this is the
-        // late enemy radio transmission scheduled after the leading round.
+        // late enemy radio transmission.
         sound::shelling_voice_alert(variant);
+    }
+    if voice_cut {
+        // The target shell is landing this tick; cut the radio line abruptly
+        // under the explosion instead of letting it finish.
+        sound::cut_off_shelling_voice_alert();
     }
     if voice_close {
         // SAFETY: the native raid scene is live on its game thread.

@@ -1,12 +1,16 @@
 //! Campaign shelling and tactical barrage sounds.
 
-use crate::native_sound::{localized_radio_name, play_sfx, play_sfx_silent};
+use crate::native_sound::{
+    localized_radio_name, play_sfx, play_sfx_silent, play_sfx_silent_with_status,
+};
 use crate::shelling::Depth;
 use crate::time::pick;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Strategic shelling barrage, separate from radio chatter so it can be silenced alone.
 static SHELLING_SOUNDS: AtomicBool = AtomicBool::new(false);
+/// Volume multiplier for the active enemy-radio voice line; zero cuts it off.
+static VOICE_ALERT_STATUS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
 /// The four stock `Media/Snd/shell_out_big_far_*` samples.
 const SND_SHELL: [&[u8]; 4] = [
@@ -177,11 +181,16 @@ pub(crate) unsafe fn shelling_voice_alert(variant: usize) {
     let name = SND_VOICE_ALERT[variant % VOICE_ALERT_VARIANTS].0;
     let volume = VOICE_ALERT_VOLUME_BASE + pick(9) as f32 * (VOICE_ALERT_VOLUME_RANGE / 8.0);
     let pitch = VOICE_ALERT_PITCH_BASE + pick(11) as f32 * (VOICE_ALERT_PITCH_RANGE / 10.0);
-    let result = play_sfx_silent(name, volume, pitch);
+    let result = play_sfx_silent_with_status(name, volume, pitch, &VOICE_ALERT_STATUS);
     log::info!(
         "sound (shelling alert voice) {} v{variant} vol={volume:.0} pitch={pitch:.2} -> {result}",
         String::from_utf8_lossy(&name[..name.len() - 1])
     );
+}
+
+/// Silences the active alert-voice line immediately, as when an explosion cuts it off.
+pub(crate) fn cut_off_shelling_voice_alert() {
+    VOICE_ALERT_STATUS.store(0, Ordering::Relaxed);
 }
 
 /// Closes the alert-voice channel with the stock intercom click after the line ends.

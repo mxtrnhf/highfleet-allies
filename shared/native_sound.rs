@@ -77,13 +77,27 @@ pub unsafe fn play_sfx(name: &[u8], volume: f32, what: &str) {
 /// Call on the game thread after [`verify`] accepts the supported image, with a live GUI
 /// root and a NUL-terminated resource name.
 pub unsafe fn play_sfx_silent(name: &[u8], volume: f32, pitch: f32) -> f32 {
+    let slot_index = SFX_NEXT.fetch_add(1, Ordering::Relaxed) as usize % SFX_STATUS.len();
+    play_sfx_silent_with_status(name, volume, pitch, &SFX_STATUS[slot_index])
+}
+
+/// Plays one sound whose volume multiplier is controlled through `status`; writing
+/// `0.0` into `status` cuts the sound off immediately on the native updater.
+///
+/// # Safety
+/// Call on the game thread after [`verify`] accepts the supported image, with a live GUI
+/// root and a NUL-terminated resource name. `status` must outlive the sound.
+pub unsafe fn play_sfx_silent_with_status(
+    name: &[u8],
+    volume: f32,
+    pitch: f32,
+    status: &AtomicU32,
+) -> f32 {
     let node: usize = read(GUI_ROOT);
     if node == 0 {
         return -1.0;
     }
-    let slot_index = SFX_NEXT.fetch_add(1, Ordering::Relaxed) as usize % SFX_STATUS.len();
-    let slot = &SFX_STATUS[slot_index];
-    slot.store(UNIT_VOLUME_BITS, Ordering::Relaxed);
+    status.store(UNIT_VOLUME_BITS, Ordering::Relaxed);
     let play: PlaySfxFn = std::mem::transmute(PLAY_SFX);
     play(
         SFX_KIND_STOCK,
@@ -91,7 +105,7 @@ pub unsafe fn play_sfx_silent(name: &[u8], volume: f32, pitch: f32) -> f32 {
         node,
         volume,
         pitch,
-        slot.as_ptr() as *mut f32,
+        status.as_ptr() as *mut f32,
         0,
         0,
         0,

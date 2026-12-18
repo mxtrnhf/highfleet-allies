@@ -1,3 +1,7 @@
+# 0.4.91
+
+- Add mid-barrage enemy radio voice alerts: 55% chance per 2.5–5 s probe, scheduled 0.45–0.90 s before an upcoming cosmetic shell lands, and abruptly cut off mid-sentence at that landing via a zeroed native volume multiplier so the explosion swallows the tail.
+
 # 0.4.90
 
 - Rework the leading-round alert voice into a distant late enemy radio warning: 70% chance, a short 0.08-0.22 s delay after the blast, lower/randomized volume and pitch, an `alarm_radio` squelch opening the channel, and an `intercom_out` click closing it when the chosen line ends.
