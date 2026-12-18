@@ -1,3 +1,9 @@
+# 0.6.11
+
+- Grow the Settings panel only vertically so its right edge stays at the stock position and no
+  longer overlaps the title corner, and shift the options-screen quote/version block down to clear
+  the taller panel.
+
 # 0.6.10
 
 - Anchor the enlarged Settings panel to its stock top-left corner so the `TITLE_BACK` X button stays

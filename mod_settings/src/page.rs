@@ -101,15 +101,17 @@ const PAGE_COLUMN_X: f32 = 100.0;
 const PAGE_TOP_Y: f32 = 64.0;
 const PAGE_ROW_PITCH: f32 = 60.0;
 const ITEM_FONT_SCALE: f32 = 0.92;
-const PANEL_SCALE: f32 = 1.06;
-/// `title_empty_menue` atlas hotspot (208x202); scaling around it lets us keep the
-/// panel's top-left corner anchored to the stock `TITLE_BACK` X button.
-const PANEL_HOTSPOT_X: f32 = 208.0;
+const PANEL_SCALE_Y: f32 = 1.06;
+/// `title_empty_menue` atlas hotspot Y; scaling vertically around it lets us keep
+/// the panel's top edge anchored to the stock `TITLE_BACK` X button.
 const PANEL_HOTSPOT_Y: f32 = 202.0;
+/// `Gui_BootTitlePass` quote (`title_osip`) Y offset when the options screen is
+/// active (stock 0x19e = 414) and the version label offset (`0x1bd = 445`).
+const QUOTE_OFFSET_PATCH: usize = 0x1_402a_2d2b;
+const QUOTE_VERSION_OFFSET_PATCH: usize = 0x1_402a_2e89;
+const QUOTE_OFFSET_DELTA: i32 = 32;
 const SPRITES_BEGIN: usize = 0x8c0;
-const SPRITE_POS_X: usize = 0x58;
 const SPRITE_POS_Y: usize = 0x5c;
-const SPRITE_SCALE_X: usize = 0x68;
 const SPRITE_SCALE_Y: usize = 0x6c;
 /// Stock TITLE_CONTROLS baseline (x=-115, y=330); used only to sanity-check the
 /// cloned geometry before touching the live button.
@@ -267,6 +269,20 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     session
         .detour_trampoline(SET_OPTIONS_HOOK, SET_OPTIONS_REPLAY.len(), hook)
         .map_err(|error| error.to_string())?;
+    // `Gui_BootTitlePass` positions the title quote from these immediates each
+    // frame; move it further down in options so the taller panel clears it.
+    session
+        .overwrite(
+            QUOTE_OFFSET_PATCH,
+            &((0x19e + QUOTE_OFFSET_DELTA) as u32).to_le_bytes(),
+        )
+        .map_err(|error| error.to_string())?;
+    session
+        .overwrite(
+            QUOTE_VERSION_OFFSET_PATCH,
+            &((0x1bd + QUOTE_OFFSET_DELTA) as u32).to_le_bytes(),
+        )
+        .map_err(|error| error.to_string())?;
 
     let mut title_hook = Trampoline::new();
     title_hook.absolute_call(TITLE_MENU_OVERLAY as *const ());
@@ -334,23 +350,13 @@ unsafe fn enlarge_settings_panel(scan: &gui::GuiScan) {
     if !hf_mod_support::native::plausible(sprite) {
         return;
     }
-    let pos_x: f32 = read(sprite + SPRITE_POS_X);
     let pos_y: f32 = read(sprite + SPRITE_POS_Y);
-    let scale_x: f32 = read(sprite + SPRITE_SCALE_X);
     let scale_y: f32 = read(sprite + SPRITE_SCALE_Y);
-    if ![pos_x, pos_y, scale_x, scale_y]
-        .iter()
-        .all(|value| value.is_finite())
-    {
+    if ![pos_y, scale_y].iter().all(|value| value.is_finite()) {
         return;
     }
-    let grow = PANEL_SCALE - 1.0;
-    write(sprite + SPRITE_SCALE_X, scale_x * PANEL_SCALE);
-    write(sprite + SPRITE_SCALE_Y, scale_y * PANEL_SCALE);
-    write(
-        sprite + SPRITE_POS_X,
-        pos_x + PANEL_HOTSPOT_X * scale_x * grow,
-    );
+    let grow = PANEL_SCALE_Y - 1.0;
+    write(sprite + SPRITE_SCALE_Y, scale_y * PANEL_SCALE_Y);
     write(
         sprite + SPRITE_POS_Y,
         pos_y + PANEL_HOTSPOT_Y * scale_y * grow,
