@@ -1,3 +1,7 @@
+# 0.5.1
+
+- Set final scene wind volume to 28.
+
 # 0.5.0
 
 - Lower scene wind volume from 18 to 8.
