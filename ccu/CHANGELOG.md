@@ -1,3 +1,7 @@
+# 0.4.79
+
+- Guard the watch artillery arc render hook to the live campaign map (`CAMPAIGN_MAP != 0`) so a stale cached arc can never draw if another screen renders a `MAPMODE_CLOCK_HR` element during a scene transition.
+
 # 0.4.78
 
 - Add a per-escadra artillery-time arc to the strategic-map watch using the native watch/alarm ring path: the `MAPMODE_CLOCK_HR` render branch gets a thin curved lime (`0xFFA8FC00`) stroke inside the watch annulus from the current hour hand to the selected escadra's active barrage landing end. The sweep follows campaign time in real time, clamps at one 12-hour dial turn, follows the selected escadra, and covers both an active barrage and a queued preview with a selected city and rounds. It clears when that escadra has no active barrage/queued plan or has finished landing.

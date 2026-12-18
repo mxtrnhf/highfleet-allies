@@ -947,7 +947,7 @@ unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
 /// lime arc from the current hour hand to the selected escadra's shelling end time, inside the
 /// same watch-face annulus as the native red alert sector (radii <= 60, no overscan past the dial).
 unsafe extern "C" fn on_clock_hr_render(element: usize) {
-    if !ENABLED.load(Relaxed) || !WATCH_ARC_ACTIVE.load(Relaxed) {
+    if !ENABLED.load(Relaxed) || !WATCH_ARC_ACTIVE.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
     if !plausible(element)
