@@ -1,3 +1,7 @@
+# 0.4.90
+
+- Rework the leading-round alert voice into a distant late enemy radio warning: 70% chance, a short 0.08-0.22 s delay after the blast, lower/randomized volume and pitch, an `alarm_radio` squelch opening the channel, and an `intercom_out` click closing it when the chosen line ends.
+
 # 0.4.89
 
 - Add `incoming_whistle_2..4.ogg` to the game install and release media, and randomly pick one of the four whistle variants; each variant's cue length drives the warning round and sampled-shell landing timing.

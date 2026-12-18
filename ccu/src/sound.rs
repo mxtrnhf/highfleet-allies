@@ -27,15 +27,26 @@ const SND_INCOMING_WHISTLES: [(&[u8], f64); 4] = [
     (b"Media\\Snd\\ARTILLERY\\incoming_whistle_4.ogg\0", 1.71),
 ];
 pub(crate) const INCOMING_WHISTLE_VARIANTS: usize = SND_INCOMING_WHISTLES.len();
-/// Stock `Media/Snd/voice_alert_0x.ogg` lines, played by loose file path.
-const SND_VOICE_ALERT: [&[u8]; 5] = [
-    b"Media\\Snd\\voice_alert_01.ogg\0",
-    b"Media\\Snd\\voice_alert_02.ogg\0",
-    b"Media\\Snd\\voice_alert_03.ogg\0",
-    b"Media\\Snd\\voice_alert_04.ogg\0",
-    b"Media\\Snd\\voice_alert_05.ogg\0",
+/// Stock `Media/Snd/voice_alert_0x.ogg` lines and their lengths in seconds,
+/// played by loose file path.
+const SND_VOICE_ALERT: [(&[u8], f64); 5] = [
+    (b"Media\\Snd\\voice_alert_01.ogg\0", 1.41),
+    (b"Media\\Snd\\voice_alert_02.ogg\0", 1.20),
+    (b"Media\\Snd\\voice_alert_03.ogg\0", 1.61),
+    (b"Media\\Snd\\voice_alert_04.ogg\0", 1.53),
+    (b"Media\\Snd\\voice_alert_05.ogg\0", 1.47),
 ];
-const VOICE_ALERT_VOLUME: f32 = 60.0;
+pub(crate) const VOICE_ALERT_VARIANTS: usize = SND_VOICE_ALERT.len();
+/// Enemy radio traffic sits under the barrage: quiet, slightly dark-pitched,
+/// framed by squelch/intercom clicks so it reads as a distant transmission.
+const VOICE_ALERT_VOLUME_BASE: f32 = 32.0;
+const VOICE_ALERT_VOLUME_RANGE: f32 = 8.0;
+const VOICE_ALERT_PITCH_BASE: f32 = 0.89;
+const VOICE_ALERT_PITCH_RANGE: f32 = 0.05;
+const SND_RADIO_SQUELCH: &[u8] = b"alarm_radio\0";
+const RADIO_SQUELCH_VOLUME: f32 = 24.0;
+const RADIO_SQUELCH_PITCH: f32 = 0.86;
+const VOICE_ALERT_CLOSE_VOLUME: f32 = 22.0;
 const SND_SHELL_RUMBLE: [&[u8]; 4] = [
     b"explosion_big_far_01\0",
     b"explosion_big_far_02\0",
@@ -149,14 +160,34 @@ pub(crate) unsafe fn shelling_incoming_whistle(variant: usize, volume: f32) {
     }
 }
 
-/// Plays one random stock alert voice line right after the leading round lands.
-pub(crate) unsafe fn shelling_voice_alert() {
+/// Length of one alert voice variant, in seconds.
+pub(crate) fn voice_alert_seconds(variant: usize) -> f64 {
+    SND_VOICE_ALERT[variant % VOICE_ALERT_VARIANTS].1
+}
+
+/// Plays one alert voice line as a distant enemy radio transmission: a quiet
+/// squelch burst opens the channel, then the line plays darkened and quiet,
+/// with an intercom click closing it when [`shelling_voice_alert_close`] runs
+/// at the line's tail.
+pub(crate) unsafe fn shelling_voice_alert(variant: usize) {
+    if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
+        return;
+    }
+    let _ = play_sfx_silent(SND_RADIO_SQUELCH, RADIO_SQUELCH_VOLUME, RADIO_SQUELCH_PITCH);
+    let name = SND_VOICE_ALERT[variant % VOICE_ALERT_VARIANTS].0;
+    let volume = VOICE_ALERT_VOLUME_BASE + pick(9) as f32 * (VOICE_ALERT_VOLUME_RANGE / 8.0);
+    let pitch = VOICE_ALERT_PITCH_BASE + pick(11) as f32 * (VOICE_ALERT_PITCH_RANGE / 10.0);
+    let result = play_sfx_silent(name, volume, pitch);
+    log::info!(
+        "sound (shelling alert voice) {} v{variant} vol={volume:.0} pitch={pitch:.2} -> {result}",
+        String::from_utf8_lossy(&name[..name.len() - 1])
+    );
+}
+
+/// Closes the alert-voice channel with the stock intercom click after the line ends.
+pub(crate) unsafe fn shelling_voice_alert_close() {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
-        play_sfx(
-            SND_VOICE_ALERT[pick(SND_VOICE_ALERT.len())],
-            VOICE_ALERT_VOLUME,
-            "shelling alert voice",
-        );
+        let _ = play_sfx_silent(SND_INTERCOM_OUT, VOICE_ALERT_CLOSE_VOLUME, 0.9);
     }
 }
 

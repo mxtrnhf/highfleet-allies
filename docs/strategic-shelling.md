@@ -187,9 +187,11 @@ counts ground bursts near the ships. The barrage opens with a few wide ranging r
 begin. Before the first ranging cluster, one warning round uses the
 same descent as every other cosmetic shell. It waits above the viewport while a
 randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
-that cue ends. Right after the opening round lands, a random stock
-`Media/Snd/voice_alert_01..05.ogg` voice line plays (100% chance for now). That
-opening blast is visibly larger and uses a heavier three-layer bass impact.
+that cue ends. With a 70% chance, shortly after the opening round lands a
+random stock `Media/Snd/voice_alert_01..05.ogg` line plays as a distant enemy
+radio transmission: quieter and lower-pitched, opened by a quiet `alarm_radio`
+squelch and closed by an `intercom_out` click after the line's actual length.
+That opening blast is visibly larger and uses a heavier three-layer bass impact.
 The ordinary barrage then resumes. Every 10th scheduled shell also carries a
 randomly chosen incoming-whistle variant. Ground bursts use four
 faked depth bands: far rounds search up to about 2.4 hull widths for a higher

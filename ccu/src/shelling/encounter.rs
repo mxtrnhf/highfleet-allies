@@ -115,8 +115,13 @@ const WARNING_IMPACT_LEAD_SECONDS: f64 = 0.5;
 /// descent stays at the normal speed; the cue runs for its variant's full
 /// length and the shell enters the viewport for the final stretch.
 const WHISTLE_EVERY_NTH_SHELL: u32 = 10;
-/// Chance (percent) that the leading round's landing triggers a voice alert.
-const VOICE_ALERT_CHANCE_PERCENT: u32 = 100;
+/// Chance (percent) that the leading round's landing triggers the late enemy
+/// radio warning.
+const VOICE_ALERT_CHANCE_PERCENT: u32 = 70;
+/// Random delay after the leading round lands before the distant radio line
+/// starts, so the blast transient clears before the transmission emerges.
+const VOICE_ALERT_DELAY_MIN_SECONDS: f64 = 0.08;
+const VOICE_ALERT_DELAY_RANGE_SECONDS: f64 = 0.14;
 const AFTERMATH_SECONDS: f64 = 1.8;
 // Tactical raid tracer descent. A shell cannot exceed the Box2D per-step translation clamp
 // (2.0 m per 0.02 s step = 100 m/s = 2000 world units/s, `b2Island_Solve` 0x140323be0), so both
@@ -208,6 +213,14 @@ enum Cadence {
     Salvo { left: u8, beat: f64, size: u8 },
 }
 
+#[derive(Clone, Copy)]
+struct VoiceAlert {
+    variant: usize,
+    play_at: f64,
+    close_at: f64,
+    started: bool,
+}
+
 struct Raid {
     incoming_direction: f32,
     /// The barrage this raid replays, kept for the calculated damage of the ships it never staged.
@@ -264,6 +277,8 @@ struct Raid {
     background: Vec<presentation::BackgroundShell>,
     next_background_at: f64,
     background_burst_left: u32,
+    /// Pending late enemy-radio warning voice line for this raid.
+    voice_alert: Option<VoiceAlert>,
 }
 
 #[derive(Clone, Copy)]
@@ -864,6 +879,7 @@ unsafe extern "C" fn after_setup() -> u8 {
         background: Vec::new(),
         next_background_at: f64::INFINITY,
         background_burst_left: 0,
+        voice_alert: None,
     }));
     // Every raid reports its own end condition from its first tick.
     RAID_DIAG_AT.store(now.to_bits(), Ordering::Relaxed);
@@ -1204,11 +1220,31 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         return 0;
     };
     raid.time = now;
+    let mut voice_start = None;
+    let mut voice_close = false;
+    if let Some(alert) = raid.voice_alert.as_mut() {
+        if !alert.started && now >= alert.play_at {
+            alert.started = true;
+            voice_start = Some(alert.variant);
+        } else if alert.started && now >= alert.close_at {
+            voice_close = true;
+        }
+    }
+    if voice_close {
+        raid.voice_alert = None;
+    }
     if raid.airborne {
         airborne::tick(now);
         tick_background_shells(raid, now);
     }
     if let Some(finish) = raid.finish_at {
+        if let Some(variant) = voice_start {
+            // SAFETY: the native raid scene is live on its game thread.
+            sound::shelling_voice_alert(variant);
+        }
+        if voice_close {
+            sound::shelling_voice_alert_close();
+        }
         return u8::from(now < finish);
     }
     let play_wind = !raid.opening_started;
@@ -1275,13 +1311,33 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     }
     let intensity = raid.intensity;
     let opening_landed = landed.iter().flatten().any(|flight| flight.opening);
-    let alert_voice = opening_landed && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT;
+    if opening_landed && (raid.roll() % 100) < VOICE_ALERT_CHANCE_PERCENT {
+        let variant = raid.roll() as usize % sound::VOICE_ALERT_VARIANTS;
+        let play_at =
+            now + VOICE_ALERT_DELAY_MIN_SECONDS + raid.sample() * VOICE_ALERT_DELAY_RANGE_SECONDS;
+        let close_at = play_at + sound::voice_alert_seconds(variant);
+        raid.voice_alert = Some(VoiceAlert {
+            variant,
+            play_at,
+            close_at,
+            started: false,
+        });
+    }
     for flight in landed.iter().flatten() {
         raid.ground_impacts += 1;
         raid.near_misses += u32::from(flight.near_miss);
     }
     drop(state);
 
+    if let Some(variant) = voice_start {
+        // SAFETY: the native raid scene is live on its game thread; this is the
+        // late enemy radio transmission scheduled after the leading round.
+        sound::shelling_voice_alert(variant);
+    }
+    if voice_close {
+        // SAFETY: the native raid scene is live on its game thread.
+        sound::shelling_voice_alert_close();
+    }
     if let Some(variant) = warning_whistle {
         // SAFETY: the native raid scene is live on its game thread. Sound uses the GUI
         // root; the whistle is timed to the warning round's flight so both end together.
@@ -1306,11 +1362,6 @@ unsafe fn barrage_tick(now: f64) -> u8 {
                 flight.depth,
             );
         }
-    }
-    if alert_voice {
-        // SAFETY: the native raid scene is live on its game thread; the leading
-        // round has just landed and the voice line follows its impact.
-        sound::shelling_voice_alert();
     }
     1
 }
