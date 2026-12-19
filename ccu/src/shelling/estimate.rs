@@ -18,12 +18,15 @@
 //! `1` without a usable radar picture, `1.25` when the firing fleet's FCR has the target in the
 //! matching domain. `M` divides the dispersion, so a tighter radar picture raises the hit chance.
 //! Each round records its own launch-time `D`, `V` and `M` (plus the target's airborne state),
-//! so movement and radar-mode changes after the order only affect rounds launched later. The
-//! exponential uses the equal-area disk approximation for a `W x H` rectangle, which matches the
-//! exact 2D Gaussian integral in the small-p regime. For the 120 m x 80 m reference hull with
-//! FCR off, a stationary barrage takes about 8.7 shells per 100 rounds at 50 km, 2.4 at 100 km
-//! and 66.9 at 5 km; at 50 km the rate falls to 5.1 at 50 km/h and 2.3 at 100 km/h. With FCR on
-//! at 50 km stationary it rises to 13.2.
+//! so movement and radar-mode changes after the order only affect rounds launched later. An
+//! airborne target multiplies the dispersion by `k_air = 2.5` (binary state: landed vs airborne,
+//! refreshed on in-flight rounds until their impact clock). The exponential uses the equal-area
+//! disk approximation for a `W x H` rectangle, which matches the exact 2D Gaussian integral in
+//! the small-p regime. For the 120 m x 80 m reference hull with FCR off, a stationary landed
+//! barrage takes about 8.7 shells per 100 rounds at 50 km, 2.4 at 100 km and 66.9 at 5 km; at
+//! 50 km the rate falls to 5.1 at 50 km/h and 2.3 at 100 km/h. With FCR on at 50 km stationary it
+//! rises to 13.2. The airborne multiplier cuts those landed rates to about 1.4 at 50 km, 0.4 at
+//! 100 km and 16.2 at 5 km.
 
 const MAX_RANGE_KM: f32 = 100.0;
 /// Point-blank gun and barrel dispersion in metres.
@@ -38,6 +41,8 @@ const MAX_SPEED_KMH: f64 = 100.0;
 /// a usable radar picture, `1.25` with it; the multiplier divides sigma. This is a balance value,
 /// not a measured radar improvement.
 pub(super) const RADAR_HIT_MULTIPLIER: f64 = 1.25;
+/// Airborne-target dispersion multiplier: binary landed vs airborne, applied to sigma.
+const AIRBORNE_SIGMA_MULTIPLIER: f64 = 2.5;
 /// World units per metre for hull sizes. The game never shows a length in metres; 1 unit ≈ 1 m is
 /// the scale that makes world gravity (9.82 u/s²) and the ships' airspeeds physical.
 pub(super) const METRES_PER_WORLD_UNIT: f32 = 1.0;
@@ -145,6 +150,7 @@ impl RoundShot {
             footprint,
             self.hit_multiplier,
             self.speed_kmh,
+            self.target_airborne,
         )
     }
 }
@@ -156,6 +162,7 @@ pub(super) fn round_hit_chance(
     footprint: Footprint,
     hit_multiplier: f64,
     speed_kmh: f64,
+    target_airborne: bool,
 ) -> f64 {
     if !distance_km.is_finite()
         || !hit_multiplier.is_finite()
@@ -170,11 +177,17 @@ pub(super) fn round_hit_chance(
     }
     let distance = f64::from(distance_km).clamp(MIN_DISTANCE_KM, f64::from(MAX_RANGE_KM));
     let speed = speed_kmh.clamp(MIN_SPEED_KMH, MAX_SPEED_KMH);
-    let sigma = (SIGMA_BASE_M.powi(2)
+    let dispersion = (SIGMA_BASE_M.powi(2)
         + (SIGMA_PER_KM * distance).powi(2)
         + (SIGMA_PER_KMH * speed).powi(2))
     .sqrt()
         / hit_multiplier;
+    let sigma = dispersion
+        * if target_airborne {
+            AIRBORNE_SIGMA_MULTIPLIER
+        } else {
+            1.0
+        };
     let exponent = -area / (2.0 * std::f64::consts::PI * sigma * sigma);
     (1.0 - exponent.exp()).clamp(0.0, 1.0)
 }
@@ -185,6 +198,7 @@ pub(super) fn estimate(
     rounds: u32,
     hit_multiplier: f64,
     speed_kmh: f64,
+    target_airborne: bool,
 ) -> Option<Estimate> {
     if !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
         return None;
@@ -196,8 +210,13 @@ pub(super) fn estimate(
             range_km,
         });
     }
-    let round_chance =
-        round_hit_chance(distance_km, REFERENCE_FOOTPRINT, hit_multiplier, speed_kmh);
+    let round_chance = round_hit_chance(
+        distance_km,
+        REFERENCE_FOOTPRINT,
+        hit_multiplier,
+        speed_kmh,
+        target_airborne,
+    );
     // Independent rounds: the chance of at least one hit rises with volume while
     // the expected number of hits is the quantity the raid consumes.
     let any_hit = 1.0 - (1.0 - round_chance).powi(i32::try_from(rounds).unwrap_or(i32::MAX));

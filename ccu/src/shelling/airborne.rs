@@ -2,12 +2,18 @@
 //!
 //! Campaign shelling of an airborne garrison spawns AI defenders with no opposing ship, so the
 //! stock driver holds them at their spawn point (state 0 calls `AiShip_SteerController` with the
-//! waypoint pinned to the hull). For this raid only, a waypoint override at the steer-controller
-//! entry (`0x14006cb30`, not owned by hf_ai or Allies) sends each defender around a bounded
-//! evasion box, and an engine-command strength raise inside the same function
-//! (`0x14006d7d9`) produces boost pulses. Real shells are guided toward the live module they were
-//! fired at, and `Body_DieExplode` (`0x140023ac0`) removes shells that already detonated so no
-//! stale body is guided. All callbacks run synchronously on the game's AI/physics thread.
+//! waypoint pinned to the hull). For this raid only, each defender picks a random heading in the
+//! upward half-plane (never downward) and continuously boosts in that direction inside a bounded
+//! evasion box; a waypoint override
+//! at the steer-controller entry (`0x14006cb30`, not owned by hf_ai or Allies) keeps the stock
+//! controller aimed along that heading, and an engine-command override inside the same function
+//! (`0x14006d7d9`) writes full boost strength on both banks. Engine temperatures, heat doses and
+//! lock timers are cleared every tick so the continuous boost never ignites or locks an engine.
+//! Real airborne-target shells fly honest, unguided ballistic arcs from `shell::spawn`; the
+//! shell is only observed. A native `Body_DieExplode` (`0x140023ac0`) confirms a hit and removes
+//! the tracked body; a shell that passes below the target without detonating is untracked and
+//! reports a miss refund to the raid. All callbacks run synchronously on the game's AI/physics
+//! thread.
 //!
 //! Native evidence: `hf_notes/docs/findings/ai/ai-behaviour-states.md`,
 //! `ai-steering-and-avoidance.md`, `physics/box2d-struct-layouts.md` and
@@ -27,11 +33,11 @@ use std::{
 use crate::{
     memory::{rd, readable_span},
     native::{live_ship, plausible, read, OFF_ACTIVE},
-    native_layout::{Body, Creature, Node},
+    native_layout::{Body, Creature, Link, Node},
     patchy::{PatchSession, ReturnType, Trampoline},
 };
 
-use super::{presentation::Point, strike};
+use super::presentation::Point;
 
 // Function-entry detours are installed before the prologue pushes, so RSP is 8 mod 16.
 const STEER_CONTROLLER: usize = 0x1_4006_cb30;
@@ -51,60 +57,41 @@ const BODY_DIE_EXPLODE_BYTES: [u8; 7] = [0x48, 0x8b, 0xc4, 0x48, 0x89, 0x58, 0x1
 const BODY_DIE_EXPLODE_RESUME: usize = BODY_DIE_EXPLODE + BODY_DIE_EXPLODE_BYTES.len();
 
 const BODY_B2_BODY: usize = 0x178;
-const B2_BODY_SIZE: usize = 0xb8;
-const B2_FLAGS: usize = 0x04;
-const B2_VELOCITY_X: usize = 0x40;
-const B2_VELOCITY_Y: usize = 0x44;
-const B2_AWAKE: u16 = 0x02;
-// Game velocity is stored in game units/s; Box2D stores metres/s at 0.05 m per game unit.
-const GAME_TO_BOX2: f32 = 0.05;
-const GRAVITY: f32 = 9.82;
+// Clamp extrapolated acceleration and lead so a frame hitch cannot aim far off the hull.
+const MAX_PREDICTED_ACCEL: f32 = 3_000.0;
+const MAX_LEAD_DISTANCE: f32 = 1_200.0;
+const SHELL_MISS_MARGIN: f32 = 40.0;
+// Hold a defender's current heading a little past the scheduled shell arrival.
+const INBOUND_HOLD_MARGIN: f64 = 0.12;
+const SMOOTH_VELOCITY: f32 = 0.35;
+const SMOOTH_ACCEL: f32 = 0.25;
+// Retry #1+ steers the ship's waypoint slightly toward the shell's intercept line.
+const RETRY_NUDGE_BLEND: f32 = 0.15;
+const RETRY_NUDGE_MISSES: u32 = 1;
 
-// CalculateStats 0x14008075d..0x140080785: max engine +0x2ec temperature / any +0x810 lock.
-// The same fields used by hf_ally's bomber boost gate.
-const OFF_MAX_ENGINE_TEMPERATURE: usize = 0x181c;
-const OFF_ENGINE_LOCKED: usize = 0x1828;
-const BOOST_TEMPERATURE_LIMIT: f32 = 320.0;
-const RARE_BOOST_TEMPERATURE_LIMIT: f32 = 250.0;
-const HOT_TEMPERATURE_LIMIT: f32 = 375.0;
-// Direct engine strength replaces the stock velocity controller, so even the baseline keeps the
-// ship accelerating instead of braking at a waypoint. Continuous full thrust would overheat and
-// ignite near 10 s (dose (g*s)^2 * 70 * dt, engine ignite 400 / lockout 500), hence the lower
-// baseline, short boost pulses and hot coast.
-const BASE_THRUST_STRENGTH: f32 = 0.78;
-const BOOST_THRUST_STRENGTH: f32 = 1.55;
-/// Rare full panic overboost: the player Shift value of 2.0.
-const RARE_BOOST_STRENGTH: f32 = 2.00;
-const RARE_BOOST_CHANCE: f32 = 0.16;
-const HOT_THRUST_STRENGTH: f32 = 0.38;
-const WEAVE_AMPLITUDE: f32 = 0.30;
-const WEAVE_RATE: f32 = 6.0;
+// Engine thermal fields written by the native thermal pass (Body +0x2ec/+0x2f0/+0x810).
+// Engine_ApplyThrustForce ignites at 400 and locks at 500, so zeroing these each tick keeps the
+// continuous boost cool without changing the shared engine-force path.
+const ENGINE_LOGIC: i32 = 200;
+const MAX_CREATURE_PARTS: usize = 4096;
+const OFF_ENGINE_TEMPERATURE: usize = 0x2ec;
+const OFF_ENGINE_HEAT_DOSE: usize = 0x2f0;
+const OFF_ENGINE_LOCK_TIMER: usize = 0x810;
+const SAFE_ENGINE_TEMPERATURE: f32 = 0.0;
+/// Full player Shift boost strength.
+const BOOST_STRENGTH: f32 = 2.00;
 const SEPARATION_RADIUS: f32 = 260.0;
 const SEPARATION_STRENGTH: f32 = 1.15;
 
 const MAX_FLIGHT_DEFENDERS: usize = 4;
-const MAX_GUIDED_SHELLS: usize = 240;
+const MAX_TRACKED_SHELLS: usize = 240;
 // Horizontal and upward roaming box around the initial defender formation. The frame capture
 // receives FRAME_MARGIN_X so the camera keeps the whole box in view.
 const ROAM_X: f32 = 500.0;
 const RISE_Y: f32 = 420.0;
 pub(super) const FRAME_MARGIN_X: f32 = ROAM_X + 40.0;
 const WAYPOINT_EDGE_INSET: f32 = 25.0;
-const RETARGET_DISTANCE: f32 = 85.0;
-const MIN_DASH_DISTANCE: f32 = 150.0;
-const OUTSIDE_MARGIN: f32 = 25.0;
-const RETARGET_MIN_S: f64 = 1.05;
-const RETARGET_MAX_S: f64 = 2.10;
-const BOOST_ON_MIN_S: f64 = 0.22;
-const BOOST_ON_MAX_S: f64 = 0.34;
-const RARE_BOOST_ON_MIN_S: f64 = 0.30;
-const RARE_BOOST_ON_MAX_S: f64 = 0.44;
-const BOOST_OFF_MIN_S: f64 = 0.42;
-const BOOST_OFF_MAX_S: f64 = 0.82;
-const JINK_MIN_S: f64 = 0.15;
-const JINK_MAX_S: f64 = 0.25;
-const JINK_RETARGET_MIN_S: f64 = 0.55;
-const JINK_RETARGET_MAX_S: f64 = 0.95;
+const WAYPOINT_LOOKAHEAD: f32 = 2_000.0;
 
 // Engine-command offsets from the 0x66 command record in AiShip_SteerController (the same layout
 // ai_flares uses): strengths of 0x66/0x67, their angles, and the 0x64/0x65 swivel-servo angles.
@@ -120,12 +107,12 @@ const COMMAND_READ_SPAN: usize = 0x80;
 const _: () = {
     assert!(offset_of!(Creature, waypoint_y) + size_of::<f32>() <= size_of::<Creature>());
     assert!(offset_of!(Creature, bounds_center_y) + size_of::<f32>() <= size_of::<Creature>());
+    assert!(offset_of!(Creature, parts) + 3 * size_of::<usize>() <= size_of::<Creature>());
     assert!(offset_of!(Creature, thrust_group_0) + 2 * size_of::<f32>() <= size_of::<Creature>());
-    assert!(OFF_MAX_ENGINE_TEMPERATURE + size_of::<f32>() <= size_of::<Creature>());
-    assert!(OFF_ENGINE_LOCKED + size_of::<u8>() <= size_of::<Creature>());
     assert!(offset_of!(Body, position_x) + 2 * size_of::<f32>() <= size_of::<Body>());
     assert!(BODY_B2_BODY + size_of::<usize>() <= size_of::<Body>());
     assert!(offset_of!(Body, health) + size_of::<f32>() <= size_of::<Body>());
+    assert!(OFF_ENGINE_LOCK_TIMER + size_of::<f32>() <= size_of::<Body>());
     assert!(OFF_ACTIVE + size_of::<i32>() <= size_of::<Node>());
 };
 
@@ -139,25 +126,16 @@ struct FlightBounds {
 
 struct DefenderFlight {
     ship: usize,
-    anchor: Point,
     waypoint: Point,
-    sector_left: f32,
-    sector_right: f32,
     dash: (f32, f32),
-    strength: f32,
-    boost_strength: f32,
-    phase: f32,
-    next_retarget: f64,
-    next_boost: f64,
-    boost_until: f64,
-    next_jink: f64,
-    boosting: bool,
     active: bool,
-    rng: u64,
-    retargets: u32,
-    boost_pulses: u32,
-    rare_boosts: u32,
-    jinks: u32,
+    pos: Point,
+    vel: Point,
+    accel: Point,
+    last_tick: Option<f64>,
+    inbound_until: f64,
+    inbound_nudge: Option<Point>,
+    miss_streak: u32,
 }
 
 struct FlightState {
@@ -168,19 +146,15 @@ struct FlightState {
 static FLIGHT_ACTIVE: AtomicBool = AtomicBool::new(false);
 static FLIGHT: Mutex<Option<FlightState>> = Mutex::new(None);
 
-struct GuidedShell {
+struct TrackedShell {
     body: usize,
     b2_body: usize,
     ship: usize,
-    part: usize,
-    jitter: Point,
-    fallback_offset: Point,
-    target: Point,
-    impact_at: f64,
+    hull_half_height: f32,
 }
 
-static GUIDED_ACTIVE: AtomicBool = AtomicBool::new(false);
-static GUIDED_SHELLS: Mutex<Vec<GuidedShell>> = Mutex::new(Vec::new());
+static TRACKED_ACTIVE: AtomicBool = AtomicBool::new(false);
+static TRACKED_SHELLS: Mutex<Vec<TrackedShell>> = Mutex::new(Vec::new());
 
 fn next_u32(state: &mut u64) -> u32 {
     *state ^= *state << 13;
@@ -191,14 +165,6 @@ fn next_u32(state: &mut u64) -> u32 {
 
 fn unit(state: &mut u64) -> f32 {
     (next_u32(state) >> 8) as f32 / 16_777_216.0
-}
-
-fn unit_f64(state: &mut u64) -> f64 {
-    f64::from(unit(state))
-}
-
-fn lerp_f64(state: &mut u64, min: f64, max: f64) -> f64 {
-    min + (max - min) * unit_f64(state)
 }
 
 unsafe fn ship_center(ship: usize) -> Option<Point> {
@@ -218,38 +184,41 @@ unsafe fn ship_center(ship: usize) -> Option<Point> {
         .then_some(center)
 }
 
-unsafe fn boost_available(ship: usize, rare: bool) -> bool {
-    let limit = if rare {
-        RARE_BOOST_TEMPERATURE_LIMIT
-    } else {
-        BOOST_TEMPERATURE_LIMIT
-    };
-    rd::<f32>(ship + OFF_MAX_ENGINE_TEMPERATURE)
-        .is_some_and(|temperature| temperature.is_finite() && temperature < limit)
-        && rd::<u8>(ship + OFF_ENGINE_LOCKED) == Some(0)
-}
-
-/// Start a normal boost pulse, or rarely a full 2.0x panic overboost when the engines are cool
-/// enough for it. Returns whether a pulse began; the caller updates its schedule.
-unsafe fn start_boost(defender: &mut DefenderFlight, now: f64) -> bool {
-    let wants_rare = unit(&mut defender.rng) < RARE_BOOST_CHANCE;
-    let (strength, min_s, max_s) = if wants_rare && boost_available(defender.ship, true) {
-        defender.rare_boosts = defender.rare_boosts.saturating_add(1);
-        (
-            RARE_BOOST_STRENGTH,
-            RARE_BOOST_ON_MIN_S,
-            RARE_BOOST_ON_MAX_S,
-        )
-    } else if boost_available(defender.ship, false) {
-        (BOOST_THRUST_STRENGTH, BOOST_ON_MIN_S, BOOST_ON_MAX_S)
-    } else {
-        return false;
-    };
-    defender.boosting = true;
-    defender.boost_strength = strength;
-    defender.boost_until = now + lerp_f64(&mut defender.rng, min_s, max_s);
-    defender.boost_pulses = defender.boost_pulses.saturating_add(1);
-    true
+/// Clear thermal accumulation on every live engine part so continuous full boost cannot
+/// overheat, ignite, or lock out the engines.
+unsafe fn cool_engines(ship: usize) {
+    if !plausible(ship)
+        || !readable_span(ship, offset_of!(Creature, parts) + size_of::<[usize; 3]>())
+    {
+        return;
+    }
+    let parts = ship + offset_of!(Creature, parts);
+    let begin: usize = read(parts);
+    let end: usize = read(parts + size_of::<usize>());
+    let capacity: usize = read(parts + 2 * size_of::<usize>());
+    if begin > end || end > capacity {
+        return;
+    }
+    let bytes = end - begin;
+    if !bytes.is_multiple_of(size_of::<Link>())
+        || bytes / size_of::<Link>() > MAX_CREATURE_PARTS
+        || (bytes != 0 && !readable_span(begin, bytes))
+    {
+        return;
+    }
+    for offset in (0..bytes).step_by(size_of::<Link>()) {
+        let part: usize = read(begin + offset + offset_of!(Link, target));
+        if part == 0
+            || !readable_span(part, size_of::<Body>())
+            || read::<i32>(part + OFF_ACTIVE) == 0
+            || read::<i32>(part + offset_of!(Body, logic)) != ENGINE_LOGIC
+        {
+            continue;
+        }
+        ((part + OFF_ENGINE_TEMPERATURE) as *mut f32).write_unaligned(SAFE_ENGINE_TEMPERATURE);
+        ((part + OFF_ENGINE_HEAT_DOSE) as *mut f32).write_unaligned(0.0);
+        ((part + OFF_ENGINE_LOCK_TIMER) as *mut f32).write_unaligned(0.0);
+    }
 }
 
 fn normalize(x: f32, y: f32) -> Option<(f32, f32)> {
@@ -257,73 +226,12 @@ fn normalize(x: f32, y: f32) -> Option<(f32, f32)> {
     (length.is_finite() && length > 1.0e-4).then(|| (x / length, y / length))
 }
 
-fn dash_direction(from: Point, to: Point) -> Option<(f32, f32)> {
-    normalize(to[0] - from[0], to[1] - from[1])
-}
-
-fn sample_waypoint(
-    defender: &mut DefenderFlight,
-    bounds: FlightBounds,
-    now: f64,
-    position: Point,
-    outside: bool,
-) {
-    let left = defender.sector_left.max(bounds.left + WAYPOINT_EDGE_INSET);
-    let right = defender
-        .sector_right
-        .min(bounds.right - WAYPOINT_EDGE_INSET)
-        .max(left + 1.0);
-    let top = bounds.top + WAYPOINT_EDGE_INSET;
-    let low = (defender.anchor[1] + 4.0).min(bounds.bottom).max(top + 1.0);
-    let chosen = if outside {
-        // Pull an overshooting ship back toward the middle of the box rather than letting it
-        // continue toward the edge it just crossed.
-        let center_x = (left + right) * 0.5;
-        let center_y = top + (low - top) * 0.30;
-        let x =
-            (center_x + (unit(&mut defender.rng) - 0.5) * (right - left) * 0.40).clamp(left, right);
-        let y = (center_y + (unit(&mut defender.rng) - 0.5) * (low - top) * 0.35).clamp(top, low);
-        [x, y]
-    } else {
-        let mut fallback = [
-            left + unit(&mut defender.rng) * (right - left),
-            top + unit(&mut defender.rng) * (low - top),
-        ];
-        for _ in 0..5 {
-            let point = [
-                left + unit(&mut defender.rng) * (right - left),
-                top + unit(&mut defender.rng) * (low - top),
-            ];
-            fallback = point;
-            if (point[0] - position[0]).hypot(point[1] - position[1]) >= MIN_DASH_DISTANCE {
-                break;
-            }
-        }
-        fallback
-    };
-    defender.waypoint = chosen;
-    defender.next_retarget = now + lerp_f64(&mut defender.rng, RETARGET_MIN_S, RETARGET_MAX_S);
-    defender.retargets = defender.retargets.saturating_add(1);
-}
-
-fn update_dash(defender: &mut DefenderFlight, now: f64, position: Point) {
-    let Some((nx, ny)) = dash_direction(position, defender.waypoint) else {
-        return;
-    };
-    let wobble = ((now as f32) * WEAVE_RATE + defender.phase).sin() * WEAVE_AMPLITUDE;
-    let vx = nx - ny * wobble;
-    let vy = ny + nx * wobble;
-    if let Some(direction) = normalize(vx, vy) {
-        defender.dash = direction;
-    }
-}
-
 /// Enter the airborne shelling flight state for the staged defenders. `anchors` pairs each
 /// borrowed defender creature with its initial world-space hull centre.
 ///
 /// # Safety
 /// Called on the game thread in `after_setup`; every ship in `anchors` is a live defender.
-pub(super) unsafe fn start(anchors: &[(usize, Point)], seed: u64, now: f64) -> bool {
+pub(super) unsafe fn start(anchors: &[(usize, Point)], seed: u64) -> bool {
     let mut valid: Vec<(usize, Point)> = anchors
         .iter()
         .copied()
@@ -340,8 +248,6 @@ pub(super) unsafe fn start(anchors: &[(usize, Point)], seed: u64, now: f64) -> b
         })
         .take(MAX_FLIGHT_DEFENDERS)
         .collect();
-    // Keep the initial left-to-right order so each defender gets a separate roaming sector
-    // instead of all of them sharing the same central cluster.
     valid.sort_by(|left, right| {
         left.1[0]
             .total_cmp(&right.1[0])
@@ -370,48 +276,37 @@ pub(super) unsafe fn start(anchors: &[(usize, Point)], seed: u64, now: f64) -> b
         top: min_y - RISE_Y,
         bottom: max_y,
     };
-    let sector_span_left = bounds.left + WAYPOINT_EDGE_INSET;
-    let sector_span_right = (bounds.right - WAYPOINT_EDGE_INSET).max(sector_span_left + 1.0);
-    let sector_width = (sector_span_right - sector_span_left) / valid.len() as f32;
     let mut defenders = Vec::with_capacity(valid.len());
     for (index, &(ship, anchor)) in valid.iter().enumerate() {
         let mut rng = (seed ^ (ship as u64).rotate_left((index as u32 * 13 + 7) % 53)).max(1);
-        let sector_left = sector_span_left + sector_width * index as f32;
-        let sector_right = sector_left + sector_width;
+        // World +y points down: keep the heading in the upper half-plane so boost never drives a
+        // defender into the terrain below the spawn formation.
+        let angle = std::f32::consts::PI + unit(&mut rng) * std::f32::consts::PI;
+        let dash = (angle.cos(), angle.sin());
+        let waypoint = [
+            anchor[0] + dash.0 * WAYPOINT_LOOKAHEAD,
+            anchor[1] + dash.1 * WAYPOINT_LOOKAHEAD,
+        ];
         let thrust_0: f32 = read(ship + offset_of!(Creature, thrust_group_0));
         let thrust_1: f32 = read(ship + offset_of!(Creature, thrust_group_1));
-        let temperature = rd::<f32>(ship + OFF_MAX_ENGINE_TEMPERATURE).unwrap_or(f32::NAN);
-        let locked = rd::<u8>(ship + OFF_ENGINE_LOCKED).unwrap_or(1);
         log::info!(
-            "CCU: airborne raid flight defender {index} at {ship:#x}: anchor=({:.0},{:.0}), sector_x=[{:.0},{:.0}], thrust=({thrust_0:.0},{thrust_1:.0}), engine_temp={temperature:.0}, locked={locked}",
+            "CCU: airborne raid flight defender {index} at {ship:#x}: anchor=({:.0},{:.0}), heading={:.0} deg, thrust=({thrust_0:.0},{thrust_1:.0})",
             anchor[0],
             anchor[1],
-            sector_left,
-            sector_right,
+            angle.to_degrees(),
         );
-        let next_boost = now + lerp_f64(&mut rng, 0.10, 0.55);
-        let phase = unit(&mut rng) * std::f32::consts::TAU;
         defenders.push(DefenderFlight {
             ship,
-            anchor,
-            waypoint: anchor,
-            sector_left,
-            sector_right,
-            dash: (0.0, -1.0),
-            strength: BASE_THRUST_STRENGTH,
-            boost_strength: BASE_THRUST_STRENGTH,
-            phase,
-            next_retarget: 0.0,
-            next_boost,
-            boost_until: 0.0,
-            next_jink: 0.0,
-            boosting: false,
+            waypoint,
+            dash,
             active: true,
-            rng,
-            retargets: 0,
-            boost_pulses: 0,
-            rare_boosts: 0,
-            jinks: 0,
+            pos: anchor,
+            vel: [0.0, 0.0],
+            accel: [0.0, 0.0],
+            last_tick: None,
+            inbound_until: f64::NEG_INFINITY,
+            inbound_nudge: None,
+            miss_streak: 0,
         });
     }
     let state = FlightState { bounds, defenders };
@@ -435,7 +330,7 @@ pub(super) unsafe fn start(anchors: &[(usize, Point)], seed: u64, now: f64) -> b
 /// Stop flight and shell guidance; safe on native return, abandoned-state reset and fade.
 pub(super) fn stop() {
     FLIGHT_ACTIVE.store(false, Ordering::Release);
-    GUIDED_ACTIVE.store(false, Ordering::Release);
+    TRACKED_ACTIVE.store(false, Ordering::Release);
     if let Ok(mut flight) = FLIGHT.lock() {
         if let Some(state) = flight.take() {
             let summary: Vec<String> = state
@@ -444,21 +339,18 @@ pub(super) fn stop() {
                 .enumerate()
                 .map(|(index, defender)| {
                     format!(
-                        "#{index} retargets={} boosts={} (rare {}) jinks={}",
-                        defender.retargets,
-                        defender.boost_pulses,
-                        defender.rare_boosts,
-                        defender.jinks
+                        "#{index} active={} heading=({:.2},{:.2})",
+                        defender.active, defender.dash.0, defender.dash.1
                     )
                 })
                 .collect();
             log::info!("CCU: airborne raid flight stopped: {}", summary.join(", "));
         }
     }
-    if let Ok(mut shells) = GUIDED_SHELLS.lock() {
+    if let Ok(mut shells) = TRACKED_SHELLS.lock() {
         if !shells.is_empty() {
             log::info!(
-                "CCU: airborne raid shell guidance cleared with {} live shells",
+                "CCU: airborne raid shell tracking cleared with {} live shells",
                 shells.len()
             );
         }
@@ -474,6 +366,9 @@ fn flight_tick(now: f64) {
         return;
     };
     let bounds = state.bounds;
+    let left = bounds.left + WAYPOINT_EDGE_INSET;
+    let right = bounds.right - WAYPOINT_EDGE_INSET;
+    let top = bounds.top + WAYPOINT_EDGE_INSET;
     let mut positions = [None; MAX_FLIGHT_DEFENDERS];
     for (index, defender) in state.defenders.iter().enumerate() {
         if defender.active {
@@ -488,172 +383,218 @@ fn flight_tick(now: f64) {
             defender.active = false;
             continue;
         };
-        let distance =
-            (defender.waypoint[0] - position[0]).hypot(defender.waypoint[1] - position[1]);
-        let outside = position[0] < bounds.left - OUTSIDE_MARGIN
-            || position[0] > bounds.right + OUTSIDE_MARGIN
-            || position[1] < bounds.top - OUTSIDE_MARGIN
-            || position[1] > defender.anchor[1] + 40.0;
-        if outside || now >= defender.next_retarget || distance <= RETARGET_DISTANCE {
-            sample_waypoint(defender, bounds, now, position, outside);
-        }
-        update_dash(defender, now, position);
-        let mut vx = defender.dash.0;
-        let mut vy = defender.dash.1;
-        for (other_index, other) in positions.iter().enumerate() {
-            if other_index == index {
-                continue;
+        // Smoothed finite differences from live hull centre; avoids new native offsets and
+        // automatically follows the game's +y-down world.
+        if let Some(last_tick) = defender.last_tick {
+            let dt = ((now - last_tick) as f32).clamp(0.004, 0.1);
+            let instant_velocity = [
+                (position[0] - defender.pos[0]) / dt,
+                (position[1] - defender.pos[1]) / dt,
+            ];
+            let velocity = [
+                defender.vel[0] + (instant_velocity[0] - defender.vel[0]) * SMOOTH_VELOCITY,
+                defender.vel[1] + (instant_velocity[1] - defender.vel[1]) * SMOOTH_VELOCITY,
+            ];
+            let instant_accel = [
+                (velocity[0] - defender.vel[0]) / dt,
+                (velocity[1] - defender.vel[1]) / dt,
+            ];
+            let accel = [
+                defender.accel[0] + (instant_accel[0] - defender.accel[0]) * SMOOTH_ACCEL,
+                defender.accel[1] + (instant_accel[1] - defender.accel[1]) * SMOOTH_ACCEL,
+            ];
+            if velocity.iter().all(|v| v.is_finite()) {
+                defender.vel = velocity;
             }
-            let Some(other) = other else {
-                continue;
-            };
-            let dx = position[0] - other[0];
-            let dy = position[1] - other[1];
-            let separation = dx.hypot(dy);
-            if separation.is_finite() && separation > 1.0 && separation < SEPARATION_RADIUS {
-                let push =
-                    (SEPARATION_RADIUS - separation) / SEPARATION_RADIUS * SEPARATION_STRENGTH;
-                vx += dx / separation * push;
-                vy += dy / separation * push;
+            if accel.iter().all(|v| v.is_finite()) {
+                defender.accel = accel;
             }
         }
-        if let Some(direction) = normalize(vx, vy) {
-            defender.dash = direction;
-        }
-        if defender.boosting {
-            if now >= defender.boost_until {
-                defender.boosting = false;
-                defender.next_boost =
-                    now + lerp_f64(&mut defender.rng, BOOST_OFF_MIN_S, BOOST_OFF_MAX_S);
+        defender.pos = position;
+        defender.last_tick = Some(now);
+
+        let inbound = now < defender.inbound_until;
+        if !inbound {
+            let mut vx = defender.dash.0;
+            let mut vy = defender.dash.1;
+            if (position[0] <= left && vx < 0.0) || (position[0] >= right && vx > 0.0) {
+                vx = -vx;
             }
-        } else if now >= defender.next_boost && !unsafe { start_boost(defender, now) } {
-            defender.next_boost = now + 0.18;
+            for (other_index, other) in positions.iter().enumerate() {
+                if other_index == index {
+                    continue;
+                }
+                let Some(other) = other else {
+                    continue;
+                };
+                let dx = position[0] - other[0];
+                let dy = position[1] - other[1];
+                let separation = dx.hypot(dy);
+                if separation.is_finite() && separation > 1.0 && separation < SEPARATION_RADIUS {
+                    let push =
+                        (SEPARATION_RADIUS - separation) / SEPARATION_RADIUS * SEPARATION_STRENGTH;
+                    vx += dx / separation * push;
+                    vy += dy / separation * push;
+                }
+            }
+            // Never let separation or boundary handling reintroduce a downward boost.
+            if vy > 0.0 {
+                vy = 0.0;
+            }
+            if position[1] <= top && vy < 0.0 {
+                vy = 0.0;
+                if vx == 0.0 {
+                    vx = if position[0] <= (left + right) * 0.5 {
+                        1.0
+                    } else {
+                        -1.0
+                    };
+                }
+            }
+            if let Some(direction) = normalize(vx, vy) {
+                defender.dash = direction;
+            }
         }
-        let temperature = unsafe { rd::<f32>(defender.ship + OFF_MAX_ENGINE_TEMPERATURE) };
-        let locked = unsafe { rd::<u8>(defender.ship + OFF_ENGINE_LOCKED) }.unwrap_or(1);
-        defender.strength = if locked != 0 {
-            HOT_THRUST_STRENGTH
-        } else if defender.boosting
-            && temperature.is_some_and(|value| value.is_finite() && value < HOT_TEMPERATURE_LIMIT)
-        {
-            defender.boost_strength
-        } else if temperature
-            .is_some_and(|value| value.is_finite() && value < HOT_TEMPERATURE_LIMIT)
-        {
-            BASE_THRUST_STRENGTH
-        } else {
-            HOT_THRUST_STRENGTH
-        };
+        let mut waypoint = [
+            position[0] + defender.dash.0 * WAYPOINT_LOOKAHEAD,
+            position[1] + defender.dash.1 * WAYPOINT_LOOKAHEAD,
+        ];
+        if !inbound {
+            defender.inbound_nudge = None;
+        } else if let Some(aim) = defender.inbound_nudge {
+            let toward = [aim[0] - position[0], aim[1] - position[1]];
+            if let Some(direction) = normalize(
+                defender.dash.0 * (1.0 - RETRY_NUDGE_BLEND) + toward[0] * RETRY_NUDGE_BLEND,
+                defender.dash.1 * (1.0 - RETRY_NUDGE_BLEND) + toward[1] * RETRY_NUDGE_BLEND,
+            ) {
+                waypoint = [
+                    position[0] + direction.0 * WAYPOINT_LOOKAHEAD,
+                    position[1] + direction.1 * WAYPOINT_LOOKAHEAD,
+                ];
+            }
+        }
+        defender.waypoint = waypoint;
+        unsafe {
+            cool_engines(defender.ship);
+        }
     }
 }
 
-/// Make one defender jink away from the battery side when a real shell is launched at it, and
-/// start a short boost when the engines are cool enough. Rate-limited per defender.
-pub(super) fn jink(ship: usize, now: f64, incoming_direction: f32) {
-    if !FLIGHT_ACTIVE.load(Ordering::Acquire) {
-        return;
+/// Predict where a module (`offset` from the ship's hull centre) will be after `flight_time`
+/// seconds using the defender's smoothed velocity and acceleration. Returns `None` when the
+/// predicted hull path would hit a side wall or the top ceiling and reflect/flatten before the
+/// shell arrives, so the caller can choose another target or wait a beat.
+pub(super) unsafe fn predict_intercept(
+    ship: usize,
+    module_offset: Point,
+    flight_time: f64,
+) -> Option<Point> {
+    if !flight_time.is_finite() || flight_time <= 0.0 {
+        return None;
     }
-    let Ok(mut slot) = FLIGHT.lock() else {
-        return;
+    let Ok(slot) = FLIGHT.try_lock() else {
+        return None;
     };
-    let Some(state) = slot.as_mut() else {
-        return;
+    let Some(state) = slot.as_ref() else {
+        // Flight has not started yet (or no engines are active): use the current hull centre.
+        let center = ship_center(ship)?;
+        let point = [center[0] + module_offset[0], center[1] + module_offset[1]];
+        return point.iter().all(|value| value.is_finite()).then_some(point);
+    };
+    let Some(defender) = state
+        .defenders
+        .iter()
+        .find(|defender| defender.active && defender.ship == ship)
+    else {
+        let center = ship_center(ship)?;
+        let point = [center[0] + module_offset[0], center[1] + module_offset[1]];
+        return point.iter().all(|value| value.is_finite()).then_some(point);
     };
     let bounds = state.bounds;
-    for defender in &mut state.defenders {
-        if !defender.active || defender.ship != ship || now < defender.next_jink {
-            continue;
-        }
-        let Some(position) = (unsafe { ship_center(ship) }) else {
-            defender.active = false;
-            return;
-        };
-        let away = if incoming_direction > 0.0 { -1.0 } else { 1.0 };
-        let side = if unit(&mut defender.rng) < 0.30 {
-            -away
-        } else {
-            away
-        };
-        let sector_left = defender.sector_left.max(bounds.left + WAYPOINT_EDGE_INSET);
-        let sector_right = defender
-            .sector_right
-            .min(bounds.right - WAYPOINT_EDGE_INSET)
-            .max(sector_left + 1.0);
-        let span = sector_right - sector_left;
-        let mut edge = if side > 0.0 {
-            sector_right
-        } else {
-            sector_left
-        };
-        if (edge - position[0]).abs() < span * 0.30 {
-            edge = if side > 0.0 {
-                sector_left
-            } else {
-                sector_right
-            };
-        }
-        let x =
-            (edge + (unit(&mut defender.rng) - 0.5) * span * 0.18).clamp(sector_left, sector_right);
-        let low = (defender.anchor[1] + 8.0)
-            .min(bounds.bottom)
-            .max(bounds.top + WAYPOINT_EDGE_INSET + 1.0);
-        let y = (position[1] - RISE_Y * (0.30 + 0.55 * unit(&mut defender.rng)))
-            .clamp(bounds.top + WAYPOINT_EDGE_INSET, low);
-        defender.waypoint = [x, y];
-        update_dash(defender, now, position);
-        defender.next_retarget =
-            now + lerp_f64(&mut defender.rng, JINK_RETARGET_MIN_S, JINK_RETARGET_MAX_S);
-        defender.next_jink = now + lerp_f64(&mut defender.rng, JINK_MIN_S, JINK_MAX_S);
-        defender.retargets = defender.retargets.saturating_add(1);
-        defender.jinks = defender.jinks.saturating_add(1);
-        if !defender.boosting && unsafe { start_boost(defender, now) } {
-            defender.strength = defender.boost_strength;
-        }
-        return;
+    let left = bounds.left + WAYPOINT_EDGE_INSET;
+    let right = bounds.right - WAYPOINT_EDGE_INSET;
+    let top = bounds.top + WAYPOINT_EDGE_INSET;
+    let mut accel = defender.accel;
+    let accel_len = accel[0].hypot(accel[1]);
+    if accel_len.is_finite() && accel_len > MAX_PREDICTED_ACCEL {
+        let scale = MAX_PREDICTED_ACCEL / accel_len;
+        accel = [accel[0] * scale, accel[1] * scale];
     }
+    let t = flight_time as f32;
+    let mut lead = [
+        defender.vel[0] * t + 0.5 * accel[0] * t * t,
+        defender.vel[1] * t + 0.5 * accel[1] * t * t,
+    ];
+    if !lead.iter().all(|value| value.is_finite()) {
+        return None;
+    }
+    let lead_len = lead[0].hypot(lead[1]);
+    if lead_len > MAX_LEAD_DISTANCE {
+        let scale = MAX_LEAD_DISTANCE / lead_len;
+        lead = [lead[0] * scale, lead[1] * scale];
+    }
+    for fraction in [0.25_f32, 0.5, 0.75, 1.0] {
+        let tf = t * fraction;
+        let x = defender.pos[0] + defender.vel[0] * tf + 0.5 * accel[0] * tf * tf;
+        let y = defender.pos[1] + defender.vel[1] * tf + 0.5 * accel[1] * tf * tf;
+        if !x.is_finite() || !y.is_finite() || x <= left || x >= right || y <= top {
+            return None;
+        }
+    }
+    let point = [
+        defender.pos[0] + lead[0] + module_offset[0],
+        defender.pos[1] + lead[1] + module_offset[1],
+    ];
+    point.iter().all(|value| value.is_finite()).then_some(point)
 }
 
-/// Start tracking one real shell so the raid can steer it through a moving defender and detonate
-/// it on the aimed module at `impact_at`. `fallback_offset` is the aim point relative to the hull
-/// centre at launch, used when the module itself is destroyed before the shell lands.
+/// Start passively observing one real airborne-target shell. The shell keeps its honest
+/// ballistic launch velocity; this only records the body and target hull for hit/miss outcome
+/// tracking and holds the ship's current heading during the dive.
 pub(super) fn track_shell(
     body: usize,
     ship: usize,
-    part: usize,
-    jitter: Point,
-    fallback_offset: Point,
-    target: Point,
+    hull_half_height: f32,
     impact_at: f64,
+    intercept_aim: Point,
 ) {
-    if body == 0
-        || !impact_at.is_finite()
-        || !target.iter().all(|value| value.is_finite())
-        || !jitter.iter().all(|value| value.is_finite())
-        || !fallback_offset.iter().all(|value| value.is_finite())
-    {
+    if body == 0 || !hull_half_height.is_finite() || hull_half_height <= 0.0 {
         return;
     }
     let b2_body = unsafe { rd::<usize>(body + BODY_B2_BODY) }.unwrap_or(0);
-    let Ok(mut shells) = GUIDED_SHELLS.lock() else {
+    if let Ok(mut slot) = FLIGHT.try_lock() {
+        if let Some(state) = slot.as_mut() {
+            if let Some(defender) = state
+                .defenders
+                .iter_mut()
+                .find(|defender| defender.active && defender.ship == ship)
+            {
+                if impact_at.is_finite() {
+                    defender.inbound_until =
+                        defender.inbound_until.max(impact_at + INBOUND_HOLD_MARGIN);
+                }
+                defender.inbound_nudge = (defender.miss_streak >= RETRY_NUDGE_MISSES
+                    && intercept_aim.iter().all(|value| value.is_finite()))
+                .then_some(intercept_aim);
+            }
+        }
+    }
+    let Ok(mut shells) = TRACKED_SHELLS.lock() else {
         return;
     };
-    if shells.len() >= MAX_GUIDED_SHELLS {
+    if shells.len() >= MAX_TRACKED_SHELLS {
         return;
     }
-    shells.push(GuidedShell {
+    shells.push(TrackedShell {
         body,
         b2_body,
         ship,
-        part,
-        jitter,
-        fallback_offset,
-        target,
-        impact_at,
+        hull_half_height,
     });
-    GUIDED_ACTIVE.store(true, Ordering::Release);
+    TRACKED_ACTIVE.store(true, Ordering::Release);
 }
 
-unsafe fn guided_body_alive(shell: &GuidedShell) -> bool {
+unsafe fn tracked_body_alive(shell: &TrackedShell) -> bool {
     let body = shell.body;
     if shell.b2_body == 0
         || !plausible(body)
@@ -667,109 +608,85 @@ unsafe fn guided_body_alive(shell: &GuidedShell) -> bool {
     health.is_finite() && health > 0.0
 }
 
-unsafe fn live_aim_point(shell: &GuidedShell) -> Option<Point> {
-    if let Some(position) = strike::live_part_position(shell.ship, shell.part) {
-        let point = [position[0] + shell.jitter[0], position[1] + shell.jitter[1]];
-        if point.iter().all(|value| value.is_finite()) {
-            return Some(point);
-        }
-    }
-    let center = ship_center(shell.ship)?;
-    let point = [
-        center[0] + shell.fallback_offset[0],
-        center[1] + shell.fallback_offset[1],
-    ];
-    point.iter().all(|value| value.is_finite()).then_some(point)
-}
-
-unsafe fn guide_velocity(shell: &GuidedShell, target: Point, now: f64) {
-    let body = shell.body;
-    if !readable_span(body, offset_of!(Body, position_x) + 2 * size_of::<f32>()) {
-        return;
-    }
-    let position: Point = read(body + offset_of!(Body, position_x));
-    if !position.iter().all(|value| value.is_finite()) {
-        return;
-    }
-    let remaining = ((shell.impact_at - now) as f32).clamp(0.02, 2.0);
-    let velocity = [
-        (target[0] - position[0]) / remaining,
-        (target[1] - position[1]) / remaining - 0.5 * GRAVITY * remaining,
-    ];
-    if !velocity.iter().all(|value| value.is_finite()) {
-        return;
-    }
-    let b2 = shell.b2_body;
-    if b2 == 0 || !readable_span(b2, B2_BODY_SIZE) {
-        return;
-    }
-    ((b2 + B2_VELOCITY_X) as *mut f32).write_unaligned(velocity[0] * GAME_TO_BOX2);
-    ((b2 + B2_VELOCITY_Y) as *mut f32).write_unaligned(velocity[1] * GAME_TO_BOX2);
-    let flags: u16 = read(b2 + B2_FLAGS);
-    ((b2 + B2_FLAGS) as *mut u16).write_unaligned(flags | B2_AWAKE);
-}
-
-unsafe fn explode_shell(body: usize, target: Point) {
-    // `setXposYpos` (`0x1400520b0`) writes Body +0x128/+0x12c and the Box2D transform; the blast
-    // routine reads the shell's position from those fields. Then the native death routine does
-    // the ordinary 180 mm blast and debris removal.
-    let set_position: unsafe extern "C" fn(usize, *const Point) =
-        std::mem::transmute(0x1_4005_20b0_usize);
-    let die_explode: unsafe extern "C" fn(usize) = std::mem::transmute(BODY_DIE_EXPLODE);
-    if !readable_span(body, size_of::<Body>()) || !target.iter().all(|value| value.is_finite()) {
-        return;
-    }
-    set_position(body, &target);
-    die_explode(body);
-}
-
-fn guide_shells(now: f64) {
-    loop {
-        let expired = {
-            let Ok(mut shells) = GUIDED_SHELLS.lock() else {
-                return;
-            };
-            let mut expired = None;
-            let mut index = 0;
-            while index < shells.len() {
-                if !unsafe { guided_body_alive(&shells[index]) } {
-                    shells.swap_remove(index);
-                    continue;
-                }
-                let fallback = shells[index].target;
-                let target = unsafe { live_aim_point(&shells[index]) }.unwrap_or(fallback);
-                if target.iter().all(|value| value.is_finite()) {
-                    shells[index].target = target;
-                }
-                unsafe {
-                    guide_velocity(&shells[index], shells[index].target, now);
-                }
-                if now >= shells[index].impact_at {
-                    expired = Some(shells.swap_remove(index));
-                    break;
-                }
-                index += 1;
+/// Passive outcome check. Any native detonation is removed by `on_body_die_explode`; here a live
+/// shell that has fallen below its target's hull without detonating is untracked and returned as
+/// a miss for the encounter to refund within its retry budget.
+fn watch_shells() -> Vec<usize> {
+    let mut misses = Vec::new();
+    let empty = {
+        let Ok(mut shells) = TRACKED_SHELLS.lock() else {
+            return misses;
+        };
+        let mut index = 0;
+        while index < shells.len() {
+            if !unsafe { tracked_body_alive(&shells[index]) } {
+                let shell = shells.swap_remove(index);
+                super::encounter::untrack_shell_body(shell.body);
+                continue;
             }
-            expired
-        };
-        let Some(shell) = expired else {
-            break;
-        };
-        super::encounter::untrack_shell_body(shell.body);
-        unsafe {
-            explode_shell(shell.body, shell.target);
+            let body = shells[index].body;
+            let position: Option<Point> = unsafe {
+                if readable_span(body, offset_of!(Body, position_x) + 2 * size_of::<f32>()) {
+                    let position = read::<Point>(body + offset_of!(Body, position_x));
+                    position
+                        .iter()
+                        .all(|value| value.is_finite())
+                        .then_some(position)
+                } else {
+                    None
+                }
+            };
+            let Some(position) = position else {
+                let shell = shells.swap_remove(index);
+                super::encounter::untrack_shell_body(shell.body);
+                continue;
+            };
+            let ship = shells[index].ship;
+            let Some(center) = (unsafe { ship_center(ship) }) else {
+                let shell = shells.swap_remove(index);
+                super::encounter::untrack_shell_body(shell.body);
+                continue;
+            };
+            if position[1] > center[1] + shells[index].hull_half_height + SHELL_MISS_MARGIN {
+                let shell = shells.swap_remove(index);
+                super::encounter::untrack_shell_body(shell.body);
+                misses.push(shell.ship);
+                continue;
+            }
+            index += 1;
+        }
+        shells.is_empty()
+    };
+    if empty {
+        TRACKED_ACTIVE.store(false, Ordering::Release);
+    }
+    if !misses.is_empty() {
+        if let Ok(mut slot) = FLIGHT.try_lock() {
+            if let Some(state) = slot.as_mut() {
+                for ship in &misses {
+                    if let Some(defender) = state
+                        .defenders
+                        .iter_mut()
+                        .find(|defender| defender.ship == *ship)
+                    {
+                        defender.miss_streak = defender.miss_streak.saturating_add(1);
+                    }
+                }
+            }
         }
     }
+    misses
 }
 
-/// Advance flight targets/boosts and steer every live tracked shell for one raid tick.
-pub(super) fn tick(now: f64) {
+/// Advance flight targets/boosts and passively resolve tracked shells for one raid tick.
+pub(super) fn tick(now: f64) -> Vec<usize> {
     if FLIGHT_ACTIVE.load(Ordering::Acquire) {
         flight_tick(now);
     }
-    if GUIDED_ACTIVE.load(Ordering::Acquire) {
-        guide_shells(now);
+    if TRACKED_ACTIVE.load(Ordering::Acquire) {
+        return watch_shells();
     }
+    Vec::new()
 }
 
 fn direction_angle(direction: (f32, f32)) -> Option<f32> {
@@ -840,7 +757,7 @@ extern "C" fn on_engine_commands(creature: usize, commands: usize) {
         return;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let (dash, strength) = {
+        let dash = {
             let Ok(slot) = FLIGHT.try_lock() else {
                 return;
             };
@@ -854,13 +771,14 @@ extern "C" fn on_engine_commands(creature: usize, commands: usize) {
             else {
                 return;
             };
-            (defender.dash, defender.strength)
+            defender.dash
         };
         let Some(angle) = direction_angle(dash) else {
             return;
         };
-        if !strength.is_finite() || strength <= 0.0 {
-            return;
+        let strength = BOOST_STRENGTH;
+        unsafe {
+            cool_engines(creature);
         }
         unsafe {
             if !plausible(creature)
@@ -899,16 +817,32 @@ extern "C" fn on_engine_commands(creature: usize, commands: usize) {
 }
 
 extern "C" fn on_body_die_explode(body: usize) {
-    if body == 0 || !GUIDED_ACTIVE.load(Ordering::Acquire) {
+    if body == 0 || !TRACKED_ACTIVE.load(Ordering::Acquire) {
         return;
     }
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let Ok(mut shells) = GUIDED_SHELLS.try_lock() else {
-            return;
+        let hit_ship = {
+            let Ok(mut shells) = TRACKED_SHELLS.try_lock() else {
+                return;
+            };
+            let Some(index) = shells.iter().position(|shell| shell.body == body) else {
+                return;
+            };
+            let shell = shells.swap_remove(index);
+            super::encounter::untrack_shell_body(shell.body);
+            shell.ship
         };
-        if let Some(index) = shells.iter().position(|shell| shell.body == body) {
-            shells.swap_remove(index);
-            super::encounter::untrack_shell_body(body);
+        if let Ok(mut slot) = FLIGHT.try_lock() {
+            if let Some(state) = slot.as_mut() {
+                if let Some(defender) = state
+                    .defenders
+                    .iter_mut()
+                    .find(|defender| defender.ship == hit_ship)
+                {
+                    defender.miss_streak = 0;
+                    defender.inbound_nudge = None;
+                }
+            }
         }
     }));
     if result.is_err() {

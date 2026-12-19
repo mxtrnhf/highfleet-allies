@@ -1,3 +1,42 @@
+# 0.5.25
+
+- Apply the airborne-garrison accuracy debuff (kata 9avp): binary landed vs airborne target state multiplies shell dispersion sigma by `k_air = 2.5` in `estimate.rs`, using `RoundShot.target_airborne` for resolved rounds and the live airborne predicate for previews/estimated hits.
+- Retry-nudge after a single miss (`RETRY_NUDGE_MISSES = 1`): the defender's own waypoint is steered slightly toward the shell intercept after the first miss instead of waiting for two.
+
+# 0.5.24
+
+- Replace airborne-target shell homing/teleporting with honest ballistics: shells launch unguided from `shell::spawn` at a two-step quadratic intercept lead using smoothed per-defender position/velocity/acceleration, clamped acceleration/lead and inner-hull module bias.
+- Hold a defender's heading while a real shell is inbound and defer slots whose predicted path crosses a side wall or top ceiling (pick another target or next cadence beat).
+- Passive tracked-shell outcome checks: native `Body_DieExplode` confirms a hit; a live shell falling below the target hull returns a miss refund within a capped retry budget `(resolved/2).max(6)`. Retry #2+ nudges the defender's own waypoint slightly toward the intercept line; shells are never bent or teleported. Budget exhaustion lets the raid finish cleanly.
+
+# 0.5.22
+
+- Restrict airborne defender boost headings to the upward half-plane (`anywhere but down`), with boundary/separation handling clamped so engines never point downward into the terrain.
+
+# 0.5.21
+
+- Apply the architect's fix without blackout/fade coverage: remove the custom airborne 2x2 spawn hook (`0x1402d4b26`) and keep native `Missile.seria` airborne slots; keep the native gear-fold snap; delay airborne boost until the first active battle draw so setup anchors and camera framing stay fixed through load; keep the CCU tracer camera draw-scoped at `0x140300d7d` only (no persistent camera writes from setup/tick).
+- Remove all CCU black overlay/fade handling, including the level-load hold and end-of-raid fade-to-black handoff; the raid returns to native teardown as soon as the barrage settles.
+- Mark v0.5.16 as the stable baseline.
+
+# 0.5.16 — stable
+
+- Fix airborne spawn placement hook: replay its stolen `xor r8d,r8d; lea rdx,[rbp+0x67]` instructions after the call bridge restores volatile registers, preventing an immediate crash in `Landscape_GroundHeightAt` when spawning defenders.
+
+# 0.5.15
+
+- Reduce 1-180 fake ground-shell density with a steeper barrel-density curve while keeping 6+ barrel batteries dense.
+- Fold airborne shelling defenders' landing gear on spawn using the native `ShipLink_SnapAllBodies` routine and spread the campaign airborne spawn slots on a wider 2x2 grid.
+- Replace airborne shelling defender weaving, jinks and boost pulses with a continuous full boost along a random 0-360° radial heading inside the bounded box, clearing engine temperature, heat dose and lock timer each tick so boost never ignites or locks the engines.
+
+# 0.5.14
+
+- Lower the opening crowd + alert shout chance from 100% to 5%.
+
+# 0.5.13
+
+- Scale tactical shelling visualization and pacing by the firing fleet's working 180 mm barrel count: salvo sizes, cosmetic ground-miss budget, tempo, live in-flight cap, airborne backdrop tracers/bursts and real-shell spacing now follow a logarithmic 1–18+ barrel curve. Barrel count does not change how many real hits the hit model resolves.
+
 # 0.5.12
 
 - Track the firing fleet's ships during an active barrage. If a split-off ship carries a working 180 mm gun, abort the barrage with the `ОБСТРЕЛ ПРЕРВАН` warning; if the split-off ships have no 180 mm guns, the barrage continues.

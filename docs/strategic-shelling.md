@@ -82,7 +82,7 @@ probability that the pattern falls inside the target hull's footprint. This is
 a **balance proposal**, not measured ballistics:
 
 ```latex
-\sigma = \frac{1}{M} \sqrt{\sigma_{\text{base}}^2 + (k_D \cdot D)^2 + (k_V \cdot V)^2}
+\sigma = \frac{k_{\text{air}}}{M} \sqrt{\sigma_{\text{base}}^2 + (k_D \cdot D)^2 + (k_V \cdot V)^2}
 ```
 
 ```latex
@@ -93,7 +93,10 @@ p = 1 - \exp\left(-\frac{W \cdot H}{2 \pi \sigma^2}\right)
 `D` the firing distance in kilometres clamped to `0.5..=100`, `V` the firing
 fleet's map speed in km/h clamped to `0..=100`, and `M` the fire-control
 divisor described below. `SIGMA_BASE_M = 35`, `SIGMA_PER_KM = 2.5` and
-`SIGMA_PER_KMH = 2.2`. One world unit is treated as one metre: the game never
+`SIGMA_PER_KMH = 2.2`. `k_air` is `2.5` when the target garrison is airborne (binary
+landed vs airborne using the native deployment predicate) and `1.0` when landed; it
+multiplies the dispersion so airborne evasion scales with flight time/distance. One
+world unit is treated as one metre: the game never
 shows a length in metres, and 1 unit ≈ 1 m is the scale that makes world gravity
 (9.82 u/s²) and the ships' airspeeds physical. The exponential is the
 equal-area disk approximation for a `W × H` rectangle, which matches the exact
@@ -106,7 +109,10 @@ Every round records its own launch-time snapshot: live firing distance, fleet
 map speed and FCR multiplier. Moving or accelerating during the barrage only
 worsens the accuracy of rounds that leave the barrel afterwards. Each round also
 records whether the target garrison was airborne; that state is refreshed while
-the round is in flight and frozen at its impact clock.
+the round is in flight and frozen at its impact clock. The debuff cuts the landed
+reference rates above to about 1.4 expected hits per 100 rounds at 50 km, 0.4 at
+100 km and 16.2 at 5 km. The preview, `EST.HIT` estimate and resolved raid all use
+the same `k_air` factor.
 
 The fleet's radar sets `M`. It is `1` normally and `1.25` when the firing fleet
 has a working fire-control radar (`teleTracking` above zero), the radar is on,
@@ -199,7 +205,7 @@ counts ground bursts near the ships. The barrage opens with a few wide ranging r
 begin. Before the first ranging cluster, one warning round uses the
 same descent as every other cosmetic shell. It waits above the viewport while a
 randomly chosen `incoming_whistle_1..4.ogg` cue builds and lands 0.5 s before
-that cue ends. With a 100% chance (for testing), the alert triggers a full SFX
+that cue ends. With a 5% chance, the alert triggers a full SFX
 scene: a 2 s pre-strike lead-in starts `crowd_calm_01.wav` from a random
 excerpt at volume 70 with the quiet wind cue (volume 30) already running; the
 crowd keeps playing under the
@@ -226,9 +232,15 @@ close clipped explosion and an always-on low echo. Tracer width, alpha and
 length scale with the same bands. `Missile.seria` has only
 the fullscreen `background_mid_01` backdrop; the visible ridges are generated
 terrain, so the far band lands on that silhouette rather than behind a separate
-background sprite. The raid samples up to 180 ground strikes. Misses are
-cosmetic and never damage anything. Salvo sizes follow a repeating 1-4-6-3-7-5-6 rhythm,
-with an uneven human-paced pause between groups. Native
+background sprite. The raid samples up to 180 ground strikes (scaled down for light batteries). Misses are
+cosmetic and never damage anything. Tactical density and pacing scale logarithmically from
+the firing fleet's working 180 mm barrel count: salvo sizes, the cosmetic ground-miss budget,
+tempo, live in-flight cap, airborne backdrop tracer cap/bursts and real-shell spacing all grow
+from a single 1-180 to a 12+ barrel battery, while resolved real-shell hits stay independent of
+barrel count. Salvo sizes use weighted groups capped at 12 barrels, so a lone 1-180 fires single
+rounds and a 6-barrel Squall keeps the familiar dense rhythm. Cosmetic ground misses use a
+steeper hyperbolic barrel-density curve, so a 1-180's 125-round barrage shows about 14 fake
+ground rounds instead of the 6+ barrel density, whose cap remains up to 180. Native
 defender setup deploys up to four ships.
 
 The tactical mix is deliberately much louder, with frequent stock samples
@@ -237,9 +249,9 @@ The barrage palette is bass-heavy: ground misses use `explosion_big_far`,
 pitched down so the impacts carry weight at the spectator camera distance. Real
 shells bring their own stock detonation effect and sound.
 
-After the last shell has landed and the scene has settled, the stock BLACK
-overlay fades to opaque over one second and the raid hands the scene back to
-the game. The cover remains through teardown. The native kill-confirmation cue
+After the last shell has landed and the scene has settled, the raid hands the
+scene back to the game immediately, with no mod BLACK overlay or fade cover.
+The native kill-confirmation cue
 is suppressed at all six queue sites (`Body_DieExplode` and the five
 `ShipStatusCheck` "lost ship" branches) and stays suppressed for five seconds
 after the native return, because status checks can run during the handoff.
@@ -251,9 +263,8 @@ records the resolved and planned shell counts and the hull sizes,
 `shelling campaign damage retained` records the unload opt-out, and
 `shelling raid native return completed` records the teardown, the spawned,
 failed and dropped shells and the number of suppressed kill cues. The log
-includes `shelling barrage ended; fading to black`, `shelling blackout reached
-opaque` with the observed duration and alpha, and defender IDs, driver state,
-HP and part counts before and after the barrage. `ALLY SPAWN` includes absolute
+includes defender IDs, driver state, HP and part counts before and after the
+barrage. `ALLY SPAWN` includes absolute
 part counts and HP; a template can lose parts and still show 100% HP.
 
 ## Barrage behaviour
@@ -521,34 +532,46 @@ part counts and HP; a template can lose parts and still show 100% HP.
   The setup (`0x1402d45c0`) and teardown (`0x1402d4f20`) otherwise remain native.
   Teardown moves surviving creatures back into the campaign and recomputes fleet
   state. The normal Combat spawners are untouched.
-- **Airborne raid motion.** With no opposing ship, the defender driver stays in
-  its state-0 hold path and calls `AiShip_SteerController` (`0x14006cb30`) with
-  the waypoint pinned to the hull. For campaign airborne shelling raids,
-  `shelling/airborne.rs` detours the controller entry and writes an evasion
-  waypoint into `Creature+0xbf0/+0xbf4` for each staged defender, and detours
-  the controller's engine-command build site (`0x14006d7d9`) to replace the
-  slow stock velocity controller with direct player-like dashes: all four
-  command angles (`0x64`/`0x65` swivel servos and `0x66`/`0x67` engine banks)
-  are aimed along a persistent weave/dash direction and both strengths are
-  written directly each tick. Each defender is assigned its own left-to-right
-  horizontal sector of the wide bounded roaming box around the formation
-  (expanded into the camera framing) and picks random waypoints inside that
-  sector, retargeting on arrival/timeout or when crossing a bound; a shell
-  launch immediately requests a rate-limited lateral jink across the sector
-  away from the battery side and a short boost. Nearby defenders also add a
-  lateral separation push so they spread out instead of clustering. Boost
-  pulses are short and gated on engine temperature/lockout, with a rare full
-  2.0x panic overboost (extra temperature gate, very short pulse) in addition to
-  the normal boost strength; the baseline is kept below engine ignition and
-  drops to a coast strength when hot. Defenders whose two
+- **Airborne raid spawn and motion.** Campaign airborne shelling keeps the
+  native `Missile.seria` staggered spawn slots and terrain clamp unchanged;
+  Shipworks placement is untouched. The native airborne spawner only broadcasts
+  gear retract, leaving the legs in the extended spawn pose, so `after_setup`
+  calls native `ShipLink_SnapAllBodies` (`0x1401bccb0`) on each airborne
+  defender to snap the landing gear folded before the first frame, as the
+  normal combat spawner does. With no opposing ship, the defender driver
+  stays in its state-0 hold path and calls `AiShip_SteerController`
+  (`0x14006cb30`) with the waypoint pinned to the hull. For campaign airborne
+  shelling raids, `shelling/airborne.rs` detours the controller entry and writes
+  a forward waypoint along each defender's chosen radial heading into
+  `Creature+0xbf0/+0xbf4`, and detours the controller's engine-command build
+  site (`0x14006d7d9`) to replace the slow stock velocity controller with a
+  continuous full 2.0 boost: all four command angles (`0x64`/`0x65` swivel
+  servos and `0x66`/`0x67` engine banks) aim along the heading and both
+  strengths are written directly each tick. Flight motion is armed only after
+  the first active battle draw, so the setup anchors used for camera capture
+  stay fixed through loading and defenders do not move before the scene is
+  presented. Each defender picks a random heading in the upward half-plane (never
+  downward) once armed and reflects horizontally off the bounded roaming box edges,
+  turning horizontal at the top bound so boost never drives it into the terrain
+  (expanded into the camera framing); nearby defenders add a separation push so
+  they do not cluster. Every tick clears engine temperature, heat dose and lock
+  timer (`+0x2ec/+0x2f0/+0x810`) on all engine parts of the tracked defenders, so
+  continuous full boost never ignites or thermal-locks them. Defenders whose two
   bank thrust sums are not both active stay on the stock hold path. Real shells
-  remain native shells: the raid records the aimed module and steers the
-  shell's Box2D linear velocity toward the module's live world position from
-  the object hierarchy, then repositions it with `setXposYpos` (`0x1400520b0`)
-  and runs `Body_DieExplode` (`0x140023ac0`) at the scheduled impact if it has
-  not detonated earlier. A `Body_DieExplode` entry hook removes shells that
-  already detonated from the guidance list, so a freed shell body is never
-  touched again.
+  remain native unguided gravity arcs from `shell::spawn`; airborne target
+  tracking is passive and never rewrites shell velocity or position. The raid
+  tracks smoothed hull position, velocity and acceleration per defender inside
+  `airborne::flight_tick`, predicts a module intercept with two quadratic
+  fixed-point iterations, clamps acceleration/lead and biases airborne module
+  selection toward the inner hull. A defender holds its current heading while a
+  real shell is inbound, and a shell whose predicted path would cross a side
+  wall or top ceiling is skipped in favor of another target or the next cadence
+  beat. A native `Body_DieExplode` (`0x140023ac0`) is a hit confirmation; a live
+  tracked shell that falls below its target's hull centre plus half-height and
+  margin is untracked and refunded within a capped retry budget. On retry #2+
+  the defender's own waypoint is nudged slightly toward the intercept line;
+  shells are never bent or teleported. If the retry budget runs out, remaining
+  misses simply finish the raid cleanly.
 - **Background pass-down shells.** Airborne raids spawn independent
   non-interactive backdrop shells stochastically from the barrage RNG instead
   of deterministic looping lanes. Each shell chooses its own world-space start
@@ -583,18 +606,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   tracers invert that same projection to enter from above the viewport
   and draw before the stock battle overlay flush (`0x140309408`), not through
   the player target-box branch.
-- `Gui_BlackoutOverlay_BeginClear` (`0x1402130b0`) and `_BeginOpaque`
-  (`0x140213fc0`) use the singleton at `0x143a13b08`. Logic id 10000 handles the
-  element in `creatureLogic`: state 0 ramps alpha (`+0x8f8`) toward the target
-  at `+0x3d4` by `dt / +0x3d0` per tick, state 1 holds that target, state 2
-  ramps alpha down by `dt / +0x3d0`, and state 3 is inert. The raid holds the
-  `BLACK` cover opaque (`state 3`, alpha 1) across the level load, fades it out
-  over 0.7 s when the wind cue plays, and fades it back in over 1 s once the last
-  shell has landed. The fade-in creates a fresh element with
-  `Gui_CreateBlackOverlay` (`0x1401ca120`, mode 1) because the level-load
-  instance can be unlinked before the barrage ends; the returned pointer is
-  polled for alpha instead of the singleton. This hides the visible level
-  assembly without a new asset.
+- The raid does not drive, create or extend any `BLACK` overlay or fade cover:
+  the stock native screen transition handles scene entry, and the raid hands
+  control back to native teardown with no end-of-raid fade. Camera projection
+  globals are written only inside the draw-scoped save/override/restore around
+  `0x140300d7d`; the raid never writes what `UpdateZoom`/battle aim share from
+  setup or tick.
 - **Real shells.** `shelling/shell.rs` builds one shell exactly as `FireShell`
   (`0x1400300d0`) case `0x19` does, minus the gun: `New(0xa40)`
   (`0x140334094`), `Body::Body_Constructor(body, false)` (`0x140015ed0`),

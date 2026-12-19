@@ -763,7 +763,7 @@ unsafe extern "C" fn test_preview(distance_km: f32, rounds: u32, out: *mut Shell
     if out.is_null() || !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
         return 0;
     }
-    let Some(solution) = estimate::estimate(distance_km, rounds, 1.0, 0.0) else {
+    let Some(solution) = estimate::estimate(distance_km, rounds, 1.0, 0.0, false) else {
         return 0;
     };
     let range_km = estimate::range_km();
@@ -842,6 +842,7 @@ unsafe extern "C" fn test_start(
         encounter::Bombardment {
             shots: vec![shot; rounds as usize],
             seed,
+            barrels: 6,
             incoming_direction,
             target_side,
             campaign: false,
@@ -941,6 +942,7 @@ unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
                         .radar
                         .hit_multiplier(fleet.position, city, target_airborne),
                     speed_kmh(fleet.speed_mps),
+                    target_airborne,
                 ),
                 Some(Estimate::InRange { .. })
             );
@@ -1600,7 +1602,7 @@ fn estimate_hits_tenths(
     }
     let distance = (position[0] - city[0]).hypot(position[1] - city[1]);
     let hit_multiplier = radar.hit_multiplier(position, city, target_airborne);
-    match estimate(distance, rounds, hit_multiplier, speed_kmh) {
+    match estimate(distance, rounds, hit_multiplier, speed_kmh, target_airborne) {
         Some(Estimate::InRange { expected_hits, .. }) if expected_hits.is_finite() => {
             (expected_hits.clamp(0.0, 99_999.9) * 10.0).round() as u32
         }
@@ -2030,6 +2032,7 @@ unsafe fn finalize_completed_raids(menu: &mut Menu, clock: f64) -> Option<RaidRe
         let mut seed = 0_u64;
         let mut incoming_direction = -1.0_f32;
         let mut rounds = 0_u32;
+        let mut barrels = 0_u32;
         for (position, &fleet) in ids.iter().enumerate() {
             let Some(state) = menu.escadras.get_mut(&fleet) else {
                 continue;
@@ -2046,6 +2049,7 @@ unsafe fn finalize_completed_raids(menu: &mut Menu, clock: f64) -> Option<RaidRe
                 };
             }
             rounds = rounds.saturating_add(barrage.rounds);
+            barrels = barrels.saturating_add(barrage.battery.barrels);
             shots.append(&mut barrage.shots);
             state.phase = Phase::Closed;
             state.clear_target();
@@ -2074,6 +2078,7 @@ unsafe fn finalize_completed_raids(menu: &mut Menu, clock: f64) -> Option<RaidRe
         let volume = encounter::Bombardment {
             shots,
             seed,
+            barrels,
             incoming_direction,
             target_side: -1.0,
             campaign: true,
@@ -2136,6 +2141,7 @@ unsafe fn advance_barrages(
                     let volume = encounter::Bombardment {
                         shots,
                         seed: barrage.seed,
+                        barrels: barrage.battery.barrels,
                         incoming_direction: if barrage.origin[0] <= city[0] {
                             -1.0
                         } else {
@@ -2368,7 +2374,13 @@ unsafe fn lanyard_should_arm(
     rounds > 0
         && !too_fast(fleet.speed_mps)
         && matches!(
-            estimate(distance, rounds, hit_multiplier, speed_kmh(fleet.speed_mps)),
+            estimate(
+                distance,
+                rounds,
+                hit_multiplier,
+                speed_kmh(fleet.speed_mps),
+                preview_airborne,
+            ),
             Some(Estimate::InRange { .. })
         )
         && clock.is_finite()
@@ -2622,7 +2634,13 @@ unsafe fn start_preview_barrage(
         .hit_multiplier(fleet.position, city, target_airborne);
     let firing_speed_kmh = speed_kmh(fleet.speed_mps);
     if !matches!(
-        estimate(distance, rounds, hit_multiplier, firing_speed_kmh),
+        estimate(
+            distance,
+            rounds,
+            hit_multiplier,
+            firing_speed_kmh,
+            target_airborne,
+        ),
         Some(Estimate::InRange { .. })
     ) {
         state.speed_warning = None;
