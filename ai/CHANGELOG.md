@@ -1,3 +1,8 @@
+## v1.2.14 — MOD SETTINGS manifest
+
+- Export the Combat AI settings provider declaring **ENABLED**, **LOG PANIC**,
+  **FLARES** (`ai_flares.enabled`) and **MANEUVERS** (`tactics.enabled`) toggles.
+
 # hf_ai changelog
 
 ## v1.2.13 — coexist with Allies bomber hooks

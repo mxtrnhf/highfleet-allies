@@ -36,6 +36,7 @@ mod plane_group;
 mod plane_group_math;
 mod reload_rate;
 mod rng;
+mod settings_provider;
 mod tactics;
 mod tactics_config;
 mod tactics_math;
