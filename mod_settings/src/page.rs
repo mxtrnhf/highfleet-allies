@@ -747,6 +747,10 @@ unsafe fn render_mod_list() {
     }
     let pages = (providers.len() + PAGE_SIZE - 1) / PAGE_SIZE;
     let page = page.min(pages.saturating_sub(1));
+    {
+        let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui.page = page;
+    }
     let start = page * PAGE_SIZE;
     let end = (start + PAGE_SIZE).min(providers.len());
     for (display_index, name) in providers[start..end].iter().enumerate() {

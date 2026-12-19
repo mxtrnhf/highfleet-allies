@@ -51,7 +51,7 @@ patchy_host::export_patchy!();
 use hf_mod_support::patchy;
 
 const IMAGE_BASE: usize = 0x1_4000_0000;
-const CONFIG_PATH: &str = "Modloader/config/hf_ai.json";
+const CONFIG_PATH: &str = settings_provider::SETTINGS_CONFIG_PATH;
 /// Windows page size, used to tell whether a read crosses a page boundary.
 const PAGE_SIZE: usize = 4096;
 /// Addresses below this are null-page guard space, never game data.

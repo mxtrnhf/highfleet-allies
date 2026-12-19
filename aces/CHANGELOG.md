@@ -1,3 +1,8 @@
+# 0.6.1
+
+- Reuse the generated `SETTINGS_CONFIG_PATH`; rebuild against the hardened
+  `HfSettingsManifest` macro.
+
 # 0.6.0
 
 - Replace the handwritten ACES manifest with the `HfSettingsManifest` derive

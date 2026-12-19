@@ -16,7 +16,7 @@ mod settings_provider;
 mod shipworks;
 mod sound;
 
-const CONFIG_PATH: &str = "Modloader/config/aces.json";
+const CONFIG_PATH: &str = settings_provider::SETTINGS_CONFIG_PATH;
 
 #[derive(Deserialize, Serialize)]
 #[serde(default)]

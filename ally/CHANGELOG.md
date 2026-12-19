@@ -1,3 +1,8 @@
+## v1.7.1
+
+- Reuse the generated `SETTINGS_CONFIG_PATH`; rebuild against the hardened
+  `HfSettingsManifest` macro.
+
 ## v1.7.0
 
 - Replace the handwritten ALLIES manifest with `HfSettingsManifest` schemas and

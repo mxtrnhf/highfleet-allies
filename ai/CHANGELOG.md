@@ -1,3 +1,8 @@
+## v1.4.1 — macro validation fixes
+
+- Reuse the generated `SETTINGS_CONFIG_PATH`; rebuild against the hardened
+  `HfSettingsManifest` macro.
+
 ## v1.4.0 — derive-schema manifest
 
 - Replace the handwritten Combat AI manifest with the `HfSettingsManifest`

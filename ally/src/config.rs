@@ -6,7 +6,7 @@
 use serde::{Deserialize, Serialize};
 
 /// Where the modloader expects the mod's settings.
-pub(crate) const PATH: &str = "Modloader/config/ally.json";
+pub(crate) const PATH: &str = crate::settings_provider::SETTINGS_CONFIG_PATH;
 
 const RGB_MASK: u32 = 0x00ff_ffff;
 

@@ -65,7 +65,13 @@ pub(crate) unsafe fn discover_providers() -> Vec<ProviderInfo> {
     let mut seen_ids = HashSet::new();
     for address in standalone::find_exports(settings::PROVIDER_EXPORT) {
         let get_provider: extern "C" fn() -> *const ProviderV5 = std::mem::transmute(address);
-        let pointer = get_provider();
+        let pointer = match catch_unwind(AssertUnwindSafe(|| get_provider())) {
+            Ok(pointer) => pointer,
+            Err(_) => {
+                log::error!("MOD SETTINGS: provider export at {address:#x} panicked; skipping");
+                continue;
+            }
+        };
         if pointer.is_null() {
             continue;
         }
@@ -465,7 +471,9 @@ fn write_snapshot(provider: &ProviderInfo, document: &Value) -> Result<(), Strin
 }
 
 fn write_bytes_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
-    let temp = format!("{path}.{}.tmp", std::process::id());
+    static TEMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = TEMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = format!("{path}.{}.{sequence}.tmp", std::process::id());
     let mut file = OpenOptions::new()
         .write(true)
         .create(true)
@@ -518,6 +526,13 @@ fn parse_entry_value(entry: &EntryInfo, text: &str) -> Result<EntryValue, String
             }
             _ => Err("unsupported text format".into()),
         },
+        CONTROL_ENUM => {
+            if entry.choices.iter().any(|choice| choice == text) {
+                Ok(EntryValue::Enum(text.to_string()))
+            } else {
+                Err(format!("invalid choice {text:?}"))
+            }
+        }
         _ => Err("entry is not a control".into()),
     }
 }

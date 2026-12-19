@@ -82,6 +82,23 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             specs.push(spec);
         }
     }
+    let mut seen_keys = std::collections::HashSet::new();
+    let mut seen_consts = std::collections::HashSet::new();
+    for spec in &specs {
+        if spec.kind != Kind::Group && !seen_keys.insert(spec.key.clone()) {
+            return Err(syn::Error::new_spanned(
+                &spec.ident,
+                format!("duplicate setting key {:?}", spec.key),
+            ));
+        }
+        let upper_field = upper_name(&spec.ident);
+        if !seen_consts.insert(upper_field) {
+            return Err(syn::Error::new_spanned(
+                &spec.ident,
+                "setting field names collide after identifier normalization",
+            ));
+        }
+    }
     let struct_ident = &input.ident;
     let declarations = emit_declarations(struct_ident, &specs);
     let (entry_list, entry_count) = emit_entries(struct_ident, &specs);
@@ -93,6 +110,8 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
         let id = required_attr(&attrs.id, "id", &input)?;
         let name = required_attr(&attrs.name, "name", &input)?;
         let config = required_attr(&attrs.config, "config", &input)?;
+        let config_text = attrs.config.as_ref().expect("config checked above");
+        let config_lit = LitStr::new(config_text, Span::call_site());
         let upper = upper_name(struct_ident);
         let lower = lower_name(struct_ident);
         let id_const = format_ident!("__HF_{}_ID", upper);
@@ -113,6 +132,7 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
             const #config_const: &'static ::std::ffi::CStr = unsafe {
                 ::std::ffi::CStr::from_bytes_with_nul_unchecked(#config)
             };
+            pub(crate) const SETTINGS_CONFIG_PATH: &str = #config_lit;
             static #entries_ident: ::hf_mod_support::settings::StaticEntries<#entry_count> =
                 ::hf_mod_support::settings::StaticEntries([#(#entry_list),*]);
             static #provider_ident: ::hf_mod_support::settings::StaticProvider =
@@ -154,11 +174,11 @@ fn expand(input: DeriveInput) -> syn::Result<TokenStream2> {
 }
 
 fn upper_name(ident: &Ident) -> String {
-    ident.to_string().to_uppercase()
+    ident.to_string().trim_start_matches("r#").to_uppercase()
 }
 
 fn lower_name(ident: &Ident) -> String {
-    ident.to_string().to_lowercase()
+    ident.to_string().trim_start_matches("r#").to_lowercase()
 }
 
 fn field_const_names(
@@ -203,14 +223,47 @@ fn parse_struct_attrs(attrs: &[syn::Attribute]) -> syn::Result<StructAttrs> {
                 return Err(syn::Error::new_spanned(meta, "expected key = value"));
             };
             if item.path.is_ident("id") {
-                parsed.id = Some(expr_string(&item.value)?);
+                if parsed.id.is_some() {
+                    return Err(syn::Error::new_spanned(&item.path, "duplicate settings id"));
+                }
+                let value = expr_string(&item.value)?;
+                ensure_no_nul(&value, "id", &item.path)?;
+                parsed.id = Some(value);
             } else if item.path.is_ident("name") {
-                parsed.name = Some(expr_string(&item.value)?);
+                if parsed.name.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &item.path,
+                        "duplicate settings name",
+                    ));
+                }
+                let value = expr_string(&item.value)?;
+                ensure_no_nul(&value, "name", &item.path)?;
+                parsed.name = Some(value);
             } else if item.path.is_ident("config") {
-                parsed.config = Some(expr_string(&item.value)?);
+                if parsed.config.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &item.path,
+                        "duplicate settings config",
+                    ));
+                }
+                let value = expr_string(&item.value)?;
+                ensure_no_nul(&value, "config", &item.path)?;
+                parsed.config = Some(value);
             } else if item.path.is_ident("root") {
+                if parsed.root.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &item.path,
+                        "duplicate settings root",
+                    ));
+                }
                 parsed.root = Some(item.value);
             } else if item.path.is_ident("entries") {
+                if parsed.entries.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &item.path,
+                        "duplicate settings entries",
+                    ));
+                }
                 parsed.entries = Some(expr_ident(&item.value)?);
             } else {
                 return Err(syn::Error::new_spanned(
@@ -263,7 +316,7 @@ fn parse_field(field: &syn::Field) -> syn::Result<Option<FieldSpec>> {
                     set_kind(&mut kind, Kind::Number, &path)?;
                 } else if path.is_ident("number_list") {
                     set_kind(&mut kind, Kind::NumberList, &path)?;
-                } else if path.is_ident("enum") {
+                } else if path.is_ident("choice") {
                     set_kind(&mut kind, Kind::Enum, &path)?;
                 } else if path.is_ident("group") {
                     set_kind(&mut kind, Kind::Group, &path)?;
@@ -378,6 +431,45 @@ fn parse_field(field: &syn::Field) -> syn::Result<Option<FieldSpec>> {
             "non-restart setting needs apply = handler",
         ));
     }
+    if restart && apply.is_some() {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "restart and apply are mutually exclusive",
+        ));
+    }
+    if matches!(kind, Kind::Number | Kind::NumberList) {
+        if min.is_none() || max.is_none() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "number settings require min and max",
+            ));
+        }
+        if allowed == 0 {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "text settings need at least one of digits/dot/comma/minus",
+            ));
+        }
+    }
+    if kind == Kind::Enum && choices.is_empty() {
+        return Err(syn::Error::new_spanned(
+            attr,
+            "choice settings need choices",
+        ));
+    }
+    for (name, value) in [
+        ("label", Some(label.as_str())),
+        ("key", Some(key.as_str())),
+        ("default", default_text.as_deref()),
+        ("legacy", legacy.as_deref()),
+    ] {
+        if let Some(value) = value {
+            ensure_no_nul(value, name, attr)?;
+        }
+    }
+    for choice in &choices {
+        ensure_no_nul(choice, "choice", attr)?;
+    }
     Ok(Some(FieldSpec {
         ident,
         ty: field.ty.clone(),
@@ -443,8 +535,26 @@ fn expr_default(expr: &Expr) -> syn::Result<String> {
             Lit::Bool(value) => Ok(value.value.to_string()),
             so => Err(syn::Error::new_spanned(so, "expected literal default")),
         },
+        Expr::Unary(unary) if matches!(unary.op, syn::UnOp::Neg(_)) => {
+            let inner = expr_default(&unary.expr)?;
+            if inner.starts_with('-') {
+                Err(syn::Error::new_spanned(unary, "invalid negative default"))
+            } else {
+                Ok(format!("-{inner}"))
+            }
+        }
         other => Err(syn::Error::new_spanned(other, "expected literal default")),
     }
+}
+
+fn ensure_no_nul(value: &str, what: &str, span: &impl quote::ToTokens) -> syn::Result<()> {
+    if value.contains('\0') {
+        return Err(syn::Error::new_spanned(
+            span,
+            format!("{what} must not contain an interior NUL"),
+        ));
+    }
+    Ok(())
 }
 
 fn expr_u32(expr: &Expr) -> syn::Result<u32> {
@@ -642,7 +752,7 @@ fn emit_apply_helper(
         let helper = format_ident!("__hf_apply_{}", lower_name(&ty_ident));
         group_calls.push(quote! {
             if let Some(result) = <#ty>::#helper(key, value) {
-                return if result { 1 } else { 0 };
+                return result;
             }
         });
     }
@@ -662,14 +772,16 @@ fn emit_apply_helper(
                 let Ok(value) = ::std::ffi::CStr::from_ptr(value).to_str() else {
                     return 0;
                 };
-                let accepted = match key {
-                    #(#arms,)*
-                    _ => {
-                        #(#group_calls)*
-                        false
+                let accepted = ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {
+                    match key {
+                        #(#arms,)*
+                        _ => {
+                            #(#group_calls)*
+                            false
+                        }
                     }
-                };
-                if accepted { 1 } else { 0 }
+                }));
+                if matches!(accepted, Ok(true)) { 1 } else { 0 }
             }
         })
     } else {
@@ -679,7 +791,10 @@ fn emit_apply_helper(
                 pub(crate) fn #fn_name(key: &str, value: &str) -> Option<bool> {
                     match key {
                         #(#arms,)*
-                        _ => None,
+                        _ => {
+                            #(#group_calls)*
+                            None
+                        }
                     }
                 }
             }

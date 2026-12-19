@@ -1,3 +1,10 @@
+# 0.8.1
+
+- Fix `CONTROL_ENUM` runtime parsing in `parse_entry_value` and keep enum
+  default/choice validation during discovery.
+- Use unique per-write temporary filenames and guard provider-export discovery
+  calls against panics.
+
 # 0.8.0
 
 - Move to the `hf_settings_provider_v5` manifest ABI and derive macro-driven

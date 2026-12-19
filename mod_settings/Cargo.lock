@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "hf-mod-settings"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "hf-mod-support",
  "highfleet",
@@ -18,7 +18,7 @@ dependencies = [
 
 [[package]]
 name = "hf-mod-support"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "hf-settings-macros",
  "highfleet",
@@ -31,7 +31,7 @@ dependencies = [
 
 [[package]]
 name = "hf-settings-macros"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proc-macro2",
  "quote",
