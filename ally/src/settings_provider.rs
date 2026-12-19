@@ -8,7 +8,7 @@ use std::{
 
 use hf_mod_support::settings::{
     EntryV3, ProviderV3, StaticEntries, StaticProvider, ABI_VERSION, ALLOW_COMMA, ALLOW_DIGITS,
-    ALLOW_DOT, CONTROL_GROUP, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED,
+    ALLOW_DOT, CONTROL_GROUP, CONTROL_KEY, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED,
 };
 use serde_json::{Map, Value};
 
@@ -19,6 +19,8 @@ const MAX_POINTER_LENGTH: f32 = 100_000.0;
 const KEY_ENABLED: &CStr = c"enabled";
 const KEY_BOMBERS: &CStr = c"ally_bombers";
 const KEY_AI_AMMO: &CStr = c"ally_ai_ammo";
+const KEY_RETREAT: &CStr = c"retreat_key";
+const KEY_FOCUS_TARGET: &CStr = c"focus_target_key";
 const KEY_OVERLAY_ENABLE: &CStr = c"debug_overlay.enable";
 const KEY_OVERLAY_WAYPOINT: &CStr = c"debug_overlay.ai_waypoint";
 const KEY_OVERLAY_PREDICTION: &CStr = c"debug_overlay.prediction_marker";
@@ -114,7 +116,7 @@ static LOGGING_ENTRIES: StaticEntries<3> = StaticEntries([
     },
 ]);
 
-static ALLY_ENTRIES: StaticEntries<5> = StaticEntries([
+static ALLY_ENTRIES: StaticEntries<7> = StaticEntries([
     EntryV3 {
         key: KEY_ENABLED.as_ptr(),
         label: c"ENABLE".as_ptr(),
@@ -139,6 +141,26 @@ static ALLY_ENTRIES: StaticEntries<5> = StaticEntries([
         key: KEY_AI_AMMO.as_ptr(),
         label: c"ALLY RANDOM AMMO".as_ptr(),
         kind: CONTROL_TOGGLE,
+        max_len: 0,
+        allowed: 0,
+        flags: 0,
+        children: std::ptr::null(),
+        child_count: 0,
+    },
+    EntryV3 {
+        key: KEY_RETREAT.as_ptr(),
+        label: c"RETREAT KEY".as_ptr(),
+        kind: CONTROL_KEY,
+        max_len: 0,
+        allowed: 0,
+        flags: 0,
+        children: std::ptr::null(),
+        child_count: 0,
+    },
+    EntryV3 {
+        key: KEY_FOCUS_TARGET.as_ptr(),
+        label: c"FOCUS TARGET KEY".as_ptr(),
+        kind: CONTROL_KEY,
         max_len: 0,
         allowed: 0,
         flags: 0,
@@ -208,6 +230,10 @@ unsafe extern "C" fn get_value(key: *const c_char, buffer: *mut u8, capacity: us
         format_circles(&overlay_from_document(&document).circles)
     } else if key == KEY_OVERLAY_POINTER {
         overlay_from_document(&document).pointer_length.to_string()
+    } else if key == KEY_RETREAT {
+        get_u32(&document, "retreat_key", 0x77).to_string()
+    } else if key == KEY_FOCUS_TARGET {
+        get_u32(&document, "focus_target_key", 0x5a).to_string()
     } else {
         String::new()
     };
@@ -230,6 +256,7 @@ unsafe extern "C" fn set_value(key: *const c_char, value: *const c_char) -> i32 
     let mut new_document = old_document.clone();
     let mut live_overlay: Option<OverlaySettings> = None;
     let mut live_ai_ammo: Option<bool> = None;
+    let mut live_key: Option<(&'static str, u32)> = None;
 
     if key == KEY_ENABLED {
         let Some(enabled) = parse_toggle(value) else {
@@ -253,6 +280,19 @@ unsafe extern "C" fn set_value(key: *const c_char, value: *const c_char) -> i32 
             return 0;
         }
         live_ai_ammo = Some(enabled);
+    } else if key == KEY_RETREAT || key == KEY_FOCUS_TARGET {
+        let Some(code) = parse_key_code(value) else {
+            return 0;
+        };
+        let name = if key == KEY_RETREAT {
+            "retreat_key"
+        } else {
+            "focus_target_key"
+        };
+        if insert_root_u32(&mut new_document, name, code).is_err() {
+            return 0;
+        }
+        live_key = Some((name, code));
     } else if key == KEY_LOG_DEBUG {
         if insert_nested_bool(&mut new_document, "logging", "debug_log", value).is_err() {
             return 0;
@@ -333,6 +373,12 @@ unsafe extern "C" fn set_value(key: *const c_char, value: *const c_char) -> i32 
         }
     } else if let Some(enabled) = live_ai_ammo {
         crate::ally_ammo::set_enabled(enabled);
+    } else if let Some((name, code)) = live_key {
+        if name == "retreat_key" {
+            crate::battle::set_retreat_key(code);
+        } else {
+            crate::battle::set_focus_target_key(code);
+        }
     } else {
         log::info!("hf_ally: MOD SETTINGS saved {key:?}; applies on next launch");
     }
@@ -345,6 +391,14 @@ fn insert_root_bool(document: &mut Value, key: &str, enabled: bool) -> Result<()
         .as_object_mut()
         .ok_or_else(|| "config root is not a JSON object".to_string())?;
     root.insert(key.to_string(), Value::Bool(enabled));
+    Ok(())
+}
+
+fn insert_root_u32(document: &mut Value, key: &str, value: u32) -> Result<(), String> {
+    let root = document
+        .as_object_mut()
+        .ok_or_else(|| "config root is not a JSON object".to_string())?;
+    root.insert(key.to_string(), Value::from(value));
     Ok(())
 }
 
@@ -406,6 +460,11 @@ fn on_off(value: bool) -> &'static str {
     }
 }
 
+fn parse_key_code(text: &str) -> Option<u32> {
+    let code: u32 = text.trim().parse().ok()?;
+    (code <= 0xff).then_some(code)
+}
+
 fn parse_toggle(text: &str) -> Option<bool> {
     match text.trim() {
         "ON" | "on" | "true" | "TRUE" | "1" => Some(true),
@@ -459,6 +518,15 @@ fn format_circles(circles: &[f32]) -> String {
         .map(|radius| radius.to_string())
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+fn get_u32(document: &Value, key: &str, default: u32) -> u32 {
+    document
+        .get(key)
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value <= 0xff)
+        .unwrap_or(default)
 }
 
 fn get_bool(document: &Value, path: &[&str], default: bool) -> bool {

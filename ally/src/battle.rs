@@ -230,12 +230,24 @@ pub(crate) fn configure(config: &crate::config::Config) {
         }
     };
     HANDOVER.store(handover, Ordering::Relaxed);
-    RETREAT_KEY.store(config.retreat_key, Ordering::Relaxed);
-    FOCUS_KEY.store(config.focus_target_key, Ordering::Relaxed);
+    set_retreat_key(config.retreat_key);
+    set_focus_target_key(config.focus_target_key);
     ALLY_DELAY.store(
         config.ally_delay_seconds.max(0.0).to_bits(),
         Ordering::Relaxed,
     );
+}
+
+/// Live rebind of the retreat key from MOD SETTINGS.
+pub(crate) fn set_retreat_key(key: u32) {
+    RETREAT_KEY.store(key, Ordering::Relaxed);
+    KEY_WAS_DOWN.store(false, Ordering::Relaxed);
+}
+
+/// Live rebind of the focus-target key from MOD SETTINGS.
+pub(crate) fn set_focus_target_key(key: u32) {
+    FOCUS_KEY.store(key, Ordering::Relaxed);
+    FOCUS_KEY_DOWN.store(false, Ordering::Relaxed);
 }
 
 /// Applies `spare_prizes` and installs the two AI target-choice detours when the native sites match.

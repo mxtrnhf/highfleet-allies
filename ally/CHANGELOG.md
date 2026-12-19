@@ -1,3 +1,9 @@
+## v1.5.7
+
+- Add **RETREAT KEY** and **FOCUS TARGET KEY** `CONTROL_KEY` entries to the ALLIES settings
+  manifest. Rebinding captures the next pressed key in the settings box and applies live
+  to the battle key atomics as well as saving `ally.json`.
+
 ## v1.5.6
 
 - Move the ALLIES provider to `hf_settings_provider_v3`; mark settings that only take effect

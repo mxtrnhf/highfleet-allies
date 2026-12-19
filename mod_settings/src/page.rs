@@ -35,7 +35,7 @@ use hf_mod_support::{
     native_sound,
     settings::{
         self, EntryV3, ProviderV3, ABI_VERSION, ALLOW_COMMA, ALLOW_DIGITS, ALLOW_DOT, ALLOW_MINUS,
-        CONTROL_GROUP, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED,
+        CONTROL_GROUP, CONTROL_KEY, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED,
     },
     standalone, time,
 };
@@ -183,6 +183,8 @@ struct EditSession {
     control: usize,
     buffer: String,
     down: u64,
+    key_down: [u64; 4],
+    key_primed: bool,
 }
 
 struct UiState {
@@ -683,7 +685,7 @@ unsafe fn collect_entries(
         }
         let label = CStr::from_ptr(entry.label).to_string_lossy().into_owned();
         let kind = match entry.kind {
-            CONTROL_TOGGLE | CONTROL_TEXT | CONTROL_GROUP => entry.kind,
+            CONTROL_TOGGLE | CONTROL_TEXT | CONTROL_GROUP | CONTROL_KEY => entry.kind,
             _ => continue,
         };
         if kind == CONTROL_GROUP {
@@ -757,9 +759,75 @@ fn restart_suffix(entry: &EntryInfo) -> &'static str {
     }
 }
 
+fn key_name(value: &str) -> String {
+    let Ok(code) = value.trim().parse::<u32>() else {
+        return display_value(value).to_string();
+    };
+    match code {
+        0 => "NONE".to_string(),
+        1..=255 => virtual_key_name(code as u8),
+        _ => format!("VK {code}"),
+    }
+}
+
+fn virtual_key_name(code: u8) -> String {
+    match code {
+        0x08 => "BACKSPACE".into(),
+        0x09 => "TAB".into(),
+        0x0d => "ENTER".into(),
+        0x10 => "SHIFT".into(),
+        0x11 => "CTRL".into(),
+        0x12 => "ALT".into(),
+        0x13 => "PAUSE".into(),
+        0x14 => "CAPSLOCK".into(),
+        0x1b => "ESC".into(),
+        0x20 => "SPACE".into(),
+        0x21 => "PAGE UP".into(),
+        0x22 => "PAGE DOWN".into(),
+        0x23 => "END".into(),
+        0x24 => "HOME".into(),
+        0x25 => "LEFT".into(),
+        0x26 => "UP".into(),
+        0x27 => "RIGHT".into(),
+        0x28 => "DOWN".into(),
+        0x2c => "PRINT SCREEN".into(),
+        0x2d => "INSERT".into(),
+        0x2e => "DELETE".into(),
+        0x30..=0x39 | 0x41..=0x5a => (code as char).to_string(),
+        0x60..=0x69 => format!("NUM {}", code - 0x60),
+        0x6a => "NUM *".into(),
+        0x6b => "NUM +".into(),
+        0x6d => "NUM -".into(),
+        0x6e => "NUM .".into(),
+        0x6f => "NUM /".into(),
+        0x70..=0x87 => format!("F{}", code - 0x70 + 1),
+        0x90 => "NUMLOCK".into(),
+        0x91 => "SCROLLLOCK".into(),
+        0xba => ";".into(),
+        0xbb => "=".into(),
+        0xbc => ",".into(),
+        0xbd => "-".into(),
+        0xbe => ".".into(),
+        0xbf => "/".into(),
+        0xc0 => "`".into(),
+        0xdb => "[".into(),
+        0xdc => "\\".into(),
+        0xdd => "]".into(),
+        0xde => "'".into(),
+        _ => format!("VK {code:02X}"),
+    }
+}
+
 fn control_label(entry: &EntryInfo, value: &str) -> String {
     if entry.kind == CONTROL_GROUP {
         format!("{} >", entry.label)
+    } else if entry.kind == CONTROL_KEY {
+        format!(
+            "{}: {}{}",
+            entry.label,
+            key_name(value),
+            restart_suffix(entry)
+        )
     } else {
         format!(
             "{}: {}{}",
@@ -1003,6 +1071,9 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
             } else if entry.kind == CONTROL_TOGGLE {
                 settle_edit();
                 toggle_control(index);
+            } else if entry.kind == CONTROL_KEY {
+                settle_edit();
+                start_key_capture(index);
             } else {
                 let editing_same = {
                     let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1105,6 +1176,8 @@ unsafe fn start_edit(index: usize) {
             control: index,
             buffer: buffer.clone(),
             down: 0,
+            key_down: [0; 4],
+            key_primed: false,
         });
     }
     let label = format!(
@@ -1117,12 +1190,35 @@ unsafe fn start_edit(index: usize) {
     update_item_label(index, label.as_bytes());
 }
 
-unsafe fn settle_edit() {
-    let editing = {
-        let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        ui.edit.is_some()
+unsafe fn start_key_capture(index: usize) {
+    let Some((_, entry)) = current_provider_entry(index) else {
+        return;
     };
-    if !editing {
+    {
+        let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui.edit = Some(EditSession {
+            control: index,
+            buffer: String::new(),
+            down: 0,
+            key_down: [0; 4],
+            key_primed: false,
+        });
+    }
+    let label = format!("{}: PRESS A KEY{}", entry.label, restart_suffix(&entry));
+    update_item_label(index, label.as_bytes());
+}
+
+unsafe fn settle_edit() {
+    let control = {
+        let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui.edit.as_ref().map(|edit| edit.control)
+    };
+    let Some(control) = control else {
+        return;
+    };
+    let kind = current_provider_entry(control).map(|(_, entry)| entry.kind);
+    if kind != Some(CONTROL_TEXT) {
+        cancel_edit();
         return;
     }
     if let Err(error) = try_commit_edit() {
@@ -1149,6 +1245,11 @@ unsafe fn try_commit_edit() -> Result<(), String> {
     let Some((provider, entry)) = current_provider_entry(index) else {
         return Err("control disappeared".into());
     };
+    if entry.kind != CONTROL_TEXT {
+        let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui.edit = None;
+        return Ok(());
+    }
     let Some(key) = entry.key.as_ref() else {
         return Err("entry is not a control".into());
     };
@@ -1187,6 +1288,24 @@ unsafe fn cancel_edit() {
 }
 
 unsafe fn poll_keyboard() {
+    let control = {
+        let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui.edit.as_ref().map(|edit| edit.control)
+    };
+    let Some(control) = control else {
+        return;
+    };
+    let Some((_, entry)) = current_provider_entry(control) else {
+        cancel_edit();
+        return;
+    };
+    if entry.kind == CONTROL_KEY {
+        poll_key_capture(control);
+        return;
+    }
+    if entry.kind != CONTROL_TEXT {
+        return;
+    }
     let events = {
         let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(edit) = ui.edit.as_mut() else {
@@ -1230,6 +1349,100 @@ unsafe fn poll_keyboard() {
             },
         }
     }
+}
+
+unsafe fn poll_key_capture(control: usize) {
+    let mut pressed = None;
+    let primed = {
+        let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(edit) = ui.edit.as_mut() else {
+            return;
+        };
+        if edit.control != control {
+            return;
+        }
+        if !edit.key_primed {
+            for vk in 7usize..=255 {
+                let down = GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0;
+                if down {
+                    edit.key_down[vk / 64] |= 1u64 << (vk % 64);
+                }
+            }
+            edit.key_primed = true;
+            false
+        } else {
+            for vk in 7usize..=255 {
+                let down = GetAsyncKeyState(vk as i32) as u16 & 0x8000 != 0;
+                let was = edit.key_down[vk / 64] & (1u64 << (vk % 64)) != 0;
+                if down {
+                    edit.key_down[vk / 64] |= 1u64 << (vk % 64);
+                } else {
+                    edit.key_down[vk / 64] &= !(1u64 << (vk % 64));
+                }
+                if down && !was {
+                    pressed = Some(vk as u32);
+                    break;
+                }
+            }
+            true
+        }
+    };
+    if !primed {
+        return;
+    }
+    if let Some(vk) = pressed {
+        if vk == 0x1b {
+            cancel_edit();
+        } else {
+            commit_key_capture(control, vk);
+        }
+    }
+}
+
+unsafe fn commit_key_capture(index: usize, vk: u32) {
+    let Some((provider, entry)) = current_provider_entry(index) else {
+        cancel_edit();
+        return;
+    };
+    if entry.kind != CONTROL_KEY {
+        cancel_edit();
+        return;
+    }
+    let Some(key) = entry.key.as_ref() else {
+        cancel_edit();
+        return;
+    };
+    let old_value = provider_value(&provider, &entry);
+    let Ok(value) = CString::new(vk.to_string()) else {
+        cancel_edit();
+        return;
+    };
+    let result = (provider.set_value)(key.as_ptr(), value.as_ptr());
+    if result <= 0 {
+        log::warn!(
+            "MOD SETTINGS: {} rejected {} binding",
+            provider.id,
+            entry.label
+        );
+        cancel_edit();
+        return;
+    }
+    {
+        let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if ui.edit.as_ref().is_some_and(|edit| edit.control == index) {
+            ui.edit = None;
+        }
+    }
+    let updated = provider_value(&provider, &entry);
+    record_restart_change(&provider, &entry, &old_value, &updated);
+    let label = control_label(&entry, &updated);
+    update_item_label(index, label.as_bytes());
+    log::info!(
+        "MOD SETTINGS: {} / {} bound to {:?} ({updated})",
+        provider.id,
+        entry.label,
+        key_name(&updated)
+    );
 }
 
 unsafe fn type_edit_char(ch: char) {

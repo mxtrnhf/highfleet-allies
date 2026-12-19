@@ -1,3 +1,9 @@
+# 0.6.12
+
+- Add `CONTROL_KEY` to the settings manifest ABI: a key-binding row that enters capture
+  mode on click, waits for the next pressed key (Escape cancels), and stores the decimal
+  Windows virtual-key code through the provider.
+
 # 0.6.11
 
 - Grow the Settings panel only vertically so its right edge stays at the stock position and no

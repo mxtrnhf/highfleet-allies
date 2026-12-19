@@ -3,7 +3,8 @@
 //! A compatible mod exports `hf_settings_provider_v3` returning a pointer to a
 //! static [`ProviderV3`]. The handler discovers loaded modules by that export,
 //! lists each provider's own display name, and renders its declared control tree,
-//! including nested subdirectories (`CONTROL_GROUP`).
+//! including nested subdirectories (`CONTROL_GROUP`) and key-binding controls
+//! (`CONTROL_KEY`).
 
 use std::ffi::{c_char, CStr};
 
@@ -15,6 +16,9 @@ pub const ABI_VERSION: u32 = 3;
 pub const CONTROL_TOGGLE: u32 = 0;
 pub const CONTROL_TEXT: u32 = 1;
 pub const CONTROL_GROUP: u32 = 2;
+/// Decimal Windows virtual-key code (`0` disables the binding); the handler captures
+/// the key when the control is clicked.
+pub const CONTROL_KEY: u32 = 3;
 
 /// Allowed-character flags for text controls.
 pub const ALLOW_DIGITS: u32 = 1 << 0;
@@ -34,7 +38,7 @@ pub struct EntryV3 {
     pub key: *const c_char,
     /// Human-readable label shown in the handler's button.
     pub label: *const c_char,
-    /// One of `CONTROL_TOGGLE`, `CONTROL_TEXT`, or `CONTROL_GROUP`.
+    /// One of `CONTROL_TOGGLE`, `CONTROL_TEXT`, `CONTROL_GROUP`, or `CONTROL_KEY`.
     pub kind: u32,
     /// Maximum text-field length for `CONTROL_TEXT`.
     pub max_len: u32,
@@ -60,13 +64,15 @@ pub struct ProviderV3 {
     pub entries: *const EntryV3,
     pub entry_count: usize,
     /// Writes the current display value as UTF-8 into `buffer` (capacity bytes) and
-    /// returns the byte count. Toggles return `"ON"` or `"OFF"`.
+    /// returns the byte count. Toggles return `"ON"` or `"OFF"`; key controls return
+    /// the decimal virtual-key code.
     pub get_value: unsafe extern "C" fn(
         key: *const c_char,
         buffer: *mut u8,
         capacity: usize,
     ) -> usize,
-    /// Applies one value (toggles: `"ON"` / `"OFF"`; text controls: the entered text).
+    /// Applies one value (toggles: `"ON"` / `"OFF"`; text controls: the entered text;
+    /// key controls: the decimal virtual-key code).
     /// Returns 1 on success, 0 when rejected/invalid.
     pub set_value: unsafe extern "C" fn(key: *const c_char, value: *const c_char) -> i32,
 }
