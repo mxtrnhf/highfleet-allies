@@ -12,8 +12,11 @@
 //! * a per-city "already stocked" marker in the profile trigger map, keyed by a
 //!   hash of the city name, so a sold-out city is not restocked.
 
-use std::ffi::CStr;
-use std::mem::{offset_of, size_of};
+use std::{
+    ffi::CStr,
+    mem::{offset_of, size_of},
+    sync::atomic::{AtomicU32, Ordering::Relaxed},
+};
 
 use highfleet::{general::EscadraString, v1_163::profile::Profile};
 
@@ -33,6 +36,7 @@ const ADD_AMMO_TO_LOCATION: usize = 0x1_4011_0470;
 const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
 const PROFILE_GET_ITEM_COUNT: usize = 0x1_4028_c460;
 const PROFILE_REMOVE_ITEM: usize = 0x1_4029_3ad0;
+const PROFILE_ADD_ITEM: usize = 0x1_4029_3cf0;
 const SUPPLY_ROOM: usize = 0x1_401f_99f0;
 /// `supplyRoom`'s first 16 bytes (`mov rax,rsp`, three register saves and
 /// `push rbp`) are replayed before the stocking callback.
@@ -42,6 +46,8 @@ const SUPPLY_ROOM_ENTRY_STOLEN: usize = 16;
 const SHOP_BUILD_SEAM: usize = 0x1_401f_bc2f;
 const SHOW_CURSOR_TOOLTIP: usize = 0x1_401c_5b40;
 const SHOP_KEY: &str = "CCU_HGBB_SHOP";
+/// Per-profile marker for the one-time starting stock grant.
+const START_KEY: &str = "CCU_HGBB_START";
 const LOCATION_KEY_PREFIX: &str = "HB_";
 const LOCATION_KEY_DIGITS: usize = 11;
 const KEY_DIGITS: &[u8; 64] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_-";
@@ -59,9 +65,16 @@ const _: () = {
     assert!(LOCATION_KEY_PREFIX.len() + LOCATION_KEY_DIGITS <= 15);
     assert!(offset_of!(Node, name) == 0xc8);
     assert!(offset_of!(Profile, trigger) == 0x3f0);
-    assert!(size_of::<EscadraString>() == 0x20 && SHOP_KEY.len() <= 15);
+    assert!(size_of::<EscadraString>() == 0x20 && SHOP_KEY.len() <= 15 && START_KEY.len() <= 15);
     assert!(SHELLS_PER_CITY > 0);
 };
+
+static STARTING_SHELLS: AtomicU32 = AtomicU32::new(500);
+
+/// Sets how many HGBB shells a new campaign starts with.
+pub(crate) fn configure_starting_shells(shells: u32) {
+    STARTING_SHELLS.store(shells, Relaxed);
+}
 
 /// # Safety
 /// Game thread with an active campaign and the supported executable mapped.
@@ -322,6 +335,46 @@ unsafe fn ensure_city_stocked() {
         marker.write_unaligned(1.0);
     }
     log::info!("CCU: stocked {SHELLS_PER_CITY} HGBB shells in this city ({key})");
+}
+
+/// Grants the configured starting shells once to each campaign profile.
+///
+/// A new campaign starts with an empty profile trigger map, so the marker both
+/// makes the grant one-time and keeps it from repeating on every tick. A marker
+/// is written even when the configured amount is zero, so raising the value
+/// later does not retroactively grant shells to an existing campaign.
+///
+/// # Safety
+/// Game thread with the live campaign map.
+pub(crate) unsafe fn grant_starting_stock() {
+    let Some(profile) = profile() else {
+        return;
+    };
+    if trigger_value(profile, START_KEY, false).flatten().is_some() {
+        return;
+    }
+    if hgbb_index().is_none() {
+        return;
+    }
+    let amount = STARTING_SHELLS.load(Relaxed).min(i32::MAX as u32);
+    if amount > 0 {
+        let count: unsafe extern "C" fn(usize, *const u8) -> i32 =
+            std::mem::transmute(PROFILE_GET_ITEM_COUNT);
+        let before = count(profile, HGBB_ITEM.as_ptr().cast()).max(0);
+        let add: unsafe extern "C" fn(usize, *const u8, i32) =
+            std::mem::transmute(PROFILE_ADD_ITEM);
+        add(profile, HGBB_ITEM.as_ptr().cast(), amount as i32);
+        let after = count(profile, HGBB_ITEM.as_ptr().cast()).max(0);
+        let added = after - before;
+        if added != amount as i32 {
+            log::warn!("CCU: starting stock added {added} HGBB shells instead of {amount}");
+        } else {
+            log::info!("CCU: granted {amount} starting HGBB shells");
+        }
+    }
+    if let Some(marker) = trigger_value(profile, START_KEY, true).flatten() {
+        marker.write_unaligned(1.0);
+    }
 }
 
 /// Shells the campaign owns, read from the profile item list.

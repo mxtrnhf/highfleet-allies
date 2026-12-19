@@ -1,3 +1,15 @@
+# 0.5.8
+
+- Add an optional top-level `starting_shells` value to `ccu.json` (default `500`, not shown in MOD SETTINGS). A new campaign starts with that many BASE BLEED shells in the profile stock; the grant is recorded in the profile trigger map so it happens once per campaign.
+
+# 0.5.7
+
+- Add an `easy_lanyard` toggle to `ccu.json` and the CCU MOD SETTINGS manifest, default OFF. When ON, a single click on the lanyard handle fires the barrage (when the normal firing conditions are met) instead of requiring a downward pull.
+
+# 0.5.6
+
+- Center the strategic-map artillery range ring like the native `displayLables` player range circles: project the logical fleet anchor (`fleet + 0x150`) with the current zoom divisor (`1.3` in high zoom, `1.0` otherwise) and omit the high-zoom `MapShipBody` cache and `Gfx_WorldToScreenShaken` parallax offset, so the ring stays concentric with the native player range circle at every zoom. The in-range color test uses the same ring center.
+
 # 0.5.5
 
 - Map shelling dispersion now uses a seeded 2D Gaussian scatter (truncated at three sigma) instead of small-modulus lattice offsets, and the lateral arc spread uses a truncated Gaussian; this removes the square/diagonal patterns visible at high game speed.

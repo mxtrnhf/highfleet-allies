@@ -4,6 +4,10 @@ CCU requires the bundled **Ammo Extended**. BASE BLEED is defined as a normal cu
 ammo in `Modloader/config/ammo_extended.json` (`ITEM_HGBB`, calibre 250), so the
 record exists from startup and CCU never creates or moves ammo-table records.
 Leave `"enable": true` in `Modloader/config/ccu.json` before starting the game.
+A new campaign starts with 500 BASE BLEED shells owned by the profile; change the
+top-level `"starting_shells"` value in `ccu.json` to adjust or disable
+(`"starting_shells": 0`) that one-time grant. It is not exposed on the MOD
+SETTINGS page.
 
 In any city supplies room, hover the painted BASE BLEED crate (Ammo Extended places
 the shelf panel there) and click it, choose the number of shells with the
@@ -30,7 +34,10 @@ back to its calm hanging state. To fire, grab the handle with the left mouse but
 the trigger distance with a real pull motion: at the travel threshold the pointer
 must still carry downward speed of at least 600 px/s measured over a ~30 ms
 window. Simply dangling the handle or slowly dragging it down
-never trips the lanyard (a plain click does nothing). The handle is grabbable at
+never trips the lanyard (a plain click does nothing). Set `"easy_lanyard": true` in
+`ccu.json` (or toggle **EASY LANYARD** on the CCU MOD SETTINGS page) to fire with
+a single click on the handle instead; the default is `false`, and the click only
+fires when the normal firing conditions below are met. The handle is grabbable at
 all times while a target is selected; when the target is out of range, the
 fleet's map speed is at or above **100 km/h**, or no valid round plan exists,
 pulling does nothing at all—no firing, notice or retract—and releasing returns the handle normally. The rope's joints are drawn as short alternating segments and the chain reels
@@ -402,9 +409,11 @@ part counts and HP; a template can lose parts and still show 100% HP.
   200 ms) so the native `MAP_MAP` right-click cannot move the fleet. After a
   city is selected, the target stays programmed and the map is free again: a
   right-click moves the fleet normally without dropping the artillery
-  selection. The range ring is centered on the same drawn white marker (including
-  the high-zoom 1.3 projection and parallax offset), with the ring radius projected
-  by the same divisor. Text is the target terminal card beside the selected city.
+  selection. The range ring is centered like the native `displayLables` player
+  range circles: on the logical fleet anchor (`fleet + 0x150`) projected with the
+  current zoom divisor (`1.3` in high zoom, `1.0` otherwise), without the lead
+  `MapShipBody` cache or the high-zoom `Gfx_WorldToScreenShaken` parallax offset.
+  Its radius is projected by the same divisor. Text is the target terminal card beside the selected city.
   The target card is
   visible only at the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`). It
   has no border box: the text starts typing immediately on the first visible frame, one
@@ -736,7 +745,9 @@ cities alone.
   out of range, or with zero rounds: it should stay locked and a plain click
   must not fire or move the fleet. Grab the handle and pull it down while
   conditions are met; the barrage must start only after the downward pull, and
-  the cockpit panels should shake briefly with each report. Change the fleet's
+  the cockpit panels should shake briefly with each report. With `easy_lanyard`
+  on, a single click on the handle must fire when conditions are met and still
+  must not fire or move the fleet when they are not. Change the fleet's
   orders or altitude and confirm they still work. The countdown must advance
   with time compression and the gunfire must stop when another fleet is
   selected. Pressing the artillery button again must interrupt the barrage without changing the fleet's

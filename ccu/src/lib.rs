@@ -19,16 +19,19 @@ mod hgbb_stock;
 mod level_scale;
 mod map_overlay;
 mod objective_text;
+mod settings_provider;
 mod shelling;
 mod sound;
 mod tactical_hud;
 
-const CONFIG_PATH: &str = "Modloader/config/ccu.json";
+const CONFIG_PATH: &str = settings_provider::SETTINGS_CONFIG_PATH;
 
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 struct Config {
     enable: bool,
+    easy_lanyard: bool,
+    starting_shells: u32,
     combat_level_scaling: CombatLevelScaling,
 }
 
@@ -45,6 +48,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             enable: true,
+            easy_lanyard: false,
+            starting_shells: 500,
             combat_level_scaling: CombatLevelScaling::default(),
         }
     }
@@ -80,6 +85,9 @@ unsafe extern "C" fn init() -> bool {
 unsafe fn install() -> Result<(), String> {
     standalone::check_game()?;
     let config: Config = standalone::config(CONFIG_PATH)?;
+    if let Err(error) = settings_provider::verify_settings_defaults() {
+        log::error!("CCU: settings manifest default mismatch: {error}");
+    }
     if !config.enable {
         log::info!("CCU: disabled in {CONFIG_PATH}");
         return Ok(());
@@ -92,6 +100,8 @@ unsafe fn install() -> Result<(), String> {
         config.combat_level_scaling.min_scale,
         config.combat_level_scaling.max_scale,
     );
+    shelling::set_easy_lanyard(config.easy_lanyard);
+    hgbb_stock::configure_starting_shells(config.starting_shells);
     hgbb_media::install_media();
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
     hgbb_stock::install(&mut session)?;

@@ -566,6 +566,10 @@ pub(crate) fn configure(enabled: bool) {
     }
 }
 
+pub(crate) fn set_easy_lanyard(enabled: bool) {
+    lanyard::set_easy(enabled);
+}
+
 /// Whether the map-fleet contact lamp should glow.
 pub(crate) fn lamp_on() -> bool {
     ENABLED.load(Relaxed) && LAMP_ON.load(Relaxed)
@@ -1122,21 +1126,19 @@ unsafe extern "C" fn on_map_frame() {
     let selected_targeting =
         targeting_fleet.filter(|fleet| map_ready() && read::<usize>(PLAYER_ESCADRA) == fleet.0);
     let selected_fleet = selected_targeting.and_then(|fleet| live_fleet(fleet));
-    let targeting_origin = selected_fleet.and_then(|fleet| visual::drawn_fleet_position(fleet));
     // The targeting arrow is drawn at the post-ps_main seam (`on_map_overlay_post`) so its
     // cursor endpoint shares the cursor's unwarped screen space, matching native MISSILE_MARK.
-    // The shelling radius around the fleet the selection belongs to, drawn the way the game draws
-    // its own strategic missile launch radius: red while the target is out of reach, white once it
+    // The shelling radius around the fleet the selection belongs to follows the native
+    // `displayLables` player range circles: red while the target is out of reach, white once it
     // is inside the range.
     if selecting {
         if let Some(fleet) = selected_fleet {
             let range = estimate::range_km();
-            if let Some(centre) = visual::marker_screen_position(fleet) {
+            if let Some(centre) = visual::range_circle_centre(fleet) {
                 let in_range = match target_city {
                     // A picked city: the ring says whether its firing solution is in range.
-                    Some(city) => {
-                        targeting_origin.is_some_and(|origin| target_in_range(origin, city))
-                    }
+                    Some(city) => visual::target_screen_position(city)
+                        .is_some_and(|tip| visual::ring_contains(centre, range, tip)),
                     // Still picking: red only while the arrow reaches outside the ring.
                     None => visual::cursor_pre_fisheye_tip()
                         .is_some_and(|tip| visual::ring_contains(centre, range, tip)),
@@ -1304,8 +1306,8 @@ unsafe fn campaign_fleet_slots() -> Option<Range<usize>> {
 /// the newly selected fleet's marker.
 ///
 /// Uses `visual::drawn_fleet_marker` (`fleet + 0x150` when zoomed out, flagship body in high
-/// zoom) so the targeting arrow, range ring and shell launch origins all agree on the drawn white
-/// fleet marker.
+/// zoom) so the targeting arrow and shell launch origins agree on the drawn white fleet marker.
+/// The range ring instead follows the native `displayLables` range-circle centre.
 ///
 /// # Safety
 /// Called on the live map seam. Revalidate against the current selection or campaign roster
@@ -2281,6 +2283,7 @@ pub(crate) unsafe fn tick() {
         reset_when_off_map();
         return;
     }
+    hgbb_stock::grant_starting_stock();
     let abandoned_raid = encounter::reset_abandoned_on_map();
     encounter::mark_map_live();
     if abandoned_raid {
@@ -2632,7 +2635,8 @@ unsafe fn interrupt_barrage(state: &mut EscadraState, clock: f64, reason: &str) 
     true
 }
 
-/// Starts the barrage after the lanyard handle was pulled down past the trigger point.
+/// Starts the barrage after the lanyard handle was pulled down past the trigger point or clicked
+/// with `easy_lanyard`.
 unsafe fn fire_from_lanyard() -> bool {
     let Ok(mut menu) = MENU.try_lock() else {
         return false;
@@ -2681,7 +2685,7 @@ unsafe fn fire_from_lanyard() -> bool {
     sound::shelling_ranging_shot(weight);
     sound::shelling_windup();
     sound::shelling_radio_fire();
-    log::info!("CCU: lanyard pulled: barrage started");
+    log::info!("CCU: lanyard triggered: barrage started");
     true
 }
 

@@ -2,8 +2,9 @@
 //!
 //! The rope is a real chain of point-mass joints solved with position-based distance constraints,
 //! with the handle block as the heavy end mass. It appears when a city is selected, swings as the
-//! map camera pans, settles quickly, and fires only after the player grabs the handle and pulls it
-//! down while the barrage plan is valid. Its input uses the game's shared `Input_PushEvent` entry
+//! map camera pans, settles quickly, and fires after the player grabs the handle and pulls it down
+//! while the barrage plan is valid (or, with `easy_lanyard`, after a single click on the handle).
+//! Its input uses the game's shared `Input_PushEvent` entry
 //! (with a polling fallback) so a press on the handle never starts a map click or drag underneath.
 
 use std::{
@@ -270,6 +271,7 @@ const POSITION_Y: usize = 0x12c;
 const SCREEN_HALF_X: usize = 0x1_4801_fd10;
 const SCREEN_HALF_Y: usize = 0x1_4801_fd14;
 
+static EASY_LANYARD: AtomicBool = AtomicBool::new(false);
 static PRESS_PENDING: AtomicBool = AtomicBool::new(false);
 static PRESS_OWNED: AtomicBool = AtomicBool::new(false);
 static PRESS_X: AtomicU32 = AtomicU32::new(0);
@@ -536,6 +538,7 @@ unsafe fn update_anchor(state: &mut Lanyard, dt: f32) -> [f32; 2] {
 struct PointerInput {
     pointer: Option<[f32; 2]>,
     held: bool,
+    clicked: bool,
 }
 
 /// Polls the pointer and handles the press that grabs the handle, logging rejected presses.
@@ -551,6 +554,7 @@ unsafe fn handle_pointer(
     state.last_lmb_down = lmb_down;
     let pressed = visible && (event_press || poll_press);
     let held = PRESS_OWNED.load(Relaxed) || lmb_down;
+    let mut clicked = false;
 
     if pressed {
         if event_press {
@@ -585,6 +589,7 @@ unsafe fn handle_pointer(
                 state.grab_offset = [bob[0] - point[0], bob[1] - point[1]];
                 state.pull_history_len = 0;
                 state.pull_clock = 0.0;
+                clicked = true;
                 log::info!(
                     "CCU: lanyard grabbed at ({:.0},{:.0}), handle ({:.0},{:.0})",
                     point[0],
@@ -609,7 +614,11 @@ unsafe fn handle_pointer(
             }
         }
     }
-    PointerInput { pointer, held }
+    PointerInput {
+        pointer,
+        held,
+        clicked,
+    }
 }
 
 fn update_dropping(state: &mut Lanyard, dt: f32) {
@@ -839,7 +848,8 @@ fn publish_hit_geometry(state: &Lanyard) {
 }
 
 /// Updates the lanyard every game tick. Returns `true` on the frame the handle is pulled down far
-/// enough to fire while the firing conditions are met; the caller then starts the barrage.
+/// enough (or clicked with `easy_lanyard`) to fire while the firing conditions are met; the
+/// caller then starts the barrage.
 pub(super) unsafe fn update(visible: bool) -> bool {
     let now = Instant::now();
     let Ok(mut state) = LANYARD.try_lock() else {
@@ -852,28 +862,38 @@ pub(super) unsafe fn update(visible: bool) -> bool {
     let effective_accel = update_anchor(&mut state, dt);
     let pointer = visual::cursor_tip();
     let input = handle_pointer(pointer, &mut state, visible);
-    let fired = match state.mode {
-        Mode::Dropping => {
-            update_dropping(&mut state, dt);
-            false
+    let easy_click = input.clicked && EASY_LANYARD.load(Relaxed) && state.armed;
+    if easy_click {
+        state.mode = Mode::Retracting;
+        state.armed = false;
+        state.pull_history_len = 0;
+    }
+    let fired = if easy_click {
+        true
+    } else {
+        match state.mode {
+            Mode::Dropping => {
+                update_dropping(&mut state, dt);
+                false
+            }
+            Mode::Grabbed => update_grabbed(
+                &mut state,
+                visible,
+                dt,
+                effective_accel,
+                input.pointer,
+                input.held,
+            ),
+            Mode::Free => {
+                update_free(&mut state, dt, effective_accel);
+                false
+            }
+            Mode::Retracting => {
+                update_retracting(&mut state, dt);
+                false
+            }
+            Mode::Hidden => false,
         }
-        Mode::Grabbed => update_grabbed(
-            &mut state,
-            visible,
-            dt,
-            effective_accel,
-            input.pointer,
-            input.held,
-        ),
-        Mode::Free => {
-            update_free(&mut state, dt, effective_accel);
-            false
-        }
-        Mode::Retracting => {
-            update_retracting(&mut state, dt);
-            false
-        }
-        Mode::Hidden => false,
     };
     publish_hit_geometry(&state);
     fired
@@ -900,6 +920,11 @@ pub(super) fn set_armed(armed: bool) {
             log::info!("CCU: lanyard armed={armed}");
         }
     }
+}
+
+/// When enabled, a single click on the handle fires instead of requiring a downward pull.
+pub(super) fn set_easy(enabled: bool) {
+    EASY_LANYARD.store(enabled, Relaxed);
 }
 
 // --- drawing --------------------------------------------------------------------------------

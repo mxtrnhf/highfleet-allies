@@ -1,5 +1,7 @@
 {
   "enable": true,
+  "easy_lanyard": false,
+  "starting_shells": 500,
   "combat_level_scaling": {
     "enable": true,
     "reference_radius": 50.0,

@@ -959,9 +959,10 @@ unsafe fn screen_circle(centre: [f32; 2], radius: f32, color: u32, width: i32) {
     );
 }
 
-/// Draws the shelling radius around a screen centre the way the game draws its strategic missile
-/// launch radius: one `Gfx_DrawCircleClipped` call, zoom-scaled, red while the target is out of
-/// reach and white once it is inside.
+/// Draws the shelling radius around a screen centre using the same `Gfx_DrawCircleClipped`
+/// primitive as the game's strategic missile launch radius: zoom-scaled, red while the target is
+/// out of reach and white once it is inside. The caller supplies the `displayLables` range-circle
+/// centre so the ring stays concentric with the native player range circles.
 ///
 /// # Safety
 /// Call only on the Steam 1.163 campaign render seam. The native call writes only the mod-owned
@@ -2168,6 +2169,27 @@ unsafe fn shaken_offset(screen: [f32; 2], camera_distance: f32) -> Option<[f32; 
         .iter()
         .all(|value| value.is_finite())
         .then_some(offset)
+}
+
+/// Screen space centre of the native `displayLables` range circles around a fleet.
+///
+/// `displayLables` (`0x14010a980`) centres the white radar/FCR circle and the player range
+/// circle on the raw fleet anchor (`fleet + 0x150`) projected with the current zoom divisor
+/// (`1.3` in high zoom, `1.0` otherwise), never on the lead `MapShipBody` cache and without
+/// the high-zoom `Gfx_WorldToScreenShaken` parallax offset. The artillery range ring follows
+/// the same centre so it stays concentric with the native player range circles at every zoom.
+///
+/// # Safety
+/// Call only on the Steam 1.163 campaign render seam, with `fleet` a live escadra revalidated in
+/// this callback.
+pub(super) unsafe fn range_circle_centre(fleet: usize) -> Option<[f32; 2]> {
+    let world = rd::<[f32; 2]>(fleet + FLEET_POSITION)
+        .filter(|pos| pos.iter().all(|value| value.is_finite()))?;
+    let screen = project_with_divisor(world, projection_divisor());
+    screen
+        .iter()
+        .all(|value| value.is_finite())
+        .then_some(screen)
 }
 
 /// Screen space of the drawn white fleet marker in the map's pre-fisheye target, matching the
