@@ -1,3 +1,13 @@
+# 0.7.1
+
+- Harden manifest handling: skip invalid legacy values until a parseable path is
+  found, write configs atomically with original-byte rollback, catch apply panics
+  through the `C-unwind` callback ABI, and reject non-restart controls that have
+  no provider apply hook.
+- Share parsing/formatting helpers with providers, read config once per page
+  render, and log clearer diagnostics for malformed configs and invalid entries.
+- Add `docs/mod-settings-authoring.md`.
+
 # 0.7.0
 
 - Move JSON config loading/writing, path lookup, validation, formatting, key/text input and

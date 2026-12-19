@@ -2,7 +2,9 @@
 
 use std::ffi::CStr;
 
-use hf_mod_support::settings::{EntryV4, ProviderV4, StaticEntries, StaticProvider, ABI_VERSION};
+use hf_mod_support::settings::{
+    self, parse_toggle, EntryV4, ProviderV4, StaticEntries, StaticProvider, ABI_VERSION,
+};
 
 const KEY_ENABLED: &CStr = c"enabled";
 const KEY_LOG_PANIC: &CStr = c"logging.log_panic";
@@ -29,3 +31,25 @@ static PROVIDER: StaticProvider = StaticProvider::new(ProviderV4 {
 });
 
 hf_mod_support::export_settings_provider!(PROVIDER);
+
+pub(crate) fn verify_defaults() -> Result<(), String> {
+    let config = crate::Config::default();
+    expect_toggle(&ENTRIES.0[0], "ENABLED", config.enabled)?;
+    expect_toggle(&ENTRIES.0[1], "LOG PANIC", config.logging.log_panic)?;
+    expect_toggle(&ENTRIES.0[2], "FLARES", config.ai_flares.enabled)?;
+    expect_toggle(&ENTRIES.0[3], "MANEUVERS", config.tactics.enabled)?;
+    Ok(())
+}
+
+fn expect_toggle(entry: &EntryV4, label: &str, expected: bool) -> Result<(), String> {
+    let default = unsafe { settings::default_text(entry) }
+        .ok_or_else(|| format!("{label}: missing manifest default"))?;
+    let actual =
+        parse_toggle(default).ok_or_else(|| format!("{label}: invalid manifest toggle default"))?;
+    if actual != expected {
+        return Err(format!(
+            "{label}: manifest {actual:?} != config {expected:?}"
+        ));
+    }
+    Ok(())
+}

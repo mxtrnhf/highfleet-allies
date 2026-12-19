@@ -766,12 +766,9 @@ unsafe fn render_provider_page() {
         let _ = create_item_button(0, "(EMPTY)");
         return;
     }
+    let values = manifest::provider_values(&provider, &entries);
     for (index, entry) in entries.iter().take(MAX_ROWS).enumerate() {
-        let value = if entry.kind == CONTROL_GROUP {
-            String::new()
-        } else {
-            manifest::provider_value(&provider, entry)
-        };
+        let value = values.get(index).cloned().unwrap_or_default();
         let label = control_label(entry, &value);
         let _ = create_item_button(index, &label);
     }
@@ -786,12 +783,9 @@ unsafe fn refresh_provider_labels() {
         let entries = manifest::current_entries(&provider, &ui.path);
         (provider, entries)
     };
+    let values = manifest::provider_values(&provider, &entries);
     for (index, entry) in entries.iter().take(MAX_ROWS).enumerate() {
-        let value = if entry.kind == CONTROL_GROUP {
-            String::new()
-        } else {
-            manifest::provider_value(&provider, entry)
-        };
+        let value = values.get(index).cloned().unwrap_or_default();
         let label = control_label(entry, &value);
         update_item_label(index, label.as_bytes());
     }

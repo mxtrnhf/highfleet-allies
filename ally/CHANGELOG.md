@@ -1,3 +1,8 @@
+## v1.6.1
+
+- Use shared parsers in the live apply hook, add legacy flat logging fallbacks,
+  and log manifest/config default mismatches at startup.
+
 ## v1.6.0
 
 - Switch ALLIES to the declarative `hf_settings_provider_v4` manifest ABI. The manifest now

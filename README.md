@@ -65,7 +65,7 @@ campaign data.
 
 ## Development
 
-[Build and release guide](docs/development.md) · [Split-mod test matrix](docs/split-mod-test-matrix.md) ·
+[Build and release guide](docs/development.md) · [MOD SETTINGS manifest authoring](docs/mod-settings-authoring.md) · [Split-mod test matrix](docs/split-mod-test-matrix.md) ·
 [Allies](ally/CHANGELOG.md) · [AI](ai/CHANGELOG.md) · [ACES](aces/CHANGELOG.md) ·
 [CCU](ccu/CHANGELOG.md) · [QoL](qol/CHANGELOG.md)
 

@@ -37,6 +37,9 @@ pub(crate) unsafe fn version(version: *const c_char) -> bool {
 pub(crate) unsafe fn init() -> bool {
     let path = crate::config::PATH;
     let config = crate::config::load();
+    if let Err(error) = crate::settings_provider::verify_defaults() {
+        log::error!("hf_ally: settings manifest default mismatch: {error}");
+    }
     let supported_version = GAME_IS_STEAM_1_163.load(Ordering::Relaxed);
     let expected_image_base = GetModuleHandleA(std::ptr::null()) as usize == IMAGE_BASE;
 

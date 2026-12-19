@@ -2,7 +2,9 @@
 
 use std::ffi::{c_char, CStr};
 
-use hf_mod_support::settings::{EntryV4, ProviderV4, StaticEntries, StaticProvider, ABI_VERSION};
+use hf_mod_support::settings::{
+    self, parse_toggle, EntryV4, ProviderV4, StaticEntries, StaticProvider, ABI_VERSION,
+};
 
 const KEY_ENABLE: &CStr = c"enable";
 const KEY_CRASH_BUTTON: &CStr = c"crash_button";
@@ -30,7 +32,7 @@ static PROVIDER: StaticProvider = StaticProvider::new(ProviderV4 {
 
 hf_mod_support::export_settings_provider!(PROVIDER);
 
-unsafe extern "C" fn apply_live(key: *const c_char, value: *const c_char) -> i32 {
+unsafe extern "C-unwind" fn apply_live(key: *const c_char, value: *const c_char) -> i32 {
     if key.is_null() || value.is_null() {
         return 0;
     }
@@ -46,10 +48,22 @@ unsafe extern "C" fn apply_live(key: *const c_char, value: *const c_char) -> i32
     1
 }
 
-fn parse_toggle(text: &str) -> Option<bool> {
-    match text.trim() {
-        "ON" | "on" | "true" | "TRUE" | "1" => Some(true),
-        "OFF" | "off" | "false" | "FALSE" | "0" => Some(false),
-        _ => None,
+pub(crate) fn verify_defaults() -> Result<(), String> {
+    let config = crate::Config::default();
+    expect_toggle(&CONTROLS.0[0], "ENABLED", config.enable)?;
+    expect_toggle(&CONTROLS.0[1], "CRASH BUTTON", config.crash_button)?;
+    Ok(())
+}
+
+fn expect_toggle(entry: &EntryV4, label: &str, expected: bool) -> Result<(), String> {
+    let default = unsafe { settings::default_text(entry) }
+        .ok_or_else(|| format!("{label}: missing manifest default"))?;
+    let actual =
+        parse_toggle(default).ok_or_else(|| format!("{label}: invalid manifest toggle default"))?;
+    if actual != expected {
+        return Err(format!(
+            "{label}: manifest {actual:?} != config {expected:?}"
+        ));
     }
+    Ok(())
 }

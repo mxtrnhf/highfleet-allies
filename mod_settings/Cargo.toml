@@ -1,6 +1,6 @@
 [package]
 name = "hf-mod-settings"
-version = "0.7.0"
+version = "0.7.1"
 edition = "2021"
 description = "Native MOD SETTINGS handler page and JSON setting controls for HighFleet Steam 1.163."
 

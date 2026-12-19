@@ -223,7 +223,8 @@ pub struct ProviderV4 {
     pub entry_count: usize,
     /// Optional runtime apply callback for non-restart controls. Receives the
     /// canonical value string and returns 1 on success, 0 to roll the config back.
-    pub apply: Option<unsafe extern "C" fn(key: *const c_char, value: *const c_char) -> i32>,
+    /// Uses the unwind ABI so the handler's `catch_unwind` boundary contains panics.
+    pub apply: Option<unsafe extern "C-unwind" fn(key: *const c_char, value: *const c_char) -> i32>,
 }
 
 /// A `ProviderV4` wrapper that can be stored in a Rust `static`.
@@ -259,4 +260,80 @@ macro_rules! export_settings_provider {
             &$provider.0
         }
     };
+}
+
+
+/// Parses the canonical ON/OFF toggle text accepted by the handler.
+pub fn parse_toggle(text: &str) -> Option<bool> {
+    match text.trim() {
+        "ON" | "on" | "true" | "TRUE" | "1" => Some(true),
+        "OFF" | "off" | "false" | "FALSE" | "0" => Some(false),
+        _ => None,
+    }
+}
+
+/// Parses a decimal Windows virtual-key code accepted by the handler.
+pub fn parse_key_code(text: &str) -> Option<u32> {
+    let code: u32 = text.trim().parse().ok()?;
+    (code <= 0xff).then_some(code)
+}
+
+/// Parses one finite number (comma decimal separator allowed) within `min..=max`.
+pub fn parse_number_in_range(text: &str, min: f32, max: f32) -> Option<f32> {
+    let normalized = text.trim().replace(',', ".");
+    if normalized.is_empty() {
+        return None;
+    }
+    let value: f32 = normalized.parse().ok()?;
+    (value.is_finite() && value >= min && value <= max).then_some(value)
+}
+
+/// Parses a comma-separated finite number list within `min..=max` and item cap.
+pub fn parse_number_list(
+    text: &str,
+    max_items: usize,
+    min: f32,
+    max: f32,
+) -> Option<Vec<f32>> {
+    let mut values = Vec::new();
+    for token in text.split(',') {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        if max_items != 0 && values.len() >= max_items {
+            return None;
+        }
+        let value: f32 = token.parse().ok()?;
+        if !value.is_finite() || value < min || value > max {
+            return None;
+        }
+        values.push(value);
+    }
+    Some(values)
+}
+
+/// Returns the canonical displayed text for a finite number.
+pub fn format_number(value: f32) -> String {
+    value.to_string()
+}
+
+/// Returns the canonical displayed text for a number list.
+pub fn format_number_list(values: &[f32]) -> String {
+    values
+        .iter()
+        .map(|value| value.to_string())
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Reads a manifest entry's static default text.
+///
+/// # Safety
+/// `entry.default_value` must be null or point to static NUL-terminated UTF-8.
+pub unsafe fn default_text(entry: &EntryV4) -> Option<&'static str> {
+    if entry.default_value.is_null() {
+        return None;
+    }
+    CStr::from_ptr(entry.default_value).to_str().ok()
 }

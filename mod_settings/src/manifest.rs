@@ -1,14 +1,19 @@
 //! Provider manifest discovery and generic JSON-backed settings values.
 
 use std::{
+    collections::HashSet,
     ffi::{c_char, CStr, CString},
-    fs,
+    fs::{self, OpenOptions},
+    io::Write as _,
+    panic::{catch_unwind, AssertUnwindSafe},
 };
 
 use hf_mod_support::{
     settings::{
-        self, EntryV4, ProviderV4, ABI_VERSION, CONTROL_GROUP, CONTROL_KEY, CONTROL_TEXT,
-        CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED, FORMAT_NUMBER, FORMAT_NUMBER_LIST,
+        self, format_number, format_number_list, parse_key_code, parse_number_in_range,
+        parse_number_list, parse_toggle, EntryV4, ProviderV4, ABI_VERSION, CONTROL_GROUP,
+        CONTROL_KEY, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED, FORMAT_NUMBER,
+        FORMAT_NUMBER_LIST,
     },
     standalone,
 };
@@ -42,7 +47,7 @@ pub(crate) struct ProviderInfo {
     pub(crate) name: String,
     config_path: String,
     pub(crate) entries: Vec<EntryInfo>,
-    apply: Option<unsafe extern "C" fn(*const c_char, *const c_char) -> i32>,
+    apply: Option<unsafe extern "C-unwind" fn(*const c_char, *const c_char) -> i32>,
 }
 
 #[derive(Clone, Debug)]
@@ -55,6 +60,7 @@ enum EntryValue {
 
 pub(crate) unsafe fn discover_providers() -> Vec<ProviderInfo> {
     let mut providers = Vec::new();
+    let mut seen_ids = HashSet::new();
     for address in standalone::find_exports(settings::PROVIDER_EXPORT) {
         let get_provider: extern "C" fn() -> *const ProviderV4 = std::mem::transmute(address);
         let pointer = get_provider();
@@ -74,6 +80,10 @@ pub(crate) unsafe fn discover_providers() -> Vec<ProviderInfo> {
         if provider.entry_count > MAX_CONTROLS_PER_PROVIDER
             || (provider.entry_count != 0 && provider.entries.is_null())
         {
+            log::warn!(
+                "MOD SETTINGS: provider at {address:#x} has invalid entry table ({} entries)",
+                provider.entry_count
+            );
             continue;
         }
         let id = CStr::from_ptr(provider.id).to_string_lossy().into_owned();
@@ -81,11 +91,26 @@ pub(crate) unsafe fn discover_providers() -> Vec<ProviderInfo> {
         let config_path = CStr::from_ptr(provider.config_path)
             .to_string_lossy()
             .into_owned();
-        if config_path.is_empty() {
+        if id.is_empty() || config_path.is_empty() {
+            log::warn!("MOD SETTINGS: provider at {address:#x} has empty id or config path");
             continue;
         }
+        if !seen_ids.insert(id.clone()) {
+            log::error!("MOD SETTINGS: duplicate provider id {id:?} at {address:#x}; skipping");
+            continue;
+        }
+        let has_apply = provider.apply.is_some();
         let mut budget = ENTRY_BUDGET;
-        let entries = collect_entries(provider.entries, provider.entry_count, 0, &mut budget);
+        let mut keys = HashSet::new();
+        let entries = collect_entries(
+            provider.entries,
+            provider.entry_count,
+            0,
+            &mut budget,
+            &id,
+            has_apply,
+            &mut keys,
+        );
         providers.push(ProviderInfo {
             id,
             name,
@@ -94,6 +119,9 @@ pub(crate) unsafe fn discover_providers() -> Vec<ProviderInfo> {
             apply: provider.apply,
         });
         if providers.len() >= MAX_PROVIDERS {
+            log::warn!(
+                "MOD SETTINGS: more than {MAX_PROVIDERS} providers loaded; ignoring the rest"
+            );
             break;
         }
     }
@@ -106,27 +134,48 @@ unsafe fn collect_entries(
     count: usize,
     depth: usize,
     budget: &mut usize,
+    provider_id: &str,
+    has_apply: bool,
+    keys: &mut HashSet<String>,
 ) -> Vec<EntryInfo> {
     let mut entries = Vec::new();
     if pointer.is_null() || depth > MAX_ENTRY_DEPTH {
+        if depth > MAX_ENTRY_DEPTH {
+            log::warn!("MOD SETTINGS: {provider_id}: manifest nesting exceeds {MAX_ENTRY_DEPTH}");
+        }
         return entries;
     }
     for index in 0..count {
         if *budget == 0 {
+            log::warn!("MOD SETTINGS: {provider_id}: manifest entry budget exhausted");
             break;
         }
         *budget -= 1;
         let entry = &*pointer.add(index);
         if entry.label.is_null() {
+            log::warn!("MOD SETTINGS: {provider_id}: skipping entry #{index} without a label");
             continue;
         }
         let label = CStr::from_ptr(entry.label).to_string_lossy().into_owned();
         let kind = match entry.kind {
             CONTROL_TOGGLE | CONTROL_TEXT | CONTROL_GROUP | CONTROL_KEY => entry.kind,
-            _ => continue,
+            other => {
+                log::warn!(
+                    "MOD SETTINGS: {provider_id}: skipping {label:?} with unknown control kind {other}"
+                );
+                continue;
+            }
         };
         if kind == CONTROL_GROUP {
-            let children = collect_entries(entry.children, entry.child_count, depth + 1, budget);
+            let children = collect_entries(
+                entry.children,
+                entry.child_count,
+                depth + 1,
+                budget,
+                provider_id,
+                has_apply,
+                keys,
+            );
             entries.push(EntryInfo {
                 key: None,
                 label,
@@ -145,16 +194,35 @@ unsafe fn collect_entries(
             continue;
         }
         if entry.key.is_null() || entry.default_value.is_null() {
+            log::warn!("MOD SETTINGS: {provider_id}: skipping {label:?} without key/default");
             continue;
         }
         let value_kind = if kind == CONTROL_TEXT {
             match entry.value_kind {
                 FORMAT_NUMBER | FORMAT_NUMBER_LIST => entry.value_kind,
-                _ => continue,
+                other => {
+                    log::warn!(
+                        "MOD SETTINGS: {provider_id}: skipping {label:?} with unknown text format {other}"
+                    );
+                    continue;
+                }
             }
         } else {
             0
         };
+        let key_text = CStr::from_ptr(entry.key).to_string_lossy().into_owned();
+        if !keys.insert(key_text.clone()) {
+            log::error!(
+                "MOD SETTINGS: {provider_id}: duplicate control key {key_text:?} for {label:?}; skipping"
+            );
+            continue;
+        }
+        if path_parts(&key_text).is_none() {
+            log::error!(
+                "MOD SETTINGS: {provider_id}: invalid control key path {key_text:?} for {label:?}; skipping"
+            );
+            continue;
+        }
         let default_value = CStr::from_ptr(entry.default_value)
             .to_string_lossy()
             .into_owned();
@@ -169,9 +237,15 @@ unsafe fn collect_entries(
                 .map(str::to_owned)
                 .collect()
         };
+        if legacy_keys.iter().any(|path| path_parts(path).is_none()) {
+            log::error!(
+                "MOD SETTINGS: {provider_id}: invalid legacy path for {key_text:?}; skipping"
+            );
+            continue;
+        }
         let info = EntryInfo {
             key: Some(CStr::from_ptr(entry.key).to_owned()),
-            label,
+            label: label.clone(),
             kind,
             value_kind,
             max_len: entry.max_len as usize,
@@ -184,16 +258,33 @@ unsafe fn collect_entries(
             restart_required: entry.flags & ENTRY_RESTART_REQUIRED != 0,
             children: Vec::new(),
         };
-        if parse_entry_value(&info, &info.default_value).is_err() {
-            log::warn!(
-                "MOD SETTINGS: skipping entry {:?} with invalid default",
-                info.label
-            );
+        if let Err(reason) = validate_entry(&info, has_apply) {
+            log::error!("MOD SETTINGS: {provider_id}: skipping {label:?} ({key_text}): {reason}");
             continue;
         }
         entries.push(info);
     }
     entries
+}
+
+fn validate_entry(entry: &EntryInfo, has_apply: bool) -> Result<(), String> {
+    if !entry.restart_required && !has_apply {
+        return Err("non-restart control needs a provider apply hook".into());
+    }
+    if entry.kind == CONTROL_TEXT {
+        if entry.max_len == 0 {
+            return Err("text control max_len must be non-zero".into());
+        }
+        if entry.min_value.is_nan() || entry.max_value.is_nan() || entry.min_value > entry.max_value
+        {
+            return Err("invalid numeric range".into());
+        }
+        if entry.value_kind == FORMAT_NUMBER_LIST && entry.max_items == 0 {
+            return Err("number-list max_items must be non-zero".into());
+        }
+    }
+    parse_entry_value(entry, &entry.default_value)?;
+    Ok(())
 }
 
 pub(crate) fn resolve_entries<'a>(
@@ -222,8 +313,40 @@ pub(crate) fn provider_value(provider: &ProviderInfo, entry: &EntryInfo) -> Stri
     if key.to_bytes().is_empty() {
         return String::new();
     }
-    let document = config_document(provider).unwrap_or_else(|_| Value::Object(Map::new()));
-    let value = read_entry_value_from_doc(entry, &document);
+    let document = load_read_document(provider);
+    format_entry_from_document(entry, &document)
+}
+
+pub(crate) fn provider_values(provider: &ProviderInfo, entries: &[EntryInfo]) -> Vec<String> {
+    let document = load_read_document(provider);
+    entries
+        .iter()
+        .map(|entry| {
+            if entry.kind == CONTROL_GROUP {
+                String::new()
+            } else {
+                format_entry_from_document(entry, &document)
+            }
+        })
+        .collect()
+}
+
+fn load_read_document(provider: &ProviderInfo) -> Value {
+    match config_document(provider) {
+        Ok(document) => document,
+        Err(error) => {
+            log::warn!(
+                "MOD SETTINGS: {}: could not read {} ({error}); using defaults",
+                provider.id,
+                provider.config_path
+            );
+            Value::Object(Map::new())
+        }
+    }
+}
+
+fn format_entry_from_document(entry: &EntryInfo, document: &Value) -> String {
+    let value = read_entry_value_from_doc(entry, document);
     format_entry_value(entry, &value)
 }
 
@@ -240,20 +363,39 @@ pub(crate) unsafe fn apply_entry_value(
         .to_str()
         .map_err(|_| "entry key is not UTF-8".to_string())?;
     let parsed = parse_entry_value(entry, input)?;
-    let old_document = config_document(provider)?;
-    let mut new_document = old_document.clone();
-    prepare_parent_blocks(provider, key_text, &old_document, &mut new_document);
+    let snapshot = config_snapshot(provider)?;
+    let mut new_document = snapshot.document.clone();
+    prepare_parent_blocks(provider, key_text, &snapshot.document, &mut new_document);
     set_json_path(&mut new_document, key_text, value_to_json(entry, &parsed))?;
-    write_document(provider, &new_document)?;
+    write_snapshot(provider, &new_document)?;
     let canonical = format_entry_value(entry, &parsed);
     if !entry.restart_required {
         if let Some(apply) = provider.apply {
             let Ok(value_c) = CString::new(canonical.as_str()) else {
+                if let Err(error) = restore_snapshot(provider, &snapshot) {
+                    log::error!(
+                        "MOD SETTINGS: config rollback failed for {}: {error}",
+                        provider.id
+                    );
+                }
                 return Err("value contains NUL".into());
             };
-            let result = apply(key.as_ptr(), value_c.as_ptr());
-            if result <= 0 {
-                if let Err(error) = write_document(provider, &old_document) {
+            let outcome = catch_unwind(AssertUnwindSafe(|| unsafe {
+                apply(key.as_ptr(), value_c.as_ptr())
+            }));
+            let accepted = match outcome {
+                Ok(result) => result > 0,
+                Err(_) => {
+                    log::error!(
+                        "MOD SETTINGS: {} apply panic for {:?}",
+                        provider.id,
+                        entry.label
+                    );
+                    false
+                }
+            };
+            if !accepted {
+                if let Err(error) = restore_snapshot(provider, &snapshot) {
                     log::error!(
                         "MOD SETTINGS: config rollback failed for {}: {error}",
                         provider.id
@@ -266,18 +408,72 @@ pub(crate) unsafe fn apply_entry_value(
     Ok(canonical)
 }
 
-fn config_document(provider: &ProviderInfo) -> Result<Value, String> {
-    match fs::read_to_string(&provider.config_path) {
-        Ok(text) => serde_json::from_str(&text).map_err(|error| error.to_string()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Value::Object(Map::new())),
+struct ConfigSnapshot {
+    document: Value,
+    raw: Option<Vec<u8>>,
+}
+
+fn config_snapshot(provider: &ProviderInfo) -> Result<ConfigSnapshot, String> {
+    match fs::read(&provider.config_path) {
+        Ok(bytes) => {
+            let document: Value =
+                serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+            Ok(ConfigSnapshot {
+                document,
+                raw: Some(bytes),
+            })
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(ConfigSnapshot {
+            document: Value::Object(Map::new()),
+            raw: None,
+        }),
         Err(error) => Err(error.to_string()),
     }
 }
 
-fn write_document(provider: &ProviderInfo, document: &Value) -> Result<(), String> {
+fn config_document(provider: &ProviderInfo) -> Result<Value, String> {
+    config_snapshot(provider).map(|snapshot| snapshot.document)
+}
+
+fn write_snapshot(provider: &ProviderInfo, document: &Value) -> Result<(), String> {
     let mut bytes = serde_json::to_vec_pretty(document).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
-    fs::write(&provider.config_path, bytes).map_err(|error| error.to_string())
+    write_bytes_atomic(&provider.config_path, &bytes)
+}
+
+fn write_bytes_atomic(path: &str, bytes: &[u8]) -> Result<(), String> {
+    let temp = format!("{path}.{}.tmp", std::process::id());
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&temp)
+        .map_err(|error| error.to_string())?;
+    let write_result = file
+        .write_all(bytes)
+        .and_then(|_| file.flush())
+        .and_then(|_| file.sync_all());
+    drop(file);
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(error.to_string());
+    }
+    Ok(())
+}
+
+fn restore_snapshot(provider: &ProviderInfo, snapshot: &ConfigSnapshot) -> Result<(), String> {
+    match &snapshot.raw {
+        Some(bytes) => write_bytes_atomic(&provider.config_path, bytes),
+        None => match fs::remove_file(&provider.config_path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error.to_string()),
+        },
+    }
 }
 
 fn parse_entry_value(entry: &EntryInfo, text: &str) -> Result<EntryValue, String> {
@@ -285,72 +481,22 @@ fn parse_entry_value(entry: &EntryInfo, text: &str) -> Result<EntryValue, String
         CONTROL_TOGGLE => parse_toggle(text)
             .map(EntryValue::Toggle)
             .ok_or_else(|| format!("invalid toggle {text:?}")),
-        CONTROL_KEY => {
-            let code: u32 = text
-                .trim()
-                .parse()
-                .map_err(|_| format!("invalid key {text:?}"))?;
-            if code > 0xff {
-                return Err(format!("key code out of range: {text:?}"));
-            }
-            Ok(EntryValue::Key(code))
-        }
+        CONTROL_KEY => parse_key_code(text)
+            .map(EntryValue::Key)
+            .ok_or_else(|| format!("invalid key {text:?}")),
         CONTROL_TEXT => match entry.value_kind {
-            FORMAT_NUMBER => parse_number(entry, text).map(EntryValue::Number),
-            FORMAT_NUMBER_LIST => parse_number_list(entry, text).map(EntryValue::List),
+            FORMAT_NUMBER => parse_number_in_range(text, entry.min_value, entry.max_value)
+                .map(EntryValue::Number)
+                .ok_or_else(|| format!("invalid number {text:?}")),
+            FORMAT_NUMBER_LIST => {
+                parse_number_list(text, entry.max_items, entry.min_value, entry.max_value)
+                    .map(EntryValue::List)
+                    .ok_or_else(|| format!("invalid number list {text:?}"))
+            }
             _ => Err("unsupported text format".into()),
         },
         _ => Err("entry is not a control".into()),
     }
-}
-
-fn parse_toggle(text: &str) -> Option<bool> {
-    match text.trim() {
-        "ON" | "on" | "true" | "TRUE" | "1" => Some(true),
-        "OFF" | "off" | "false" | "FALSE" | "0" => Some(false),
-        _ => None,
-    }
-}
-
-fn parse_number(entry: &EntryInfo, text: &str) -> Result<f32, String> {
-    let normalized = text.trim().replace(',', ".");
-    if normalized.is_empty() {
-        return Err("number is empty".into());
-    }
-    let value: f32 = normalized
-        .parse()
-        .map_err(|_| format!("invalid number {text:?}"))?;
-    validate_number(entry, value, text)?;
-    Ok(value)
-}
-
-fn parse_number_list(entry: &EntryInfo, text: &str) -> Result<Vec<f32>, String> {
-    let mut values = Vec::new();
-    for token in text.split(',') {
-        let token = token.trim();
-        if token.is_empty() {
-            continue;
-        }
-        if entry.max_items != 0 && values.len() >= entry.max_items {
-            return Err(format!("at most {} values are supported", entry.max_items));
-        }
-        let value: f32 = token
-            .parse()
-            .map_err(|_| format!("invalid number {token:?}"))?;
-        validate_number(entry, value, token)?;
-        values.push(value);
-    }
-    Ok(values)
-}
-
-fn validate_number(entry: &EntryInfo, value: f32, text: &str) -> Result<(), String> {
-    if !value.is_finite() {
-        return Err(format!("number must be finite: {text:?}"));
-    }
-    if value < entry.min_value || value > entry.max_value {
-        return Err(format!("number out of range: {text:?}"));
-    }
-    Ok(())
 }
 
 fn format_entry_value(entry: &EntryInfo, value: &EntryValue) -> String {
@@ -359,12 +505,8 @@ fn format_entry_value(entry: &EntryInfo, value: &EntryValue) -> String {
             if *enabled { "ON" } else { "OFF" }.to_string()
         }
         (CONTROL_KEY, EntryValue::Key(code)) => code.to_string(),
-        (CONTROL_TEXT, EntryValue::Number(number)) => number.to_string(),
-        (CONTROL_TEXT, EntryValue::List(values)) => values
-            .iter()
-            .map(f32::to_string)
-            .collect::<Vec<_>>()
-            .join(", "),
+        (CONTROL_TEXT, EntryValue::Number(number)) => format_number(*number),
+        (CONTROL_TEXT, EntryValue::List(values)) => format_number_list(values),
         _ => String::new(),
     }
 }
@@ -381,6 +523,10 @@ fn value_to_json(entry: &EntryInfo, value: &EntryValue) -> Value {
     }
 }
 
+fn in_range(entry: &EntryInfo, value: f32) -> bool {
+    value.is_finite() && value >= entry.min_value && value <= entry.max_value
+}
+
 fn json_to_entry_value(entry: &EntryInfo, json: &Value) -> Option<EntryValue> {
     match entry.kind {
         CONTROL_TOGGLE => json.as_bool().map(EntryValue::Toggle),
@@ -393,20 +539,34 @@ fn json_to_entry_value(entry: &EntryInfo, json: &Value) -> Option<EntryValue> {
             FORMAT_NUMBER => json
                 .as_f64()
                 .map(|number| number as f32)
-                .filter(|number| validate_number(entry, *number, "").is_ok())
+                .filter(|number| in_range(entry, *number))
                 .map(EntryValue::Number),
             FORMAT_NUMBER_LIST => json.as_array().map(|array| {
                 let mut values = Vec::new();
                 for item in array {
                     if entry.max_items != 0 && values.len() >= entry.max_items {
+                        log::warn!(
+                            "MOD SETTINGS: {:?} has more than {} list items; ignoring extras",
+                            entry.label,
+                            entry.max_items
+                        );
                         break;
                     }
                     let Some(number) = item.as_f64().map(|number| number as f32) else {
+                        log::warn!(
+                            "MOD SETTINGS: {:?} list has a non-numeric item; ignoring it",
+                            entry.label
+                        );
                         continue;
                     };
-                    if validate_number(entry, number, "").is_ok() {
-                        values.push(number);
+                    if !in_range(entry, number) {
+                        log::warn!(
+                            "MOD SETTINGS: {:?} list item {number} is out of range; ignoring it",
+                            entry.label
+                        );
+                        continue;
                     }
+                    values.push(number);
                 }
                 EntryValue::List(values)
             }),
@@ -417,17 +577,20 @@ fn json_to_entry_value(entry: &EntryInfo, json: &Value) -> Option<EntryValue> {
 }
 
 fn read_entry_value_from_doc(entry: &EntryInfo, document: &Value) -> EntryValue {
-    let Some(key) = entry.key.as_ref() else {
-        return default_entry_value(entry);
-    };
-    if let Ok(key_text) = key.to_str() {
-        if let Some(json) = get_json_path(document, key_text) {
-            return json_to_entry_value(entry, json).unwrap_or_else(|| default_entry_value(entry));
+    if let Some(key) = entry.key.as_ref() {
+        if let Ok(key_text) = key.to_str() {
+            if let Some(json) = get_json_path(document, key_text) {
+                if let Some(value) = json_to_entry_value(entry, json) {
+                    return value;
+                }
+            }
         }
     }
     for legacy in &entry.legacy_keys {
         if let Some(json) = get_json_path(document, legacy) {
-            return json_to_entry_value(entry, json).unwrap_or_else(|| default_entry_value(entry));
+            if let Some(value) = json_to_entry_value(entry, json) {
+                return value;
+            }
         }
     }
     default_entry_value(entry)

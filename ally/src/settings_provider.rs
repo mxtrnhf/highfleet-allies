@@ -3,8 +3,9 @@
 use std::ffi::{c_char, CStr};
 
 use hf_mod_support::settings::{
-    EntryV4, ProviderV4, StaticEntries, StaticProvider, ABI_VERSION, ALLOW_COMMA, ALLOW_DIGITS,
-    ALLOW_DOT,
+    self, format_number, format_number_list, parse_key_code, parse_number_in_range,
+    parse_number_list, parse_toggle, EntryV4, ProviderV4, StaticEntries, StaticProvider,
+    ABI_VERSION, ALLOW_COMMA, ALLOW_DIGITS, ALLOW_DOT,
 };
 
 const KEY_ENABLED: &CStr = c"enabled";
@@ -70,14 +71,17 @@ static DEBUG_ENTRIES: StaticEntries<5> = StaticEntries([
 ]);
 
 static LOGGING_ENTRIES: StaticEntries<3> = StaticEntries([
-    EntryV4::toggle(KEY_LOG_DEBUG.as_ptr(), c"DEBUG LOG".as_ptr(), false, true),
-    EntryV4::toggle(KEY_LOG_GUI.as_ptr(), c"GUI INSPECT".as_ptr(), false, true),
+    EntryV4::toggle(KEY_LOG_DEBUG.as_ptr(), c"DEBUG LOG".as_ptr(), false, true)
+        .legacy(c"debug_log".as_ptr()),
+    EntryV4::toggle(KEY_LOG_GUI.as_ptr(), c"GUI INSPECT".as_ptr(), false, true)
+        .legacy(c"gui_inspect".as_ptr()),
     EntryV4::toggle(
         KEY_LOG_CREATURES.as_ptr(),
         c"LOG CREATURES".as_ptr(),
         false,
         true,
-    ),
+    )
+    .legacy(c"log_creatures".as_ptr()),
 ]);
 
 static ALLY_ENTRIES: StaticEntries<7> = StaticEntries([
@@ -126,7 +130,7 @@ static PROVIDER: StaticProvider = StaticProvider::new(ProviderV4 {
 
 hf_mod_support::export_settings_provider!(PROVIDER);
 
-unsafe extern "C" fn apply_live(key: *const c_char, value: *const c_char) -> i32 {
+unsafe extern "C-unwind" fn apply_live(key: *const c_char, value: *const c_char) -> i32 {
     if key.is_null() || value.is_null() {
         return 0;
     }
@@ -148,9 +152,11 @@ unsafe extern "C" fn apply_live(key: *const c_char, value: *const c_char) -> i32
             true
         })
     } else if key == KEY_OVERLAY_CIRCLES {
-        parse_circles(value).is_some_and(|radii| crate::debug_overlay::set_circles(&radii))
+        parse_number_list(value, 8, f32::MIN_POSITIVE, f32::MAX)
+            .is_some_and(|radii| crate::debug_overlay::set_circles(&radii))
     } else if key == KEY_OVERLAY_POINTER {
-        parse_pointer_length(value).is_some_and(crate::debug_overlay::set_pointer_length)
+        parse_number_in_range(value, 0.0, 100_000.0)
+            .is_some_and(crate::debug_overlay::set_pointer_length)
     } else if key == KEY_AI_AMMO {
         parse_toggle(value).is_some_and(|enabled| {
             crate::ally_ammo::set_enabled(enabled);
@@ -181,43 +187,87 @@ unsafe extern "C" fn apply_live(key: *const c_char, value: *const c_char) -> i32
     }
 }
 
-fn parse_toggle(text: &str) -> Option<bool> {
-    match text.trim() {
-        "ON" | "on" | "true" | "TRUE" | "1" => Some(true),
-        "OFF" | "off" | "false" | "FALSE" | "0" => Some(false),
-        _ => None,
-    }
+pub(crate) fn verify_defaults() -> Result<(), String> {
+    let config = crate::config::Config::default();
+    let debug = &config.debug_overlay;
+    expect_toggle(&ALLY_ENTRIES.0[0], "ENABLED", config.enabled)?;
+    expect_toggle(&ALLY_ENTRIES.0[1], "BOMBER AI", config.ally_bombers)?;
+    expect_toggle(&ALLY_ENTRIES.0[2], "ALLY RANDOM AMMO", config.ally_ai_ammo)?;
+    expect_key(&ALLY_ENTRIES.0[3], "RETREAT KEY", config.retreat_key)?;
+    expect_key(
+        &ALLY_ENTRIES.0[4],
+        "FOCUS TARGET KEY",
+        config.focus_target_key,
+    )?;
+    expect_toggle(&DEBUG_ENTRIES.0[0], "DEBUG OVERLAY / ENABLE", debug.enable)?;
+    expect_toggle(
+        &DEBUG_ENTRIES.0[1],
+        "DEBUG OVERLAY / AI WAYPOINT",
+        debug.ai_waypoint,
+    )?;
+    expect_toggle(
+        &DEBUG_ENTRIES.0[2],
+        "DEBUG OVERLAY / PREDICTION MARKER",
+        debug.prediction_marker,
+    )?;
+    expect_text(
+        &DEBUG_ENTRIES.0[3],
+        "DEBUG OVERLAY / CIRCLES",
+        &format_number_list(&debug.circles),
+    )?;
+    expect_text(
+        &DEBUG_ENTRIES.0[4],
+        "DEBUG OVERLAY / POINTER LENGTH",
+        &format_number(debug.pointer_length),
+    )?;
+    expect_toggle(
+        &LOGGING_ENTRIES.0[0],
+        "LOGGING / DEBUG LOG",
+        config.logging.debug_log,
+    )?;
+    expect_toggle(
+        &LOGGING_ENTRIES.0[1],
+        "LOGGING / GUI INSPECT",
+        config.logging.gui_inspect,
+    )?;
+    expect_toggle(
+        &LOGGING_ENTRIES.0[2],
+        "LOGGING / LOG CREATURES",
+        config.logging.log_creatures,
+    )?;
+    Ok(())
 }
 
-fn parse_key_code(text: &str) -> Option<u32> {
-    let code: u32 = text.trim().parse().ok()?;
-    (code <= 0xff).then_some(code)
+fn manifest_default(entry: &EntryV4) -> Result<&'static str, String> {
+    unsafe { settings::default_text(entry) }.ok_or_else(|| "missing default text".into())
 }
 
-fn parse_pointer_length(text: &str) -> Option<f32> {
-    let normalized = text.trim().replace(',', ".");
-    if normalized.is_empty() {
-        return None;
+fn expect_toggle(entry: &EntryV4, label: &str, expected: bool) -> Result<(), String> {
+    let actual = parse_toggle(manifest_default(entry)?)
+        .ok_or_else(|| format!("{label}: invalid manifest toggle default"))?;
+    if actual != expected {
+        return Err(format!(
+            "{label}: manifest {actual:?} != config {expected:?}"
+        ));
     }
-    let value: f32 = normalized.parse().ok()?;
-    (value.is_finite() && (0.0..=100_000.0).contains(&value)).then_some(value)
+    Ok(())
 }
 
-fn parse_circles(text: &str) -> Option<Vec<f32>> {
-    let mut values = Vec::new();
-    for token in text.split(',') {
-        let token = token.trim();
-        if token.is_empty() {
-            continue;
-        }
-        if values.len() >= 8 {
-            return None;
-        }
-        let value: f32 = token.parse().ok()?;
-        if !value.is_finite() || value <= 0.0 {
-            return None;
-        }
-        values.push(value);
+fn expect_key(entry: &EntryV4, label: &str, expected: u32) -> Result<(), String> {
+    let actual = parse_key_code(manifest_default(entry)?)
+        .ok_or_else(|| format!("{label}: invalid manifest key default"))?;
+    if actual != expected {
+        return Err(format!("{label}: manifest {actual} != config {expected}"));
     }
-    Some(values)
+    Ok(())
+}
+
+fn expect_text(entry: &EntryV4, label: &str, expected: &str) -> Result<(), String> {
+    let actual = manifest_default(entry)?;
+    if actual != expected {
+        return Err(format!(
+            "{label}: manifest {actual:?} != config {expected:?}"
+        ));
+    }
+    Ok(())
 }

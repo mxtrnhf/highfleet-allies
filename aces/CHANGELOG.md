@@ -1,3 +1,8 @@
+# 0.5.1
+
+- Use the shared toggle parser and report a manifest/default parity mismatch at
+  startup; apply callback uses the panic-safe unwind ABI.
+
 # 0.5.0
 
 - Switch ACES to the declarative `hf_settings_provider_v4` manifest ABI; config I/O stays in

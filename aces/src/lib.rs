@@ -53,6 +53,9 @@ unsafe extern "C" fn init() -> bool {
 unsafe fn install() -> Result<(), String> {
     standalone::check_game()?;
     let config: Config = standalone::config(CONFIG_PATH)?;
+    if let Err(error) = settings_provider::verify_defaults() {
+        log::error!("ACES: settings manifest default mismatch: {error}");
+    }
     if !config.enable {
         log::info!("ACES: disabled in {CONFIG_PATH}");
         return Ok(());

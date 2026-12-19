@@ -1,3 +1,8 @@
+## v1.3.1 — manifest parity checking
+
+- Check manifest toggle defaults against `Config::default()` at startup and log
+  any mismatch.
+
 ## v1.3.0 — declarative settings manifest
 
 - Switch Combat AI to the declarative `hf_settings_provider_v4` manifest ABI; all controls are
