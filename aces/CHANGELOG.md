@@ -1,3 +1,8 @@
+# 0.5.0
+
+- Switch ACES to the declarative `hf_settings_provider_v4` manifest ABI; config I/O stays in
+  `mod_settings`, while ACES only keeps the live `crash_button` apply hook.
+
 # 0.4.10
 
 - Add the restart-required **ENABLED** toggle to the ACES settings manifest,

@@ -133,38 +133,48 @@ type RenderTextFn = unsafe extern "win64" fn(
     f32,
 ) -> f32;
 
-/// Apply an external live update from the MOD SETTINGS handler.
-///
-/// # Safety
-/// `circles` must be null or point to `circle_count` readable `f32` values for this call.
-pub unsafe fn apply_live(
-    enable: bool,
-    ai_waypoint: bool,
-    prediction_marker: bool,
-    pointer_length: f32,
-    circles: *const f32,
-    circle_count: usize,
-) -> bool {
-    if circle_count > MAX_CIRCLES || (circle_count != 0 && circles.is_null()) {
+/// Live update of the debug-overlay master switch from MOD SETTINGS.
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+/// Live update of the AI waypoint marker setting from MOD SETTINGS.
+pub fn set_ai_waypoint(enabled: bool) {
+    AI_WAYPOINT.store(enabled, Ordering::Relaxed);
+}
+
+/// Live update of the prediction marker setting from MOD SETTINGS.
+pub fn set_prediction_marker(enabled: bool) {
+    PREDICTION_MARKER.store(enabled, Ordering::Relaxed);
+}
+
+/// Live update of the overlay pointer length from MOD SETTINGS.
+pub fn set_pointer_length(length: f32) -> bool {
+    if !length.is_finite() || !(0.0..=100_000.0).contains(&length) {
         return false;
     }
-    let mut radii = Vec::with_capacity(circle_count);
-    for index in 0..circle_count {
-        // SAFETY: caller guarantees `circle_count` readable values at `circles`.
-        radii.push(circles.add(index).read_unaligned());
-    }
-    configure(&crate::config::DebugOverlayConfig {
-        enable,
-        circles: radii,
-        ai_waypoint,
-        prediction_marker,
-        pointer_length,
-    });
+    POINTER_LENGTH.store(length.to_bits(), Ordering::Relaxed);
     true
 }
 
-/// Store the effective overlay settings; called once from [`crate::ally_reticles::install`]
-/// and from [`apply_live`] when MOD SETTINGS changes them.
+/// Live update of the overlay ring radii from MOD SETTINGS.
+pub fn set_circles(radii: &[f32]) -> bool {
+    if radii.len() > MAX_CIRCLES
+        || radii
+            .iter()
+            .any(|radius| !radius.is_finite() || *radius <= 0.0)
+    {
+        return false;
+    }
+    let Ok(mut stored) = CIRCLE_RADII.lock() else {
+        return false;
+    };
+    stored.clear();
+    stored.extend_from_slice(radii);
+    true
+}
+
+/// Store the effective overlay settings; called once from [`crate::ally_reticles::install`].
 pub fn configure(config: &crate::config::DebugOverlayConfig) {
     ENABLED.store(config.enable, Ordering::Relaxed);
     AI_WAYPOINT.store(config.ai_waypoint, Ordering::Relaxed);

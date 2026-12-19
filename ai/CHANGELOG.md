@@ -1,3 +1,8 @@
+## v1.3.0 — declarative settings manifest
+
+- Switch Combat AI to the declarative `hf_settings_provider_v4` manifest ABI; all controls are
+  declared with config paths, defaults and restart flags, with no config code in the mod.
+
 ## v1.2.14 — MOD SETTINGS manifest
 
 - Export the Combat AI settings provider declaring **ENABLED**, **LOG PANIC**,

@@ -1,3 +1,9 @@
+## v1.6.0
+
+- Switch ALLIES to the declarative `hf_settings_provider_v4` manifest ABI. The manifest now
+  declares controls, config paths, defaults and validation; `mod_settings` owns the JSON I/O.
+- Keep only the small live apply hook for debug-overlay fields, random ammo and key rebinds.
+
 ## v1.5.7
 
 - Add **RETREAT KEY** and **FOCUS TARGET KEY** `CONTROL_KEY` entries to the ALLIES settings

@@ -1,3 +1,11 @@
+# 0.7.0
+
+- Move JSON config loading/writing, path lookup, validation, formatting, key/text input and
+  rollback into `mod_settings` (`manifest.rs`).
+- Switch to the declarative `hf_settings_provider_v4` manifest ABI: mods declare their config
+  path, controls, defaults, validation and restart flags; the optional `apply` hook is only
+  used for live runtime updates.
+
 # 0.6.12
 
 - Add `CONTROL_KEY` to the settings manifest ABI: a key-binding row that enters capture

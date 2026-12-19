@@ -9,6 +9,7 @@ hf_mod_support::export_gui_host!();
 
 use hf_mod_support::{gui, gui_hooks, native_sound, patchy, standalone};
 
+mod manifest;
 mod page;
 
 const CONFIG_PATH: &str = "Modloader/config/mod_settings.json";

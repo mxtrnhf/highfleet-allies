@@ -7,10 +7,10 @@
 //! leaves the stock `TITLE_SQUARE` backdrop and `TITLE_BACK` arrow as the
 //! **MOD SETTINGS** page.
 //!
-//! Compatible mods export `hf_settings_provider_v1` (see `hf_mod_support::settings`).
+//! Compatible mods export `hf_settings_provider_v4` (see `hf_mod_support::settings`).
 //! The first page is built from every loaded provider's own display name; clicking
-//! one opens the controls declared by that provider, with labels and keys supplied
-//! by the mod itself. The handler contains no per-mod names or settings.
+//! one opens the controls declared by that provider manifest. The handler owns
+//! config reading/writing, validation, formatting and the optional live-apply hook.
 //!
 //! RE: `hf_ml/analysis/clickfunc/options-and-difficulty.md`,
 //! `hf_notes/docs/structures.md` (GUI widget) and `gui\0x2c0`
@@ -34,10 +34,10 @@ use hf_mod_support::{
     native_layout::{Body, Gui},
     native_sound,
     settings::{
-        self, EntryV3, ProviderV3, ABI_VERSION, ALLOW_COMMA, ALLOW_DIGITS, ALLOW_DOT, ALLOW_MINUS,
-        CONTROL_GROUP, CONTROL_KEY, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED,
+        ALLOW_COMMA, ALLOW_DIGITS, ALLOW_DOT, ALLOW_MINUS, CONTROL_GROUP, CONTROL_KEY,
+        CONTROL_TEXT, CONTROL_TOGGLE,
     },
-    standalone, time,
+    time,
 };
 
 use crate::patchy::{PatchSession, ReturnType, Trampoline};
@@ -52,10 +52,7 @@ const COPY_STRING: usize = 0x1_4000_56e0;
 /// Stock ClickFunc menu sound: `playSFXSound(0xb, "beep_01", root, 20.0, 1.0, ...)`.
 const MENU_CLICK_SOUND: &[u8] = b"beep_01\0";
 const MENU_CLICK_VOLUME: f32 = 20.0;
-const MAX_PROVIDERS: usize = 32;
-const MAX_CONTROLS_PER_PROVIDER: usize = 32;
 const MAX_ROWS: usize = 8;
-const VALUE_BUFFER: usize = 256;
 
 const TITLE_MOD_NAME: &[u8] = b"TITLE_MOD\0";
 const TITLE_MOD_TEXT: &CStr = c"MOD SETTINGS";
@@ -152,25 +149,7 @@ struct ButtonStyle {
     stage: i32,
 }
 
-#[derive(Clone)]
-struct EntryInfo {
-    key: Option<CString>,
-    label: String,
-    kind: u32,
-    max_len: usize,
-    allowed: u32,
-    restart_required: bool,
-    children: Vec<EntryInfo>,
-}
-
-#[derive(Clone)]
-struct ProviderInfo {
-    id: String,
-    name: String,
-    entries: Vec<EntryInfo>,
-    get_value: unsafe extern "C" fn(*const std::ffi::c_char, *mut u8, usize) -> usize,
-    set_value: unsafe extern "C" fn(*const std::ffi::c_char, *const std::ffi::c_char) -> i32,
-}
+use crate::manifest::{self, EntryInfo, ProviderInfo};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum View {
@@ -622,127 +601,6 @@ unsafe fn create_item_button(index: usize, text: &str) -> bool {
     .is_some()
 }
 
-unsafe fn discover_providers() -> Vec<ProviderInfo> {
-    let mut providers = Vec::new();
-    for address in standalone::find_exports(settings::PROVIDER_EXPORT) {
-        let get_provider: extern "C" fn() -> *const ProviderV3 = std::mem::transmute(address);
-        let pointer = get_provider();
-        if pointer.is_null() {
-            continue;
-        }
-        let provider = &*pointer;
-        if provider.abi_version != ABI_VERSION
-            || provider.struct_size < std::mem::size_of::<ProviderV3>() as u32
-        {
-            log::warn!("MOD SETTINGS: incompatible provider at {address:#x}");
-            continue;
-        }
-        if provider.id.is_null() || provider.name.is_null() {
-            continue;
-        }
-        if provider.entry_count > MAX_CONTROLS_PER_PROVIDER
-            || (provider.entry_count != 0 && provider.entries.is_null())
-        {
-            continue;
-        }
-        let id = CStr::from_ptr(provider.id).to_string_lossy().into_owned();
-        let name = CStr::from_ptr(provider.name).to_string_lossy().into_owned();
-        let mut budget = 128usize;
-        let entries = collect_entries(provider.entries, provider.entry_count, 0, &mut budget);
-        providers.push(ProviderInfo {
-            id,
-            name,
-            entries,
-            get_value: provider.get_value,
-            set_value: provider.set_value,
-        });
-        if providers.len() >= MAX_PROVIDERS {
-            break;
-        }
-    }
-    providers.sort_by(|a, b| a.name.cmp(&b.name).then_with(|| a.id.cmp(&b.id)));
-    providers
-}
-
-unsafe fn collect_entries(
-    pointer: *const EntryV3,
-    count: usize,
-    depth: usize,
-    budget: &mut usize,
-) -> Vec<EntryInfo> {
-    let mut entries = Vec::new();
-    if pointer.is_null() || depth > 8 {
-        return entries;
-    }
-    for index in 0..count {
-        if *budget == 0 {
-            break;
-        }
-        *budget -= 1;
-        let entry = &*pointer.add(index);
-        if entry.label.is_null() {
-            continue;
-        }
-        let label = CStr::from_ptr(entry.label).to_string_lossy().into_owned();
-        let kind = match entry.kind {
-            CONTROL_TOGGLE | CONTROL_TEXT | CONTROL_GROUP | CONTROL_KEY => entry.kind,
-            _ => continue,
-        };
-        if kind == CONTROL_GROUP {
-            let children = collect_entries(entry.children, entry.child_count, depth + 1, budget);
-            entries.push(EntryInfo {
-                key: None,
-                label,
-                kind,
-                max_len: 0,
-                allowed: 0,
-                restart_required: false,
-                children,
-            });
-        } else {
-            if entry.key.is_null() {
-                continue;
-            }
-            entries.push(EntryInfo {
-                key: Some(CStr::from_ptr(entry.key).to_owned()),
-                label,
-                kind,
-                max_len: entry.max_len as usize,
-                allowed: entry.allowed,
-                restart_required: entry.flags & ENTRY_RESTART_REQUIRED != 0,
-                children: Vec::new(),
-            });
-        }
-    }
-    entries
-}
-
-fn resolve_entries<'a>(provider: &'a ProviderInfo, path: &[usize]) -> Option<&'a [EntryInfo]> {
-    let mut entries = provider.entries.as_slice();
-    for &index in path {
-        let entry = entries.get(index)?;
-        if entry.kind != CONTROL_GROUP {
-            return None;
-        }
-        entries = entry.children.as_slice();
-    }
-    Some(entries)
-}
-
-fn current_entries(provider: &ProviderInfo, path: &[usize]) -> Vec<EntryInfo> {
-    resolve_entries(provider, path).unwrap_or(&[]).to_vec()
-}
-
-unsafe fn provider_value(provider: &ProviderInfo, entry: &EntryInfo) -> String {
-    let Some(key) = entry.key.as_ref() else {
-        return String::new();
-    };
-    let mut buffer = [0u8; VALUE_BUFFER];
-    let length = (provider.get_value)(key.as_ptr(), buffer.as_mut_ptr(), buffer.len());
-    let length = length.min(buffer.len());
-    String::from_utf8_lossy(&buffer[..length]).into_owned()
-}
-
 fn display_value(value: &str) -> &str {
     if value.is_empty() {
         "(EMPTY)"
@@ -839,7 +697,7 @@ fn control_label(entry: &EntryInfo, value: &str) -> String {
 }
 
 unsafe fn show_mod_list() {
-    let providers = discover_providers();
+    let providers = manifest::discover_providers();
     clear_dynamic_controls();
     {
         let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -894,7 +752,7 @@ unsafe fn render_provider_page() {
         let Some(provider) = ui.providers.get(ui.selected).cloned() else {
             return;
         };
-        let entries = current_entries(&provider, &ui.path);
+        let entries = manifest::current_entries(&provider, &ui.path);
         (provider, entries)
     };
     if entries.len() > MAX_ROWS {
@@ -912,7 +770,7 @@ unsafe fn render_provider_page() {
         let value = if entry.kind == CONTROL_GROUP {
             String::new()
         } else {
-            provider_value(&provider, entry)
+            manifest::provider_value(&provider, entry)
         };
         let label = control_label(entry, &value);
         let _ = create_item_button(index, &label);
@@ -925,14 +783,14 @@ unsafe fn refresh_provider_labels() {
         let Some(provider) = ui.providers.get(ui.selected).cloned() else {
             return;
         };
-        let entries = current_entries(&provider, &ui.path);
+        let entries = manifest::current_entries(&provider, &ui.path);
         (provider, entries)
     };
     for (index, entry) in entries.iter().take(MAX_ROWS).enumerate() {
         let value = if entry.kind == CONTROL_GROUP {
             String::new()
         } else {
-            provider_value(&provider, entry)
+            manifest::provider_value(&provider, entry)
         };
         let label = control_label(entry, &value);
         update_item_label(index, label.as_bytes());
@@ -942,7 +800,9 @@ unsafe fn refresh_provider_labels() {
 unsafe fn current_provider_entry(index: usize) -> Option<(ProviderInfo, EntryInfo)> {
     let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let provider = ui.providers.get(ui.selected)?.clone();
-    let entry = resolve_entries(&provider, &ui.path)?.get(index)?.clone();
+    let entry = manifest::resolve_entries(&provider, &ui.path)?
+        .get(index)?
+        .clone();
     Some((provider, entry))
 }
 
@@ -1142,26 +1002,21 @@ unsafe fn toggle_control(index: usize) {
     let Some((provider, entry)) = current_provider_entry(index) else {
         return;
     };
-    let Some(key) = entry.key.as_ref() else {
-        return;
-    };
-    let current = provider_value(&provider, &entry);
+    let current = manifest::provider_value(&provider, &entry);
     let next = if current == "ON" { "OFF" } else { "ON" };
-    let Ok(next) = CString::new(next) else {
-        return;
-    };
-    let result = (provider.set_value)(key.as_ptr(), next.as_ptr());
-    if result > 0 {
-        let updated = provider_value(&provider, &entry);
-        record_restart_change(&provider, &entry, &current, &updated);
-        refresh_provider_labels();
-        log::info!("MOD SETTINGS: {} / {} updated", provider.id, entry.label);
-    } else {
-        log::error!(
-            "MOD SETTINGS: {} rejected {} update",
-            provider.id,
-            entry.label
-        );
+    match manifest::apply_entry_value(&provider, &entry, next) {
+        Ok(updated) => {
+            record_restart_change(&provider, &entry, &current, &updated);
+            refresh_provider_labels();
+            log::info!("MOD SETTINGS: {} / {} updated", provider.id, entry.label);
+        }
+        Err(error) => {
+            log::error!(
+                "MOD SETTINGS: {} rejected {} update: {error}",
+                provider.id,
+                entry.label
+            );
+        }
     }
 }
 
@@ -1169,7 +1024,7 @@ unsafe fn start_edit(index: usize) {
     let Some((provider, entry)) = current_provider_entry(index) else {
         return;
     };
-    let buffer = provider_value(&provider, &entry);
+    let buffer = manifest::provider_value(&provider, &entry);
     {
         let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         ui.edit = Some(EditSession {
@@ -1250,20 +1105,12 @@ unsafe fn try_commit_edit() -> Result<(), String> {
         ui.edit = None;
         return Ok(());
     }
-    let Some(key) = entry.key.as_ref() else {
-        return Err("entry is not a control".into());
-    };
-    let old_value = provider_value(&provider, &entry);
-    let value = CString::new(buffer).map_err(|_| "NUL in input".to_string())?;
-    let result = (provider.set_value)(key.as_ptr(), value.as_ptr());
-    if result <= 0 {
-        return Err(format!("{} rejected {}", provider.id, entry.label));
-    }
+    let old_value = manifest::provider_value(&provider, &entry);
+    let updated = manifest::apply_entry_value(&provider, &entry, &buffer)?;
     {
         let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         ui.edit = None;
     }
-    let updated = provider_value(&provider, &entry);
     record_restart_change(&provider, &entry, &old_value, &updated);
     let label = control_label(&entry, &updated);
     update_item_label(index, label.as_bytes());
@@ -1282,7 +1129,7 @@ unsafe fn cancel_edit() {
     let Some((provider, entry)) = current_provider_entry(index) else {
         return;
     };
-    let value = provider_value(&provider, &entry);
+    let value = manifest::provider_value(&provider, &entry);
     let label = control_label(&entry, &value);
     update_item_label(index, label.as_bytes());
 }
@@ -1408,32 +1255,25 @@ unsafe fn commit_key_capture(index: usize, vk: u32) {
         cancel_edit();
         return;
     }
-    let Some(key) = entry.key.as_ref() else {
-        cancel_edit();
-        return;
+    let old_value = manifest::provider_value(&provider, &entry);
+    let updated = match manifest::apply_entry_value(&provider, &entry, &vk.to_string()) {
+        Ok(updated) => updated,
+        Err(error) => {
+            log::warn!(
+                "MOD SETTINGS: {} rejected {} binding: {error}",
+                provider.id,
+                entry.label
+            );
+            cancel_edit();
+            return;
+        }
     };
-    let old_value = provider_value(&provider, &entry);
-    let Ok(value) = CString::new(vk.to_string()) else {
-        cancel_edit();
-        return;
-    };
-    let result = (provider.set_value)(key.as_ptr(), value.as_ptr());
-    if result <= 0 {
-        log::warn!(
-            "MOD SETTINGS: {} rejected {} binding",
-            provider.id,
-            entry.label
-        );
-        cancel_edit();
-        return;
-    }
     {
         let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         if ui.edit.as_ref().is_some_and(|edit| edit.control == index) {
             ui.edit = None;
         }
     }
-    let updated = provider_value(&provider, &entry);
     record_restart_change(&provider, &entry, &old_value, &updated);
     let label = control_label(&entry, &updated);
     update_item_label(index, label.as_bytes());
