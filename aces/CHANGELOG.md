@@ -1,3 +1,8 @@
+# 0.4.10
+
+- Add the restart-required **ENABLED** toggle to the ACES settings manifest,
+  backed by the root `enable` flag in `aces.json`.
+
 # 0.4.9
 
 - Move the ACES provider to the `hf_settings_provider_v3` entry ABI (adds restart-required flags).

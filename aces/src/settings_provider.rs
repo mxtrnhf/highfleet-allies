@@ -7,24 +7,39 @@ use std::{
 
 use hf_mod_support::settings::{
     EntryV3, ProviderV3, StaticEntries, StaticProvider, ABI_VERSION, CONTROL_TOGGLE,
+    ENTRY_RESTART_REQUIRED,
 };
 use serde_json::{Map, Value};
 
 use crate::CONFIG_PATH;
 
+const KEY_ENABLE: &CStr = c"enable";
 const KEY_CRASH_BUTTON: &CStr = c"crash_button";
+const LABEL_ENABLE: &CStr = c"ENABLED";
 const LABEL_CRASH_BUTTON: &CStr = c"CRASH BUTTON";
 
-static CONTROLS: StaticEntries<1> = StaticEntries([EntryV3 {
-    key: KEY_CRASH_BUTTON.as_ptr(),
-    label: LABEL_CRASH_BUTTON.as_ptr(),
-    kind: CONTROL_TOGGLE,
-    max_len: 0,
-    allowed: 0,
-    flags: 0,
-    children: std::ptr::null(),
-    child_count: 0,
-}]);
+static CONTROLS: StaticEntries<2> = StaticEntries([
+    EntryV3 {
+        key: KEY_ENABLE.as_ptr(),
+        label: LABEL_ENABLE.as_ptr(),
+        kind: CONTROL_TOGGLE,
+        max_len: 0,
+        allowed: 0,
+        flags: ENTRY_RESTART_REQUIRED,
+        children: std::ptr::null(),
+        child_count: 0,
+    },
+    EntryV3 {
+        key: KEY_CRASH_BUTTON.as_ptr(),
+        label: LABEL_CRASH_BUTTON.as_ptr(),
+        kind: CONTROL_TOGGLE,
+        max_len: 0,
+        allowed: 0,
+        flags: 0,
+        children: std::ptr::null(),
+        child_count: 0,
+    },
+]);
 
 static PROVIDER: StaticProvider = StaticProvider::new(ProviderV3 {
     abi_version: ABI_VERSION,
@@ -44,14 +59,14 @@ unsafe extern "C" fn get_value(key: *const c_char, buffer: *mut u8, capacity: us
         return 0;
     }
     let key = CStr::from_ptr(key);
-    if key != KEY_CRASH_BUTTON {
-        return 0;
-    }
-    let value = if read_crash_button().unwrap_or(false) {
-        "ON"
+    let enabled = if key == KEY_ENABLE {
+        read_enable().unwrap_or(true)
+    } else if key == KEY_CRASH_BUTTON {
+        read_crash_button().unwrap_or(false)
     } else {
-        "OFF"
+        return 0;
     };
+    let value = if enabled { "ON" } else { "OFF" };
     write_text(buffer, capacity, value)
 }
 
@@ -60,19 +75,27 @@ unsafe extern "C" fn set_value(key: *const c_char, value: *const c_char) -> i32 
         return 0;
     }
     let key = CStr::from_ptr(key);
-    if key != KEY_CRASH_BUTTON {
-        return 0;
-    }
     let Some(enabled) = parse_toggle(CStr::from_ptr(value).to_str().unwrap_or("")) else {
         return 0;
     };
-    if let Err(error) = write_crash_button(enabled) {
-        log::error!("ACES: MOD SETTINGS could not save crash_button={enabled}: {error}");
-        return 0;
+    if key == KEY_ENABLE {
+        if let Err(error) = write_enable(enabled) {
+            log::error!("ACES: MOD SETTINGS could not save enable={enabled}: {error}");
+            return 0;
+        }
+        log::info!("ACES: MOD SETTINGS enable set to {enabled}");
+        1
+    } else if key == KEY_CRASH_BUTTON {
+        if let Err(error) = write_crash_button(enabled) {
+            log::error!("ACES: MOD SETTINGS could not save crash_button={enabled}: {error}");
+            return 0;
+        }
+        crate::shipworks::set_crash_enabled(enabled);
+        log::info!("ACES: MOD SETTINGS crash_button set to {enabled}");
+        1
+    } else {
+        0
     }
-    crate::shipworks::set_crash_enabled(enabled);
-    log::info!("ACES: MOD SETTINGS crash_button set to {enabled}");
-    1
 }
 
 pub(crate) unsafe fn write_text(buffer: *mut u8, capacity: usize, text: &str) -> usize {
@@ -90,6 +113,15 @@ pub(crate) fn parse_toggle(text: &str) -> Option<bool> {
     }
 }
 
+pub(crate) fn read_enable() -> Result<bool, String> {
+    let text = fs::read_to_string(CONFIG_PATH).map_err(|error| error.to_string())?;
+    let document: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    Ok(document
+        .get("enable")
+        .and_then(Value::as_bool)
+        .unwrap_or(true))
+}
+
 pub(crate) fn read_crash_button() -> Result<bool, String> {
     let text = fs::read_to_string(CONFIG_PATH).map_err(|error| error.to_string())?;
     let document: Value = serde_json::from_str(&text).map_err(|error| error.to_string())?;
@@ -99,7 +131,15 @@ pub(crate) fn read_crash_button() -> Result<bool, String> {
         .unwrap_or(false))
 }
 
+pub(crate) fn write_enable(enabled: bool) -> Result<(), String> {
+    write_bool("enable", enabled)
+}
+
 pub(crate) fn write_crash_button(enabled: bool) -> Result<(), String> {
+    write_bool("crash_button", enabled)
+}
+
+fn write_bool(key: &str, enabled: bool) -> Result<(), String> {
     let mut document = match fs::read_to_string(CONFIG_PATH) {
         Ok(text) => serde_json::from_str::<Value>(&text).map_err(|error| error.to_string())?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Value::Object(Map::new()),
@@ -108,7 +148,7 @@ pub(crate) fn write_crash_button(enabled: bool) -> Result<(), String> {
     let object = document
         .as_object_mut()
         .ok_or_else(|| "config root is not a JSON object".to_string())?;
-    object.insert("crash_button".into(), Value::Bool(enabled));
+    object.insert(key.into(), Value::Bool(enabled));
     let mut bytes = serde_json::to_vec_pretty(&document).map_err(|error| error.to_string())?;
     bytes.push(b'\n');
     fs::write(CONFIG_PATH, bytes).map_err(|error| error.to_string())
