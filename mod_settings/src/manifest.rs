@@ -11,9 +11,9 @@ use std::{
 use hf_mod_support::{
     settings::{
         self, format_number, format_number_list, parse_key_code, parse_number_in_range,
-        parse_number_list, parse_toggle, EntryV4, ProviderV4, ABI_VERSION, CONTROL_GROUP,
-        CONTROL_KEY, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED, FORMAT_NUMBER,
-        FORMAT_NUMBER_LIST,
+        parse_number_list, parse_toggle, EntryV4, ProviderV5, ABI_VERSION, CONTROL_ENUM,
+        CONTROL_GROUP, CONTROL_KEY, CONTROL_TEXT, CONTROL_TOGGLE, ENTRY_RESTART_REQUIRED,
+        FORMAT_NUMBER, FORMAT_NUMBER_LIST,
     },
     standalone,
 };
@@ -36,6 +36,7 @@ pub(crate) struct EntryInfo {
     pub(crate) min_value: f32,
     pub(crate) max_value: f32,
     pub(crate) default_value: String,
+    pub(crate) choices: Vec<String>,
     pub(crate) legacy_keys: Vec<String>,
     pub(crate) restart_required: bool,
     pub(crate) children: Vec<EntryInfo>,
@@ -56,20 +57,21 @@ enum EntryValue {
     Key(u32),
     Number(f32),
     List(Vec<f32>),
+    Enum(String),
 }
 
 pub(crate) unsafe fn discover_providers() -> Vec<ProviderInfo> {
     let mut providers = Vec::new();
     let mut seen_ids = HashSet::new();
     for address in standalone::find_exports(settings::PROVIDER_EXPORT) {
-        let get_provider: extern "C" fn() -> *const ProviderV4 = std::mem::transmute(address);
+        let get_provider: extern "C" fn() -> *const ProviderV5 = std::mem::transmute(address);
         let pointer = get_provider();
         if pointer.is_null() {
             continue;
         }
         let provider = &*pointer;
         if provider.abi_version != ABI_VERSION
-            || provider.struct_size < std::mem::size_of::<ProviderV4>() as u32
+            || provider.struct_size < std::mem::size_of::<ProviderV5>() as u32
         {
             log::warn!("MOD SETTINGS: incompatible provider at {address:#x}");
             continue;
@@ -158,7 +160,9 @@ unsafe fn collect_entries(
         }
         let label = CStr::from_ptr(entry.label).to_string_lossy().into_owned();
         let kind = match entry.kind {
-            CONTROL_TOGGLE | CONTROL_TEXT | CONTROL_GROUP | CONTROL_KEY => entry.kind,
+            CONTROL_TOGGLE | CONTROL_TEXT | CONTROL_GROUP | CONTROL_KEY | CONTROL_ENUM => {
+                entry.kind
+            }
             other => {
                 log::warn!(
                     "MOD SETTINGS: {provider_id}: skipping {label:?} with unknown control kind {other}"
@@ -187,6 +191,7 @@ unsafe fn collect_entries(
                 min_value: f32::NEG_INFINITY,
                 max_value: f32::INFINITY,
                 default_value: String::new(),
+                choices: Vec::new(),
                 legacy_keys: Vec::new(),
                 restart_required: false,
                 children,
@@ -226,6 +231,23 @@ unsafe fn collect_entries(
         let default_value = CStr::from_ptr(entry.default_value)
             .to_string_lossy()
             .into_owned();
+        let choices = if entry.choices.is_null() {
+            Vec::new()
+        } else {
+            CStr::from_ptr(entry.choices)
+                .to_string_lossy()
+                .split(';')
+                .map(str::trim)
+                .filter(|choice| !choice.is_empty())
+                .map(str::to_owned)
+                .collect()
+        };
+        if kind == CONTROL_ENUM && choices.is_empty() {
+            log::error!(
+                "MOD SETTINGS: {provider_id}: skipping {label:?} ({key_text}): enum has no choices"
+            );
+            continue;
+        }
         let legacy_keys = if entry.legacy_key.is_null() {
             Vec::new()
         } else {
@@ -254,6 +276,7 @@ unsafe fn collect_entries(
             min_value: entry.min_value,
             max_value: entry.max_value,
             default_value,
+            choices,
             legacy_keys,
             restart_required: entry.flags & ENTRY_RESTART_REQUIRED != 0,
             children: Vec::new(),
@@ -507,6 +530,7 @@ fn format_entry_value(entry: &EntryInfo, value: &EntryValue) -> String {
         (CONTROL_KEY, EntryValue::Key(code)) => code.to_string(),
         (CONTROL_TEXT, EntryValue::Number(number)) => format_number(*number),
         (CONTROL_TEXT, EntryValue::List(values)) => format_number_list(values),
+        (CONTROL_ENUM, EntryValue::Enum(choice)) => choice.clone(),
         _ => String::new(),
     }
 }
@@ -519,6 +543,7 @@ fn value_to_json(entry: &EntryInfo, value: &EntryValue) -> Value {
         (CONTROL_TEXT, EntryValue::List(values)) => {
             Value::Array(values.iter().map(|v| Value::from(*v)).collect())
         }
+        (CONTROL_ENUM, EntryValue::Enum(choice)) => Value::String(choice.clone()),
         _ => Value::Null,
     }
 }
@@ -572,6 +597,10 @@ fn json_to_entry_value(entry: &EntryInfo, json: &Value) -> Option<EntryValue> {
             }),
             _ => None,
         },
+        CONTROL_ENUM => json
+            .as_str()
+            .filter(|choice| entry.choices.iter().any(|allowed| allowed == choice))
+            .map(|choice| EntryValue::Enum(choice.to_string())),
         _ => None,
     }
 }
@@ -604,6 +633,7 @@ fn default_entry_value(entry: &EntryInfo) -> EntryValue {
             FORMAT_NUMBER_LIST => EntryValue::List(Vec::new()),
             _ => EntryValue::Number(0.0),
         },
+        CONTROL_ENUM => EntryValue::Enum(entry.default_value.clone()),
         _ => EntryValue::Toggle(false),
     })
 }

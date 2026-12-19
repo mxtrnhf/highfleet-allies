@@ -1,15 +1,16 @@
 //! C ABI between the MOD SETTINGS handler and compatible mod settings providers.
 //!
-//! A compatible mod exports `hf_settings_provider_v4` returning a pointer to a
-//! static [`ProviderV4`] manifest. The manifest declares its JSON config file and
+//! A compatible mod exports `hf_settings_provider_v5` returning a pointer to a
+//! static [`ProviderV5`] manifest. The manifest declares its JSON config file and
 //! controls; the handler discovers loaded modules, renders the tree, reads/writes
 //! the config, formats/validates values and calls the optional live-apply hook.
 
+pub use hf_settings_macros::HfSettingsManifest;
 use std::ffi::{c_char, CStr};
 
 /// Versioned export name looked up in every loaded module.
-pub const PROVIDER_EXPORT: &CStr = c"hf_settings_provider_v4";
-pub const ABI_VERSION: u32 = 4;
+pub const PROVIDER_EXPORT: &CStr = c"hf_settings_provider_v5";
+pub const ABI_VERSION: u32 = 5;
 
 /// Entry kinds understood by the handler.
 pub const CONTROL_TOGGLE: u32 = 0;
@@ -18,6 +19,8 @@ pub const CONTROL_GROUP: u32 = 2;
 /// Decimal Windows virtual-key code (`0` disables the binding); the handler captures
 /// the key when the control is clicked.
 pub const CONTROL_KEY: u32 = 3;
+/// One of a fixed list of string choices; the handler cycles on click.
+pub const CONTROL_ENUM: u32 = 4;
 
 /// Numeric storage/input format for `CONTROL_TEXT`.
 pub const FORMAT_NUMBER: u32 = 0;
@@ -59,6 +62,8 @@ pub struct EntryV4 {
     pub max_value: f32,
     /// Textual default value in the handler's canonical format.
     pub default_value: *const c_char,
+    /// `;`-separated choices for `CONTROL_ENUM`; null otherwise.
+    pub choices: *const c_char,
     /// Optional `;`-separated legacy JSON paths read when `key` is absent/invalid.
     pub legacy_key: *const c_char,
     /// Child controls/groups for `CONTROL_GROUP`; null for controls.
@@ -89,6 +94,7 @@ impl EntryV4 {
             } else {
                 c"OFF".as_ptr()
             },
+            choices: std::ptr::null(),
             legacy_key: std::ptr::null(),
             children: std::ptr::null(),
             child_count: 0,
@@ -113,6 +119,7 @@ impl EntryV4 {
             min_value: 0.0,
             max_value: 255.0,
             default_value,
+            choices: std::ptr::null(),
             legacy_key: std::ptr::null(),
             children: std::ptr::null(),
             child_count: 0,
@@ -142,6 +149,7 @@ impl EntryV4 {
             min_value,
             max_value,
             default_value,
+            choices: std::ptr::null(),
             legacy_key: std::ptr::null(),
             children: std::ptr::null(),
             child_count: 0,
@@ -172,17 +180,40 @@ impl EntryV4 {
             min_value,
             max_value,
             default_value,
+            choices: std::ptr::null(),
             legacy_key: std::ptr::null(),
             children: std::ptr::null(),
             child_count: 0,
         }
     }
 
-    pub const fn group(
+    pub const fn enum_choice(
+        key: *const c_char,
         label: *const c_char,
-        children: *const EntryV4,
-        child_count: usize,
+        default_value: *const c_char,
+        choices: *const c_char,
+        restart: bool,
     ) -> Self {
+        Self {
+            key,
+            label,
+            kind: CONTROL_ENUM,
+            value_kind: 0,
+            flags: if restart { ENTRY_RESTART_REQUIRED } else { 0 },
+            max_len: 0,
+            allowed: 0,
+            max_items: 0,
+            min_value: f32::NEG_INFINITY,
+            max_value: f32::INFINITY,
+            default_value,
+            choices,
+            legacy_key: std::ptr::null(),
+            children: std::ptr::null(),
+            child_count: 0,
+        }
+    }
+
+    pub const fn group(label: *const c_char, children: *const EntryV4, child_count: usize) -> Self {
         Self {
             key: std::ptr::null(),
             label,
@@ -195,6 +226,7 @@ impl EntryV4 {
             min_value: f32::NEG_INFINITY,
             max_value: f32::INFINITY,
             default_value: std::ptr::null(),
+            choices: std::ptr::null(),
             legacy_key: std::ptr::null(),
             children,
             child_count,
@@ -210,7 +242,7 @@ impl EntryV4 {
 /// A compatible mod's settings manifest. Static for the process lifetime.
 #[repr(C)]
 #[derive(Clone, Copy)]
-pub struct ProviderV4 {
+pub struct ProviderV5 {
     pub abi_version: u32,
     pub struct_size: u32,
     /// Stable identifier, e.g. `"aces"` / `"hf_ally"`.
@@ -227,16 +259,16 @@ pub struct ProviderV4 {
     pub apply: Option<unsafe extern "C-unwind" fn(key: *const c_char, value: *const c_char) -> i32>,
 }
 
-/// A `ProviderV4` wrapper that can be stored in a Rust `static`.
+/// A `ProviderV5` wrapper that can be stored in a Rust `static`.
 #[repr(transparent)]
-pub struct StaticProvider(pub ProviderV4);
+pub struct StaticProvider(pub ProviderV5);
 
 // SAFETY: provider tables are immutable process-lifetime data; callbacks are
 // called on the game thread only.
 unsafe impl Sync for StaticProvider {}
 
 impl StaticProvider {
-    pub const fn new(provider: ProviderV4) -> Self {
+    pub const fn new(provider: ProviderV5) -> Self {
         Self(provider)
     }
 }
@@ -256,12 +288,11 @@ macro_rules! export_settings_provider {
         ///
         /// Safety: the returned pointer refers to a process-lifetime static table.
         #[no_mangle]
-        pub extern "C" fn hf_settings_provider_v4() -> *const $crate::settings::ProviderV4 {
+        pub extern "C" fn hf_settings_provider_v5() -> *const $crate::settings::ProviderV5 {
             &$provider.0
         }
     };
 }
-
 
 /// Parses the canonical ON/OFF toggle text accepted by the handler.
 pub fn parse_toggle(text: &str) -> Option<bool> {
@@ -289,12 +320,7 @@ pub fn parse_number_in_range(text: &str, min: f32, max: f32) -> Option<f32> {
 }
 
 /// Parses a comma-separated finite number list within `min..=max` and item cap.
-pub fn parse_number_list(
-    text: &str,
-    max_items: usize,
-    min: f32,
-    max: f32,
-) -> Option<Vec<f32>> {
+pub fn parse_number_list(text: &str, max_items: usize, min: f32, max: f32) -> Option<Vec<f32>> {
     let mut values = Vec::new();
     for token in text.split(',') {
         let token = token.trim();

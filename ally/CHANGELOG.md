@@ -1,3 +1,8 @@
+## v1.7.0
+
+- Replace the handwritten ALLIES manifest with `HfSettingsManifest` schemas and
+  typed live handlers; export `hf_settings_provider_v5`.
+
 ## v1.6.1
 
 - Use shared parsers in the live apply hook, add legacy flat logging fallbacks,

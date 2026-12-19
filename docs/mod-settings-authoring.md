@@ -1,98 +1,110 @@
 # Adding a MOD SETTINGS manifest
 
-Compatible mods export a declarative `hf_settings_provider_v4` manifest from
-`src/settings_provider.rs`. The `mod_settings` DLL owns the native Settings page,
-input capture, JSON config reads/writes, validation, formatting, restart tracking
-and config rollback. A provider only declares its config file and controls, plus a
-small live-apply callback if any control is not restart-required.
+Compatible mods derive a `HfSettingsManifest` schema in `src/settings_provider.rs`.
+`mod_settings` owns the native Settings page, pagination, input capture, JSON
+config reads/writes, validation, formatting, restart tracking and rollback. A mod
+declares its config file and controls, provides typed live handlers for non-restart
+controls, and keeps its normal startup config loader. Mods still work without
+`mod_settings`; manual JSON edits remain valid.
 
-## Minimal modifier checklist
-
-1. Add `hf-mod-support` (path `../shared` in this repository) to the mod.
-2. Create `src/settings_provider.rs` with a `ProviderV4` and `EntryV4` table.
-3. Call `hf_mod_support::export_settings_provider!(PROVIDER);`.
-4. Add `mod settings_provider;` to `lib.rs`.
-5. For every non-restart control, provide the `apply` callback; discovery rejects
-   non-restart controls when the provider has no apply hook.
-6. Add a startup parity check (`verify_defaults`) comparing manifest defaults with
-   the mod's config defaults, and log any mismatch.
-
-## Example manifest
+## Example
 
 ```rust
-use std::ffi::{c_char, CStr};
-use hf_mod_support::settings::{
-    self, parse_toggle, EntryV4, ProviderV4, StaticEntries, StaticProvider, ABI_VERSION,
-};
+use hf_mod_support::settings::HfSettingsManifest;
 
-const KEY_ENABLED: &CStr = c"enabled";
-const KEY_BUTTON: &CStr = c"crash_button";
-
-static ENTRIES: StaticEntries<2> = StaticEntries([
-    EntryV4::toggle(KEY_ENABLED.as_ptr(), c"ENABLED".as_ptr(), true, true),
-    EntryV4::toggle(KEY_BUTTON.as_ptr(), c"CRASH BUTTON".as_ptr(), false, false),
-]);
-
-static PROVIDER: StaticProvider = StaticProvider::new(ProviderV4 {
-    abi_version: ABI_VERSION,
-    struct_size: std::mem::size_of::<ProviderV4>() as u32,
-    id: c"my_mod".as_ptr(),
-    name: c"MY MOD".as_ptr(),
-    config_path: c"Modloader/config/my_mod.json".as_ptr(),
-    entries: ENTRIES.0.as_ptr(),
-    entry_count: ENTRIES.0.len(),
-    apply: Some(apply_live),
-});
-
-hf_mod_support::export_settings_provider!(PROVIDER);
-
-unsafe extern "C-unwind" fn apply_live(key: *const c_char, value: *const c_char) -> i32 {
-    if key.is_null() || value.is_null() {
-        return 0;
-    }
-    if CStr::from_ptr(key) == KEY_BUTTON
-        && parse_toggle(CStr::from_ptr(value).to_str().unwrap_or(""))
-            == Some(true)
-    {
-        crate::apply_button(true);
-        return 1;
-    }
-    1
+#[derive(HfSettingsManifest)]
+#[settings(
+    id = "my_mod",
+    name = "MY MOD",
+    config = "Modloader/config/my_mod.json",
+    root = crate::Config
+)]
+struct MySettings {
+    #[setting(toggle, key = "enabled", label = "ENABLED", restart, default = true, probe = enabled)]
+    enabled: (),
+    #[setting(toggle, key = "button", label = "CRASH BUTTON", default = false, probe = crash_button, apply = apply_button)]
+    button: (),
+    #[setting(keybind, key = "retreat_key", label = "RETREAT KEY", default = "119", probe = retreat_key, apply = apply_retreat)]
+    retreat_key: (),
+    #[setting(number, key = "range", label = "RANGE", default = "300", max_len = 24, digits, dot, comma, min = 0.0, max = 100000.0, probe = range, apply = apply_range)]
+    range: (),
+    #[setting(number_list, key = "circles", label = "CIRCLES", default = "250, 500, 1000", max_len = 64, max_items = 8, digits, dot, comma, min = f32::MIN_POSITIVE, max = f32::MAX, probe = circles, apply = apply_circles)]
+    circles: (),
+    #[setting(enum, key = "mode", label = "MODE", choices = "OFF;LOW;HIGH", default = "LOW", probe = mode, apply = apply_mode)]
+    mode: (),
 }
+
+fn apply_button(enabled: bool) -> bool { /* update runtime */ true }
+fn apply_retreat(code: u32) -> bool { /* update runtime */ true }
+fn apply_range(value: f32) -> bool { /* update runtime */ true }
+fn apply_circles(values: &[f32]) -> bool { /* update runtime */ true }
+fn apply_mode(choice: &str) -> bool { /* update runtime */ true }
 ```
 
-## Declaring controls
+Required steps:
 
-- `EntryV4::toggle(key, label, default_on, restart)`
-  - JSON `bool`; displays `ON` / `OFF`.
-- `EntryV4::keybind(key, label, default_decimal, restart)`
-  - JSON `u32` Windows virtual-key code; click the row, then press a key. `ESC`
-    cancels capture. `0` displays `NONE` and disables the binding.
-- `EntryV4::text_number(key, label, default_text, max_len, allowed, min, max, restart)`
-  - JSON number; comma decimal input is accepted (`300,5` -> `300.5`).
-- `EntryV4::text_number_list(key, label, default_text, max_len, max_items, allowed, min, max, restart)`
-  - JSON array of numbers; UI text is comma-separated (`250, 500, 1000`).
-- `EntryV4::group(label, children, child_count)`
-  - Nested menu page; controls inside groups declare full dot paths.
+1. Add `hf-mod-support` to the crate.
+2. Add `mod settings_provider;` to `lib.rs`.
+3. Derive `HfSettingsManifest` on the provider schema (and on group schemas),
+   exporting `hf_settings_provider_v5` automatically.
+4. Call `settings_provider::verify_settings_defaults()` at startup and log any
+   error; this checks manifest defaults against `<root as Default>::default()` via
+   each `probe = path.to.field`.
+5. Non-restart controls require `apply = typed_handler`. Restart controls use
+   `restart`. `mod_settings` rejects manifests that break this rule.
 
-`key` is also the dot-separated JSON path in the provider config. Use
-`EntryV4::legacy(c"old.path;another.path".as_ptr())` for old JSON locations read
-when the primary path is missing or invalid. Writes go to the primary path.
+## Attribute reference
 
-`restart = true` marks the control `[RESTART]`; after changing one, returning it
-to its startup value clears the restart warning. `restart = false` calls the
-provider `apply` callback after writing the config. If `apply` returns `<= 0` or
-panics (the callback uses the unwind ABI and is caught by the handler), the
-original config bytes are restored atomically.
+Provider/group schema attributes:
 
-## Current limits and diagnostics
+- `#[settings(id = "...", name = "...", config = "Modloader/config/mod.json", root = crate::Config)]`
+  declares the provider manifest and default-verification root.
+- `#[settings(entries = GROUP_ENTRIES, root = crate::Config)]` declares a nested
+  group schema; its generated static is `GROUP_ENTRIES`.
 
-- Up to 32 providers, 32 top-level entries per provider, 8 nested depths and 128
+Control kind flags in `#[setting(...)]` (exactly one):
+
+- `toggle` — JSON `bool`, displays `ON` / `OFF`.
+- `keybind` — JSON `u32` Windows virtual-key code; click the row, then press a
+  key (`ESC` cancels). `0` displays `NONE`.
+- `number` — JSON number; comma decimal input accepted (`300,5`).
+- `number_list` — JSON array of numbers; UI text is comma-separated.
+- `enum` — JSON string from a fixed `;`-separated `choices` list; clicking cycles
+  through the choices.
+- `group` — nested page using `table = DEBUG_ENTRIES`. Group controls declare full
+  dot-path `key`s and `probe`s rooted at the root config.
+
+Common key/value fields:
+
+- `key = "json.path"` — dot path written in the config; also the dispatch key.
+- `label = "DISPLAY LABEL"` — button text.
+- `default = ...` — canonical default (`true`/`false` for toggles, decimal for
+  keybind/number, comma list for number_list, string for enum).
+- `probe = field.path` — path from the root config used for startup default parity.
+- `restart` — marks `[RESTART]` and omits live dispatch.
+- `apply = handler` — typed live handler (`bool`, `u32`, `f32`, `&[f32]`, or
+  `&str`). The macro generates the `C-unwind` dispatcher and W^X-safe wrapper.
+- `legacy = "old.path;another.path"` — read fallbacks when the primary path is
+  missing or invalid; writes always target `key`.
+- `max_len`, `max_items`, `min`, `max` — number/list constraints.
+- Character flags for text fields: `digits`, `dot`, `comma`, `minus`.
+
+## Tooling and limits
+
+Run the source-level manifest checker after editing a schema:
+
+```
+python3 hf_dev_tools/settings_manifest_check.py highfleet-allies
+```
+
+It validates schema syntax, unique provider IDs/key paths, config paths, defaults,
+ranges, enum choices and restart/apply rules without launching the game.
+
+Current limits:
+
+- Up to 32 providers, 32 top-level entries per provider, nesting depth 8 and 128
   total entries per provider.
-- The settings page shows 8 rows; extra rows log a truncation warning.
-- Invalid manifests are skipped with `MOD SETTINGS: <provider>:` diagnostics naming
-  the label, key and reason (invalid default, duplicate key, missing apply hook,
-  bad path/range, etc.).
-- Links in config writes use a temporary file + fsync + rename in the same folder.
-- The generic parser/validator/formatter in `shared/settings.rs` is shared by the
-  handler and apply callbacks so accepted text stays in sync.
+- The page displays 8 rows at a time with `< PREV` / `NEXT >` buttons when a
+  provider or group has more entries.
+- Config writes are atomic (temp file + flush + fsync + rename), and rollback
+  restores the original raw bytes if a live handler rejects/panics.

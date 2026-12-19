@@ -516,7 +516,7 @@ unsafe extern "C" fn init() -> bool {
         return false;
     }
     let config = load_config();
-    if let Err(error) = settings_provider::verify_defaults() {
+    if let Err(error) = settings_provider::verify_settings_defaults() {
         log::error!("hf_ai: settings manifest default mismatch: {error}");
     }
     if !config.enabled {

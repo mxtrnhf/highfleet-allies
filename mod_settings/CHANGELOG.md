@@ -1,3 +1,12 @@
+# 0.8.0
+
+- Move to the `hf_settings_provider_v5` manifest ABI and derive macro-driven
+  single-schema manifests.
+- Add `CONTROL_ENUM` choice controls and paginated provider/group pages with
+  `< PREV` / `NEXT >` buttons for more than 8 rows.
+- Add `hf_dev_tools/settings_manifest_check.py` and update the authoring guide for
+  the declarative schema and typed live handlers.
+
 # 0.7.1
 
 - Harden manifest handling: skip invalid legacy values until a parseable path is

@@ -1,6 +1,6 @@
 [package]
 name = "hf-mod-support"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 publish = false
 
@@ -8,6 +8,7 @@ publish = false
 path = "lib.rs"
 
 [dependencies]
+hf-settings-macros = { path = "../shared_macros" }
 highfleet = { git = "https://github.com/logdot/highfleet-rs.git", rev = "05c62078c6f896c141713a68b3991663e121b7bf" }
 patchy_host = { package = "highfleet-patchy-client", git = "https://github.com/logdot/Highfleet-Modloader.git", tag = "v4.2.0-preview.1" }
 log = "0.4.28"

@@ -1,3 +1,8 @@
+# 0.6.0
+
+- Replace the handwritten ACES manifest with the `HfSettingsManifest` derive
+  schema and typed `crash_button` handler; export `hf_settings_provider_v5`.
+
 # 0.5.1
 
 - Use the shared toggle parser and report a manifest/default parity mismatch at

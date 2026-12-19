@@ -1,3 +1,9 @@
+## v1.4.0 — derive-schema manifest
+
+- Replace the handwritten Combat AI manifest with the `HfSettingsManifest`
+  derive schema and automatic default parity verification; export
+  `hf_settings_provider_v5`.
+
 ## v1.3.1 — manifest parity checking
 
 - Check manifest toggle defaults against `Config::default()` at startup and log

@@ -7,7 +7,7 @@
 //! leaves the stock `TITLE_SQUARE` backdrop and `TITLE_BACK` arrow as the
 //! **MOD SETTINGS** page.
 //!
-//! Compatible mods export `hf_settings_provider_v4` (see `hf_mod_support::settings`).
+//! Compatible mods export `hf_settings_provider_v5` (see `hf_mod_support::settings`).
 //! The first page is built from every loaded provider's own display name; clicking
 //! one opens the controls declared by that provider manifest. The handler owns
 //! config reading/writing, validation, formatting and the optional live-apply hook.
@@ -34,8 +34,8 @@ use hf_mod_support::{
     native_layout::{Body, Gui},
     native_sound,
     settings::{
-        ALLOW_COMMA, ALLOW_DIGITS, ALLOW_DOT, ALLOW_MINUS, CONTROL_GROUP, CONTROL_KEY,
-        CONTROL_TEXT, CONTROL_TOGGLE,
+        ALLOW_COMMA, ALLOW_DIGITS, ALLOW_DOT, ALLOW_MINUS, CONTROL_ENUM, CONTROL_GROUP,
+        CONTROL_KEY, CONTROL_TEXT, CONTROL_TOGGLE,
     },
     time,
 };
@@ -52,7 +52,11 @@ const COPY_STRING: usize = 0x1_4000_56e0;
 /// Stock ClickFunc menu sound: `playSFXSound(0xb, "beep_01", root, 20.0, 1.0, ...)`.
 const MENU_CLICK_SOUND: &[u8] = b"beep_01\0";
 const MENU_CLICK_VOLUME: f32 = 20.0;
-const MAX_ROWS: usize = 8;
+const PAGE_SIZE: usize = 8;
+const NAV_PREV_INDEX: usize = PAGE_SIZE;
+const NAV_NEXT_INDEX: usize = PAGE_SIZE + 1;
+const NAV_PREV_LABEL: &str = "< PREV";
+const NAV_NEXT_LABEL: &str = "NEXT >";
 
 const TITLE_MOD_NAME: &[u8] = b"TITLE_MOD\0";
 const TITLE_MOD_TEXT: &CStr = c"MOD SETTINGS";
@@ -171,6 +175,7 @@ struct UiState {
     providers: Vec<ProviderInfo>,
     selected: usize,
     path: Vec<usize>,
+    page: usize,
     edit: Option<EditSession>,
 }
 
@@ -181,6 +186,7 @@ impl UiState {
             providers: Vec::new(),
             selected: 0,
             path: Vec::new(),
+            page: 0,
             edit: None,
         }
     }
@@ -573,6 +579,17 @@ unsafe fn update_item_label(index: usize, label: &[u8]) {
     update_control_label(&name, label);
 }
 
+unsafe fn update_control_item_label(control_index: usize, label: &[u8]) {
+    let page = {
+        let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui.page
+    };
+    let slot = control_index.saturating_sub(page * PAGE_SIZE);
+    if slot < PAGE_SIZE {
+        update_item_label(slot, label);
+    }
+}
+
 unsafe fn create_item_button(index: usize, text: &str) -> bool {
     let Some(mut style) = style_snapshot() else {
         return false;
@@ -704,30 +721,43 @@ unsafe fn show_mod_list() {
         ui.view = View::ModList;
         ui.selected = 0;
         ui.path.clear();
+        ui.page = 0;
         ui.edit = None;
         ui.providers = providers;
     }
-    let names: Vec<String> = {
-        let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        ui.providers
-            .iter()
-            .map(|provider| provider.name.clone())
-            .collect()
-    };
-    if names.len() > MAX_ROWS {
-        log::warn!(
-            "MOD SETTINGS: {} providers; showing first {MAX_ROWS}",
-            names.len()
-        );
-    }
-    if names.is_empty() {
-        let _ = create_item_button(0, "NO COMPATIBLE MODS");
-    } else {
-        for (index, name) in names.iter().take(MAX_ROWS).enumerate() {
-            let _ = create_item_button(index, name);
-        }
-    }
+    render_mod_list();
     PAGE_ACTIVE.store(true, Ordering::Relaxed);
+}
+
+unsafe fn render_mod_list() {
+    clear_dynamic_controls();
+    let (providers, page) = {
+        let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            ui.providers
+                .iter()
+                .map(|provider| provider.name.clone())
+                .collect::<Vec<_>>(),
+            ui.page,
+        )
+    };
+    if providers.is_empty() {
+        let _ = create_item_button(0, "NO COMPATIBLE MODS");
+        return;
+    }
+    let pages = (providers.len() + PAGE_SIZE - 1) / PAGE_SIZE;
+    let page = page.min(pages.saturating_sub(1));
+    let start = page * PAGE_SIZE;
+    let end = (start + PAGE_SIZE).min(providers.len());
+    for (display_index, name) in providers[start..end].iter().enumerate() {
+        let _ = create_item_button(display_index, name);
+    }
+    if page > 0 {
+        let _ = create_item_button(NAV_PREV_INDEX, NAV_PREV_LABEL);
+    }
+    if page + 1 < pages {
+        let _ = create_item_button(NAV_NEXT_INDEX, NAV_NEXT_LABEL);
+    }
 }
 
 unsafe fn show_provider(index: usize) {
@@ -740,6 +770,7 @@ unsafe fn show_provider(index: usize) {
         ui.view = View::Provider;
         ui.selected = index;
         ui.path.clear();
+        ui.page = 0;
         ui.edit = None;
     }
     render_provider_page();
@@ -747,47 +778,61 @@ unsafe fn show_provider(index: usize) {
 
 unsafe fn render_provider_page() {
     clear_dynamic_controls();
-    let (provider, entries) = {
+    let (provider, entries, page) = {
         let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(provider) = ui.providers.get(ui.selected).cloned() else {
             return;
         };
         let entries = manifest::current_entries(&provider, &ui.path);
-        (provider, entries)
+        (provider, entries, ui.page)
     };
-    if entries.len() > MAX_ROWS {
-        log::warn!(
-            "MOD SETTINGS: {} entries in {}; showing first {MAX_ROWS}",
-            entries.len(),
-            provider.name
-        );
-    }
     if entries.is_empty() {
         let _ = create_item_button(0, "(EMPTY)");
         return;
     }
-    let values = manifest::provider_values(&provider, &entries);
-    for (index, entry) in entries.iter().take(MAX_ROWS).enumerate() {
-        let value = values.get(index).cloned().unwrap_or_default();
+    let pages = (entries.len() + PAGE_SIZE - 1) / PAGE_SIZE;
+    let page = page.min(pages.saturating_sub(1));
+    {
+        let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        ui.page = page;
+    }
+    let start = page * PAGE_SIZE;
+    let end = (start + PAGE_SIZE).min(entries.len());
+    let slice = &entries[start..end];
+    let values = manifest::provider_values(&provider, slice);
+    for (display_index, entry) in slice.iter().enumerate() {
+        let value = values.get(display_index).cloned().unwrap_or_default();
         let label = control_label(entry, &value);
-        let _ = create_item_button(index, &label);
+        let _ = create_item_button(display_index, &label);
+    }
+    if page > 0 {
+        let _ = create_item_button(NAV_PREV_INDEX, NAV_PREV_LABEL);
+    }
+    if page + 1 < pages {
+        let _ = create_item_button(NAV_NEXT_INDEX, NAV_NEXT_LABEL);
     }
 }
 
 unsafe fn refresh_provider_labels() {
-    let (provider, entries) = {
+    let (provider, entries, page) = {
         let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some(provider) = ui.providers.get(ui.selected).cloned() else {
             return;
         };
         let entries = manifest::current_entries(&provider, &ui.path);
-        (provider, entries)
+        (provider, entries, ui.page)
     };
-    let values = manifest::provider_values(&provider, &entries);
-    for (index, entry) in entries.iter().take(MAX_ROWS).enumerate() {
-        let value = values.get(index).cloned().unwrap_or_default();
+    let start = page * PAGE_SIZE;
+    if start >= entries.len() {
+        return;
+    }
+    let end = (start + PAGE_SIZE).min(entries.len());
+    let slice = &entries[start..end];
+    let values = manifest::provider_values(&provider, slice);
+    for (display_index, entry) in slice.iter().enumerate() {
+        let value = values.get(display_index).cloned().unwrap_or_default();
         let label = control_label(entry, &value);
-        update_item_label(index, label.as_bytes());
+        update_item_label(display_index, label.as_bytes());
     }
 }
 
@@ -852,7 +897,9 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
                     settle_edit();
                     let popped = {
                         let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                        ui.path.pop().is_some()
+                        let popped = ui.path.pop().is_some();
+                        ui.page = 0;
+                        popped
                     };
                     if popped {
                         render_provider_page();
@@ -869,6 +916,7 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
                         ui.view = View::Closed;
                         ui.clear_edit();
                         ui.path.clear();
+                        ui.page = 0;
                         ui.providers.clear();
                     }
                     let set_options: unsafe extern "C" fn() = std::mem::transmute(SET_OPTIONS);
@@ -901,17 +949,58 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
     };
     match view {
         View::ModList => {
+            if index == NAV_PREV_INDEX || index == NAV_NEXT_INDEX {
+                play_menu_click();
+                {
+                    let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let pages = (ui.providers.len() + PAGE_SIZE - 1) / PAGE_SIZE;
+                    if index == NAV_PREV_INDEX {
+                        ui.page = ui.page.saturating_sub(1);
+                    } else if ui.page + 1 < pages {
+                        ui.page += 1;
+                    }
+                }
+                render_mod_list();
+                return true;
+            }
+            let provider_index = {
+                let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                ui.page * PAGE_SIZE + index
+            };
             let exists = {
                 let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                index < ui.providers.len()
+                provider_index < ui.providers.len()
             };
             if exists {
                 play_menu_click();
-                show_provider(index);
+                show_provider(provider_index);
             }
         }
         View::Provider => {
-            let Some((_, entry)) = current_provider_entry(index) else {
+            if index == NAV_PREV_INDEX || index == NAV_NEXT_INDEX {
+                play_menu_click();
+                settle_edit();
+                {
+                    let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let Some(provider) = ui.providers.get(ui.selected).cloned() else {
+                        return true;
+                    };
+                    let total = manifest::current_entries(&provider, &ui.path).len();
+                    let pages = (total + PAGE_SIZE - 1) / PAGE_SIZE;
+                    if index == NAV_PREV_INDEX {
+                        ui.page = ui.page.saturating_sub(1);
+                    } else if ui.page + 1 < pages {
+                        ui.page += 1;
+                    }
+                }
+                render_provider_page();
+                return true;
+            }
+            let global_index = {
+                let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                ui.page * PAGE_SIZE + index
+            };
+            let Some((_, entry)) = current_provider_entry(global_index) else {
                 return true;
             };
             play_menu_click();
@@ -919,19 +1008,25 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
                 settle_edit();
                 {
                     let mut ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    ui.path.push(index);
+                    ui.path.push(global_index);
+                    ui.page = 0;
                 }
                 render_provider_page();
             } else if entry.kind == CONTROL_TOGGLE {
                 settle_edit();
-                toggle_control(index);
+                toggle_control(global_index);
+            } else if entry.kind == CONTROL_ENUM {
+                settle_edit();
+                cycle_enum(global_index);
             } else if entry.kind == CONTROL_KEY {
                 settle_edit();
-                start_key_capture(index);
+                start_key_capture(global_index);
             } else {
                 let editing_same = {
                     let ui = UI.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    ui.edit.as_ref().is_some_and(|edit| edit.control == index)
+                    ui.edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.control == global_index)
                 };
                 if editing_same {
                     if let Err(error) = try_commit_edit() {
@@ -939,7 +1034,7 @@ pub(crate) unsafe fn on_click(name: &str, button: usize) -> bool {
                     }
                 } else {
                     settle_edit();
-                    start_edit(index);
+                    start_edit(global_index);
                 }
             }
         }
@@ -1014,6 +1109,36 @@ unsafe fn toggle_control(index: usize) {
     }
 }
 
+unsafe fn cycle_enum(index: usize) {
+    let Some((provider, entry)) = current_provider_entry(index) else {
+        return;
+    };
+    if entry.kind != CONTROL_ENUM || entry.choices.is_empty() {
+        return;
+    }
+    let current = manifest::provider_value(&provider, &entry);
+    let position = entry
+        .choices
+        .iter()
+        .position(|choice| choice == &current)
+        .unwrap_or(0);
+    let next = &entry.choices[(position + 1) % entry.choices.len()];
+    match manifest::apply_entry_value(&provider, &entry, next) {
+        Ok(updated) => {
+            record_restart_change(&provider, &entry, &current, &updated);
+            refresh_provider_labels();
+            log::info!("MOD SETTINGS: {} / {} updated", provider.id, entry.label);
+        }
+        Err(error) => {
+            log::error!(
+                "MOD SETTINGS: {} rejected {} update: {error}",
+                provider.id,
+                entry.label
+            );
+        }
+    }
+}
+
 unsafe fn start_edit(index: usize) {
     let Some((provider, entry)) = current_provider_entry(index) else {
         return;
@@ -1036,7 +1161,7 @@ unsafe fn start_edit(index: usize) {
         "",
         restart_suffix(&entry)
     );
-    update_item_label(index, label.as_bytes());
+    update_control_item_label(index, label.as_bytes());
 }
 
 unsafe fn start_key_capture(index: usize) {
@@ -1054,7 +1179,7 @@ unsafe fn start_key_capture(index: usize) {
         });
     }
     let label = format!("{}: PRESS A KEY{}", entry.label, restart_suffix(&entry));
-    update_item_label(index, label.as_bytes());
+    update_control_item_label(index, label.as_bytes());
 }
 
 unsafe fn settle_edit() {
@@ -1107,7 +1232,7 @@ unsafe fn try_commit_edit() -> Result<(), String> {
     }
     record_restart_change(&provider, &entry, &old_value, &updated);
     let label = control_label(&entry, &updated);
-    update_item_label(index, label.as_bytes());
+    update_control_item_label(index, label.as_bytes());
     log::info!("MOD SETTINGS: {} / {} saved", provider.id, entry.label);
     Ok(())
 }
@@ -1125,7 +1250,7 @@ unsafe fn cancel_edit() {
     };
     let value = manifest::provider_value(&provider, &entry);
     let label = control_label(&entry, &value);
-    update_item_label(index, label.as_bytes());
+    update_control_item_label(index, label.as_bytes());
 }
 
 unsafe fn poll_keyboard() {
@@ -1270,7 +1395,7 @@ unsafe fn commit_key_capture(index: usize, vk: u32) {
     }
     record_restart_change(&provider, &entry, &old_value, &updated);
     let label = control_label(&entry, &updated);
-    update_item_label(index, label.as_bytes());
+    update_control_item_label(index, label.as_bytes());
     log::info!(
         "MOD SETTINGS: {} / {} bound to {:?} ({updated})",
         provider.id,
@@ -1315,7 +1440,7 @@ unsafe fn type_edit_char(ch: char) {
         )
     };
     let label = format!("{}: {}_{}{}", updated.0, updated.1, "", updated.3);
-    update_item_label(updated.2, label.as_bytes());
+    update_control_item_label(updated.2, label.as_bytes());
 }
 
 unsafe fn backspace_edit() {
@@ -1344,7 +1469,7 @@ unsafe fn backspace_edit() {
         )
     };
     let label = format!("{}: {}_{}{}", updated.0, updated.1, "", updated.3);
-    update_item_label(updated.2, label.as_bytes());
+    update_control_item_label(updated.2, label.as_bytes());
 }
 
 unsafe fn create_restart_warning() -> Option<usize> {
