@@ -6,7 +6,7 @@ use hf_mod_support::settings::HfSettingsManifest;
 #[derive(HfSettingsManifest)]
 #[settings(
     id = "ccu",
-    name = "CCU",
+    name = "CRUISERS & CARRIERS",
     config = "Modloader/config/ccu.json",
     root = crate::Config
 )]

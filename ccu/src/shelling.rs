@@ -17,7 +17,7 @@ use std::{
     mem::{offset_of, size_of},
     ops::Range,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
         Mutex,
     },
     time::{Duration as WallDuration, Instant},
@@ -190,6 +190,8 @@ static LAMP_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
 /// Session-stable escadra identity: the borrowed fleet pointer plus its native `Node::id`.
 /// Pointers can be reused after a fleet is destroyed; the id distinguishes the new owner.
 type FleetId = (usize, i64);
+/// Session-stable ship identity: the borrowed creature pointer plus its native `Node::id`.
+type ShipId = (usize, i64);
 
 /// Shelling UI and firing state for one escadra. Active barrages keep their own reservation in the
 /// shared ledger; non-selected escadras keep their preview/plan state until they are selected again.
@@ -328,6 +330,7 @@ struct Fleet {
     speed_mps: f32,
     battery: Battery,
     radar: Radar,
+    ship_ids: Vec<ShipId>,
 }
 
 /// Scalar snapshot of the fleet's map radar. Only game-owned fields are copied; no pointer or
@@ -425,11 +428,28 @@ fn speed_kmh(speed_mps: f32) -> f64 {
     }
 }
 
+/// Default shell load a single working mount can contribute to a fleet barrage.
+const DEFAULT_LOAD_LIMIT_1_180: u32 = 125;
+const DEFAULT_LOAD_LIMIT_2_180: u32 = 250;
+const DEFAULT_LOAD_LIMIT_SQUALL: u32 = 750;
+
+static LOAD_LIMIT_1_180: AtomicU32 = AtomicU32::new(DEFAULT_LOAD_LIMIT_1_180);
+static LOAD_LIMIT_2_180: AtomicU32 = AtomicU32::new(DEFAULT_LOAD_LIMIT_2_180);
+static LOAD_LIMIT_SQUALL: AtomicU32 = AtomicU32::new(DEFAULT_LOAD_LIMIT_SQUALL);
+
+/// Sets the per-mount barrage shell load limits from `ccu.json`.
+pub(crate) fn configure_load_limits(one_180: u32, two_180: u32, squall: u32) {
+    LOAD_LIMIT_1_180.store(one_180, Relaxed);
+    LOAD_LIMIT_2_180.store(two_180, Relaxed);
+    LOAD_LIMIT_SQUALL.store(squall, Relaxed);
+}
+
 #[derive(Clone, Copy, Default)]
 struct Battery {
     reload_rate: f64,
     loaded_only_rate: f64,
     loaded_only_rounds: u32,
+    load_capacity: u32,
     mounts: u32,
     barrels: u32,
     sound_weight: u32,
@@ -437,10 +457,11 @@ struct Battery {
 
 impl Battery {
     fn round_limit(&self, stock: u32) -> u32 {
+        let loadable = stock.min(self.load_capacity);
         if self.reload_rate > 0.0 {
-            stock
+            loadable
         } else {
-            self.loaded_only_rounds.min(stock)
+            self.loaded_only_rounds.min(loadable)
         }
     }
 
@@ -458,7 +479,7 @@ impl Battery {
 
 struct Barrage {
     fleet: (usize, i64),
-    /// Set when shelling is interrupted (speed limit, second АРТ.УДАР, ABORT): no new rounds
+    /// Set when shelling is interrupted (speed/range limit, second АРТ.УДАР, ABORT): no new rounds
     /// launch or report, but the rounds already launched finish their map flight/impacts and the
     /// normal end-of-barrage shelling sequence still runs with that launched count.
     aborted: bool,
@@ -468,6 +489,9 @@ struct Barrage {
     firing_seconds: f64,
     flight_seconds: f64,
     battery: Battery,
+    /// Ships belonging to the firing fleet when the barrage started. A split-off ship
+    /// with a working 180 mm gun invalidates the barrage.
+    ship_ids: Vec<ShipId>,
     rounds: u32,
     spent_rounds: u32,
     /// Launch-time accuracy snapshots, one per round that has left the barrel. The tactical raid
@@ -1624,16 +1648,21 @@ unsafe fn selected_fleet() -> Option<Fleet> {
         return None;
     }
     let mut battery = Battery::default();
+    let mut ship_ids = Vec::new();
     for ship in fleet_ships(fleet)? {
         if !is_ship(ship) {
             continue;
         }
+        ship_ids.push((ship, read::<i64>(ship + offset_of!(Node, id))));
         let ships_guns = battery_stats(ship)?;
         battery.reload_rate += ships_guns.reload_rate;
         battery.loaded_only_rate += ships_guns.loaded_only_rate;
         battery.loaded_only_rounds = battery
             .loaded_only_rounds
             .saturating_add(ships_guns.loaded_only_rounds);
+        battery.load_capacity = battery
+            .load_capacity
+            .saturating_add(ships_guns.load_capacity);
         battery.mounts = battery.mounts.saturating_add(ships_guns.mounts);
         battery.barrels = battery.barrels.saturating_add(ships_guns.barrels);
         battery.sound_weight = battery.sound_weight.saturating_add(ships_guns.sound_weight);
@@ -1644,6 +1673,7 @@ unsafe fn selected_fleet() -> Option<Fleet> {
         speed_mps,
         battery,
         radar,
+        ship_ids,
     })
 }
 
@@ -1701,14 +1731,17 @@ unsafe fn battery_stats(ship: usize) -> Option<Battery> {
             if let Some(rate) = mount_rate(capacity, reload_time, read(stats + STAT_WEAPON_RATE)) {
                 // Steam Libraries/OL.seria: these are the stock Sarmat and Squall OIDs.
                 // Magazine capacity remains independent of barrel count for modified guns.
-                let barrels = match crate::memory::native_string(gun + offset_of!(Body, oid))
-                    .as_deref()
-                    .map(CStr::to_bytes)
-                {
-                    Some(b"MDL_CANNON_180_2") => 2,
-                    Some(b"MDL_CANNON_305_2") => 6,
-                    _ => 1,
-                };
+                // The barrage load cap is per mount and summed across a ship and the fleet.
+                let (barrels, load_limit) =
+                    match crate::memory::native_string(gun + offset_of!(Body, oid))
+                        .as_deref()
+                        .map(CStr::to_bytes)
+                    {
+                        Some(b"MDL_CANNON_180_2") => (2, LOAD_LIMIT_2_180.load(Relaxed)),
+                        Some(b"MDL_CANNON_305_2") => (6, LOAD_LIMIT_SQUALL.load(Relaxed)),
+                        _ => (1, LOAD_LIMIT_1_180.load(Relaxed)),
+                    };
+                battery.load_capacity = battery.load_capacity.saturating_add(load_limit);
                 if reload_time == 0.0 {
                     battery.loaded_only_rate += rate;
                     battery.loaded_only_rounds =
@@ -1792,33 +1825,105 @@ unsafe fn prune_stale_previews(menu: &mut Menu) {
         .retain(|identity, state| state.barrage.is_some() || live_fleet(*identity).is_some());
 }
 
-/// A barrage aborts as soon as its firing fleet exceeds the 100 km/h firing limit. The normal
+/// The firing fleet's current ships by stable identity, allowing an emptied fleet list.
+///
+/// # Safety
+/// Game thread with `fleet` a live Escadra for this callback.
+unsafe fn fleet_ship_ids(fleet: usize) -> Option<Vec<ShipId>> {
+    if !plausible(fleet)
+        || !readable_span(fleet, ESCADRA_READ_SPAN)
+        || read::<u16>(fleet + NODE_CODE) != ESCADRA_CLASS
+    {
+        return None;
+    }
+    let children = fleet + offset_of!(Node, children);
+    if read::<usize>(children + offset_of!(ShipProperties, length)) == 0 {
+        return Some(Vec::new());
+    }
+    let ships = fleet_ships(fleet)?;
+    Some(
+        ships
+            .into_iter()
+            .filter_map(|ship| {
+                is_ship(ship).then(|| (ship, read::<i64>(ship + offset_of!(Node, id))))
+            })
+            .collect(),
+    )
+}
+
+/// Whether a previously tracked ship still exists under the same native id and has a working
+/// 180 mm gun.
+///
+/// # Safety
+/// Game thread; the pointer is only probed after lifecycle and id validation.
+unsafe fn split_ship_has_180mm((ship, id): ShipId) -> bool {
+    is_ship(ship)
+        && read::<i64>(ship + offset_of!(Node, id)) == id
+        && battery_stats(ship).is_some_and(|battery| battery.mounts > 0)
+}
+
+/// A barrage aborts as soon as its firing fleet breaks a firing condition: speed above 100 km/h,
+/// the fleet beyond the 100 km range from the target city, or a split-off ship carrying a working
+/// 180 mm gun. Splitting off ships without 180 mm guns leaves the barrage running. The normal
 /// tick continues afterwards with normal map movement/encounters and UI refresh.
-unsafe fn abort_barrage_if_too_fast(menu: &mut Menu, active: bool, clock: f64) {
+unsafe fn abort_barrage_if_conditions_broken(menu: &mut Menu, active: bool, clock: f64) {
     if !active {
         return;
     }
     let mut changed = false;
     for state in menu.escadras.values_mut() {
-        let speed_abort = state
-            .barrage
-            .as_ref()
-            .filter(|barrage| {
-                !barrage.aborted && remaining(barrage, clock).is_some_and(|left| left > 0.0)
-            })
-            .and_then(|barrage| {
-                let fleet = live_fleet(barrage.fleet)?;
-                let speed_mps: f32 = read(fleet + MAP_SPEED);
-                (speed_mps.is_finite() && too_fast(speed_mps)).then_some(speed_mps)
-            });
-        let Some(speed_mps) = speed_abort else {
+        let Some(barrage) = state.barrage.as_mut() else {
             continue;
         };
-        let reason = format!(
-            "firing fleet speed {:.1} km/h exceeds the {:.0} km/h limit",
-            speed_mps * 3.6,
-            MAX_FIRING_SPEED_KMH
-        );
+        if barrage.aborted || !remaining(barrage, clock).is_some_and(|left| left > 0.0) {
+            continue;
+        }
+        let Some(fleet) = live_fleet(barrage.fleet) else {
+            continue;
+        };
+        let speed_mps: f32 = read(fleet + MAP_SPEED);
+        let reason = if speed_mps.is_finite() && too_fast(speed_mps) {
+            Some(format!(
+                "firing fleet speed {:.1} km/h exceeds the {:.0} km/h limit",
+                speed_mps * 3.6,
+                MAX_FIRING_SPEED_KMH
+            ))
+        } else {
+            let position: [f32; 2] = read(fleet + MAP_POSITION);
+            let distance = position
+                .iter()
+                .all(|coordinate| coordinate.is_finite())
+                .then(|| (position[0] - barrage.city[0]).hypot(position[1] - barrage.city[1]));
+            match distance {
+                Some(distance) if distance.is_finite() && distance > estimate::range_km() => {
+                    Some(format!(
+                        "firing fleet distance {distance:.1} km exceeds the {:.0} km range",
+                        estimate::range_km()
+                    ))
+                }
+                _ => {
+                    let mut split_armed = None;
+                    if let Some(current_ids) = fleet_ship_ids(fleet) {
+                        let mut retained = Vec::with_capacity(barrage.ship_ids.len());
+                        for &ship_id in &barrage.ship_ids {
+                            if current_ids.contains(&ship_id) {
+                                retained.push(ship_id);
+                            } else if split_armed.is_none() && split_ship_has_180mm(ship_id) {
+                                split_armed =
+                                    Some("a split-off ship carries a 180 mm gun".to_string());
+                            }
+                        }
+                        if split_armed.is_none() {
+                            barrage.ship_ids = retained;
+                        }
+                    }
+                    split_armed
+                }
+            }
+        };
+        let Some(reason) = reason else {
+            continue;
+        };
         interrupt_barrage(state, clock, &reason);
         changed = true;
     }
@@ -2327,7 +2432,7 @@ pub(crate) unsafe fn tick() {
     if active {
         prune_stale_previews(&mut menu);
     }
-    abort_barrage_if_too_fast(&mut menu, active, clock);
+    abort_barrage_if_conditions_broken(&mut menu, active, clock);
     if let Some(request) = advance_barrages(&mut menu, active, clock, wall_now) {
         drop(menu);
         launch_raid_request(request);
@@ -2557,6 +2662,7 @@ unsafe fn start_preview_barrage(
         firing_seconds,
         flight_seconds: estimate::flight_seconds(distance),
         battery: fleet.battery,
+        ship_ids: fleet.ship_ids.clone(),
         rounds,
         spent_rounds: 0,
         shots: Vec::with_capacity(rounds as usize),
@@ -2585,7 +2691,11 @@ unsafe fn start_preview_barrage(
 /// # Safety
 /// Call on the game thread with the live campaign clock and a live escadra barrage.
 unsafe fn interrupt_barrage(state: &mut EscadraState, clock: f64, reason: &str) -> bool {
-    let target_city = state.target_city;
+    let target_city = state
+        .barrage
+        .as_ref()
+        .map(|barrage| barrage.city)
+        .or(state.target_city);
     let Some(barrage) = state.barrage.as_mut() else {
         return false;
     };

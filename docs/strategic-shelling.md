@@ -62,7 +62,12 @@ preview; during a barrage it interrupts shelling and leaves unlaunched rounds in
 
 The working mounts determine the firing time using their rates, magazine
 sizes, and reload times. This is a strategic pacing estimate and skips
-tactical crew/perk modifiers. The range is a flat **100 km**; altitude no
+tactical crew/perk modifiers. Each mount also limits how many shells can be
+loaded for one barrage: **125** per 1-180, **250** per 2-180/Sarmat and **750**
+per Squall. Override those defaults with the optional `ccu.json` keys
+`load_limit_1_180`, `load_limit_2_180` and `load_limit_squall` (not shown in
+MOD SETTINGS). The limits sum across all working guns on a ship and across the
+whole fleet, and the plan is still capped by owned stock. The range is a flat **100 km**; altitude no
 longer extends it. ETA is the first round's flight time at a fixed
 strategic speed of 1 km/s (five seconds minimum). It depends only on the
 distance when the fire order is issued, not on the firing window or battery
@@ -365,8 +370,12 @@ part counts and HP; a template can lose parts and still show 100% HP.
   After the denial scene, `continue_native_event` resumes the native city event
   that was selected for that landing, if one spawned.
 - An active barrage aborts immediately if the firing fleet's map speed reaches
-  100 km/h again; **АРТ.УДАР** pressed while the barrage is under way and
-  **ABORT** do the same. Interrupting stops future launches and leaves unlaunched
+  100 km/h again, the fleet moves beyond 100 km from the target city, or a ship
+  split off from the firing fleet carries a working 180 mm gun. Splitting off
+  ships without 180 mm guns leaves the barrage running. **АРТ.УДАР** pressed
+  while the barrage is under way and **ABORT** do the same.
+  Every trigger arms the same `ОБСТРЕЛ ПРЕРВАН` warning and keeps already
+  launched rounds landing. Interrupting stops future launches and leaves unlaunched
   rounds in stock, but the rounds already launched keep their map trajectories,
   impacts and normal end-of-barrage shelling sequence: the visual plan is
   truncated to the launched count and the spawned raid resolves with only those
@@ -751,7 +760,12 @@ cities alone.
   orders or altitude and confirm they still work. The countdown must advance
   with time compression and the gunfire must stop when another fleet is
   selected. Pressing the artillery button again must interrupt the barrage without changing the fleet's
-  orders and leave unlaunched rounds available for the next order.
+  orders and leave unlaunched rounds available for the next order. During an
+  active barrage, move the fleet beyond 100 km from the target: shelling must
+  stop, `ОБСТРЕЛ ПРЕРВАН` must appear, and already launched rounds must still
+  land. Splitting a ship with a 180 mm gun off the firing fleet must also abort
+  the barrage, while splitting off a ship without 180 mm guns must let it
+  continue.
 - Pull the lanyard and keep both the fleet and target in view. Bright native-line
   shell tracers must visibly leave from the drawn white player marker, travel the
   whole route, and not sit at the muzzle or city. Pale bursts are misses; orange

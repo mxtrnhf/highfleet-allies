@@ -1,3 +1,20 @@
+# 0.5.12
+
+- Track the firing fleet's ships during an active barrage. If a split-off ship carries a working 180 mm gun, abort the barrage with the `ОБСТРЕЛ ПРЕРВАН` warning; if the split-off ships have no 180 mm guns, the barrage continues.
+
+# 0.5.11
+
+- Abort an active barrage with the `ОБСТРЕЛ ПРЕРВАН` warning when the firing fleet moves beyond the 100 km range from its target city, matching the existing speed-limit and manual interruption behavior. Anchor the interrupted warning to the barrage's target city snapshot.
+
+# 0.5.10
+
+- Make the per-mount barrage shell load limits configurable through optional top-level `ccu.json` keys `load_limit_1_180` (default 125), `load_limit_2_180` (default 250) and `load_limit_squall` (default 750), not listed in the default config or MOD SETTINGS. Also omit `starting_shells` from the bundled default `ccu.json`.
+
+# 0.5.9
+
+- Cap a fleet's barrage rounds by mounted gun load limits: 125 per 1-180, 250 per 2-180/Sarmat and 750 per Squall, summed across all working mounts on all ships in the fleet and still capped by owned stock.
+- Rename the MOD SETTINGS page from `CCU` to `CRUISERS & CARRIERS`.
+
 # 0.5.8
 
 - Add an optional top-level `starting_shells` value to `ccu.json` (default `500`, not shown in MOD SETTINGS). A new campaign starts with that many BASE BLEED shells in the profile stock; the grant is recorded in the profile trigger map so it happens once per campaign.

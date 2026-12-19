@@ -32,6 +32,9 @@ struct Config {
     enable: bool,
     easy_lanyard: bool,
     starting_shells: u32,
+    load_limit_1_180: u32,
+    load_limit_2_180: u32,
+    load_limit_squall: u32,
     combat_level_scaling: CombatLevelScaling,
 }
 
@@ -50,6 +53,9 @@ impl Default for Config {
             enable: true,
             easy_lanyard: false,
             starting_shells: 500,
+            load_limit_1_180: 125,
+            load_limit_2_180: 250,
+            load_limit_squall: 750,
             combat_level_scaling: CombatLevelScaling::default(),
         }
     }
@@ -101,6 +107,11 @@ unsafe fn install() -> Result<(), String> {
         config.combat_level_scaling.max_scale,
     );
     shelling::set_easy_lanyard(config.easy_lanyard);
+    shelling::configure_load_limits(
+        config.load_limit_1_180,
+        config.load_limit_2_180,
+        config.load_limit_squall,
+    );
     hgbb_stock::configure_starting_shells(config.starting_shells);
     hgbb_media::install_media();
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
