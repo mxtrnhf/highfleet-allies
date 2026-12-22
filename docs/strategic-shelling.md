@@ -57,7 +57,9 @@ target city toward the view centre), native slow decay `source *= 0.95`,
 `SLOW_SHAKE = (SLOW_SHAKE + source) * 0.99` clamped to 100, and a 0.45 s
 decaying random rumble burst at 18% scale. Panels receive the native smoothed
 `FAST_SHAKE` panel offset plus the directional slow shove (scaled by the
-per-panel native factor). Clicking the artillery button again leaves the
+per-panel native factor). The `shake` config key / `LANYARD SHAKE` MOD SETTING
+scales the lanyard fast-shake strength: `noshake` (0x), `standard` (1x), `strong`
+(2x), or `Smack my bitch up` (10x); the slow directional shove keeps its normal decay. Clicking the artillery button again leaves the
 preview; during a barrage it interrupts shelling and leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
@@ -146,6 +148,29 @@ ship's chance, or it misses. When the ships together would cover more than the
 whole dispersion pattern the chances are scaled down, so a barrage can never
 land more shells than it fired. A raid spawns at most 240 real shells; the
 surplus is dropped and logged.
+
+### 37 mm C-RAM air defense
+
+Air defense is a second-stage survival check evaluated only for rounds that already rolled a
+ballistic hit; the 2D Gaussian dispersion, fleet-level normalization and `EST.HIT` preview are
+unchanged. Working upward-capable 37 mm mounts on the target ship (and 40% of the other ships in
+the roll slice) form the effective umbrella count `N_eff = N_i + 0.4 * sum(N_j, j != i)`. Against
+an incoming battery of `B` barrels the interception chance is capped at 40%:
+
+```latex
+P_{\text{int}}(N_{\text{eff}}, B) = 0.40 \left(1 - e^{-N_{\text{eff}} / (3.0 + 0.5 B)}\right)
+```
+
+Each ballistic hit then takes an independent deterministic second-stage roll. Staged raids use
+the staged defenders' 37 mm counts; the post-raid whole-garrison calculated damage roll uses the
+whole garrison's counts so untargeted ships share the same umbrella math. Mounts are counted from
+both native gun groups, requiring a working body, 37 mm caliber (`PartStats.caliber == 5`, stock
+OID `MDL_CANNON_30_6`) and a clear vertical corridor above the mount (rejecting belly turrets under
+the hull). Intercepted rounds are purely visual in the tactical raid: a descending cosmetic tracer
+ends at an airburst point `ship.y - half_height - 120..260 m` above the hull, 1-2 upward mounts fire
+short rapid CIWS tracer bursts toward it, and a small mid-air flak airburst plays with audio and no
+hull damage. Visual interceptions are capped at 48 proportionally; no live 37 mm projectiles are
+spawned.
 
 **Pulling the lanyard prepares a single firing plan.** After the servo and crew cues, the
 campaign clock starts the firing window. The map display samples that plan: its
@@ -373,6 +398,14 @@ part counts and HP; a template can lose parts and still show 100% HP.
   the firing order. Leaving the spectator view through the title screen/save load
   skips the native return callback, so the strategic-map tick clears any raid state
   still marked active before a later close-range handoff.
+- A non-owner player escadra whose move destination approaches a city under another
+  escadra's active barrage is held at **20 km** with its map speed forced to 0; the first
+  hold in an approach triggers Pyotr's `city_under_bombardment` notice through `hf_events`
+  (`Мы не можем отправить флот в город под обстрелом.`). Right-clicking a destination away
+  from the city releases the hold so the fleet spins up and leaves; selecting the shelled
+  city again re-arms it. When every barrage on that city ends, the held fleet's natural
+  map speed is restored so its existing move order resumes. An escadra that is itself
+  shelling that city keeps its own 2 km close-range handoff.
 - When a barrage has launched **1000** rounds, CCU arms the `shelling_retaliation`
   trigger in `hf_events` for the target city. On the next landing there, a
   weighted-random file-driven pack event plays first, before any native city event:
@@ -384,7 +417,16 @@ part counts and HP; a template can lose parts and still show 100% HP.
   100 km/h again, the fleet moves beyond 100 km from the target city, or a ship
   split off from the firing fleet carries a working 180 mm gun. Splitting off
   ships without 180 mm guns leaves the barrage running. **АРТ.УДАР** pressed
-  while the barrage is under way and **ABORT** do the same.
+  while the barrage is under way and **ABORT** do the same. Opening a native
+  tactical scene also interrupts every active barrage: a strategic missile
+  attack (`Missile.seria` / `SCR_MISSILE`), an air raid (`Bombers.seria` /
+  `SCR_BOMBERS`), or fleet combat (`Combat.seria` / `SCR_COMBAT`); CCU's own
+  shelling raid (also `Missile.seria`) is excluded. Only barrages owned by player
+  escadras staged in the scene's native side vectors are interrupted; unrelated
+  escadras keep shelling across the scene. The `ОБСТРЕЛ ПРЕРВАН` warning is
+  tracked per fleet and survives the native pre-combat/battle sequence, resuming
+  at each interrupted fleet's city-relative anchor on the strategic map after
+  returning.
   Every trigger arms the same `ОБСТРЕЛ ПРЕРВАН` warning and keeps already
   launched rounds landing. Interrupting stops future launches and leaves unlaunched
   rounds in stock, but the rounds already launched keep their map trajectories,

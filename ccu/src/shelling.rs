@@ -12,10 +12,11 @@ mod strike;
 mod visual;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     ffi::CStr,
     mem::{offset_of, size_of},
     ops::Range,
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
         Mutex,
@@ -99,6 +100,8 @@ const CREATURE_CLASS: u8 = 0x2f;
 const CALIBER_180_MM: i32 = 25;
 // Escadra and Location both inherit these Mark fields (not in highfleet-rs).
 const MAP_POSITION: usize = 0x150;
+/// `Escadra::m_target_pos` (`targetPos`): the player's current map move destination.
+const MAP_TARGET_POSITION: usize = 0x2d0;
 /// `Mark::velocity` (`m_velocity`): strategic-map speed in metres per second.
 const MAP_SPEED: usize = 0x158;
 const ESCADRA_READ_SPAN: usize = MAP_SPEED + size_of::<f32>();
@@ -171,6 +174,15 @@ const CITY_EVENT_TRIGGER: &CStr = c"shelling_retaliation";
 /// (`CheckMapMotionEncounter`, called from `UpdateStrategicFleet`); staying outside that radius
 /// lets our GUI-tick handoff start the shelling raid before the native map tick queues combat.
 const CLOSE_RANGE_ABORT_KM: f32 = 2.0;
+/// Non-owner escadras approaching a city under another escadra's barrage are held farther out,
+/// while the firing escadra's own close-range shelling handoff keeps `CLOSE_RANGE_ABORT_KM`.
+const ENTRY_HOLD_RADIUS_KM: f32 = 20.0;
+/// `UpdateStrategicFleet` recomputes each fleet's aggregate stats (including `m_velocity`) every
+/// map tick immediately before moving it. The call at `0x140112966` (`CALL Escadra_RecalculateAggregateStats`,
+/// with `RSI` = fleet and `RCX` = fleet) is redirected through a trampoline so held fleets get
+/// `m_velocity = 0` after that recomputation and before their movement update.
+const UPDATE_STRATEGIC_FLEET_RECALC_CALL: usize = 0x1_4011_2966;
+const ESCADRA_RECALCULATE_STATS: usize = 0x1_4011_b450;
 const SOUND_GAP_MS: usize = 6_800;
 const SOUND_JITTER_MS: usize = 1_000;
 const OPENING_SHOT_GAP_MS: u64 = 85;
@@ -179,6 +191,10 @@ const LOUD_SHOT_DELAY_MS: u64 = 1_500;
 /// Pause between the rangefinding round that opens the barrage and the rest of its reports.
 const RANGING_PAUSE_MS: u64 = 1_500;
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Set while the game is transitioning through or playing a native combat scene (missile
+/// attack, air raid, fleet combat), so a transient off-map frame with the pending level name
+/// already cleared and `SCR_MAP` not yet replaced still preserves the interrupted warning.
+static NATIVE_COMBAT_SCENE: AtomicBool = AtomicBool::new(false);
 /// Selected escadra's active-barrage end clock (absolute campaign hours, as f64 bits) for the
 /// watch overlay. Updated by `tick`; read by the native watch render hook.
 static WATCH_ARC_ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -187,6 +203,20 @@ static WATCH_ARC_END_CLOCK_BITS: AtomicU64 = AtomicU64::new(0);
 /// (100 km) and inside the selected fleet's ground-mode FCR picture.
 static LAMP_ON: AtomicBool = AtomicBool::new(false);
 static LAMP_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
+/// Native-tick hold state. `targets` is the latest GUI-tick snapshot of active barrages;
+/// `held` contains non-owner player escadras currently stopped at the 2 km boundary. The native
+/// stats-recalculation hook re-evaluates every fleet against `targets` on every map tick, so a
+/// fleet cannot outrun the check under time acceleration and its map speed is zeroed after the
+/// per-tick stats recomputation before movement consumes it.
+struct EntryHoldState {
+    targets: Vec<ActiveShelling>,
+    held: BTreeMap<FleetId, ()>,
+}
+static ENTRY_HOLDS: Mutex<EntryHoldState> = Mutex::new(EntryHoldState {
+    targets: Vec::new(),
+    held: BTreeMap::new(),
+});
+static ENTRY_HOLD_DIALOGUE_PENDING: AtomicBool = AtomicBool::new(false);
 /// Session-stable escadra identity: the borrowed fleet pointer plus its native `Node::id`.
 /// Pointers can be reused after a fleet is destroyed; the id distinguishes the new owner.
 type FleetId = (usize, i64);
@@ -1070,6 +1100,21 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
     session
         .detour_trampoline(MAP_OVERLAY_SEAM, 5, map_overlay)
         .map_err(|error| error.to_string())?;
+    // Replace the per-fleet stats-recalculation call before the native movement update, then
+    // force held fleets' freshly recomputed map speed to 0. On release the same native call
+    // naturally restores the fleet's speed from its ships.
+    let mut recalc = Trampoline::new();
+    recalc.absolute_call(ESCADRA_RECALCULATE_STATS as *const ());
+    recalc.preserved_call(
+        on_fleet_stats_recalculated as *const (),
+        &[0x48, 0x89, 0xf1], // mov rcx, rsi (fleet pointer for the callback)
+        &[],
+        ReturnType::None,
+    );
+    recalc.relative_jump(UPDATE_STRATEGIC_FLEET_RECALC_CALL + 5);
+    session
+        .detour_trampoline(UPDATE_STRATEGIC_FLEET_RECALC_CALL, 5, recalc)
+        .map_err(|error| error.to_string())?;
     lanyard::install(session)?;
     encounter::install(session)
 }
@@ -1081,8 +1126,8 @@ unsafe extern "C" fn on_map_frame() {
         return;
     }
     visual::begin_map_frame();
-    // Move the map-mode cockpit panels with the native shake simulation before the map scene
-    // draws them later in this frame.
+    // Read/sample the native panel-shake state before the map scene draws; native
+    // `Gui_ApplyMapModePanelShake` moves the panels.
     crate::map_overlay::apply_panel_shake_at_render();
     // The overlay belongs to the map screen itself, not to the firing plan, so it is drawn
     // before the menu snapshot and independently of whether a fleet is selected. It keeps its own
@@ -1101,7 +1146,9 @@ unsafe extern "C" fn on_map_frame() {
         let Ok(menu) = MENU.try_lock() else {
             return;
         };
-        if let Some(state) = selected_id.and_then(|fleet| menu.state(fleet)) {
+        if let Some((fleet_id, state)) =
+            selected_id.and_then(|fleet| menu.state(fleet).map(|state| (fleet, state)))
+        {
             let (targeting, city) = match state.phase {
                 Phase::Closed => (None, None),
                 Phase::PickCity => (selected_id, None),
@@ -1117,6 +1164,7 @@ unsafe extern "C" fn on_map_frame() {
                     .zip(state.target_selected_at)
                     .map(|(city, selected_at)| {
                         (
+                            fleet_id,
                             city,
                             selected_at,
                             state.planned,
@@ -1131,6 +1179,7 @@ unsafe extern "C" fn on_map_frame() {
                 .barrage
                 .as_ref()
                 .is_some_and(|barrage| barrage.aborted)
+                || visual::interrupted_warning_active(fleet_id)
                 || state.interrupted_at.is_some_and(|at| {
                     Instant::now().saturating_duration_since(at).as_millis() < NOTICE_MS.into()
                 });
@@ -1185,6 +1234,7 @@ unsafe extern "C" fn on_map_frame() {
     // shown and start animating only once the target is in range and at least 1000 shells are
     // selected; dropping below 1000 runs the reverse decode-away animation.
     if let Some((
+        fleet_id,
         city,
         selected_at,
         planned,
@@ -1243,6 +1293,7 @@ unsafe extern "C" fn on_map_frame() {
         };
         let show_civ_damage = in_range && planned >= SHELLS_PER_FACE;
         visual::draw_target_card(
+            fleet_id,
             city,
             selected_at,
             displayed_tenths,
@@ -1394,6 +1445,196 @@ fn remaining(barrage: &Barrage, clock: f64) -> Option<f64> {
     (clock.is_finite() && clock >= start_clock).then_some(
         barrage.firing_seconds + barrage.flight_seconds - (clock - start_clock) * SECONDS_PER_HOUR,
     )
+}
+
+struct ActiveShelling {
+    owner: FleetId,
+    city: [f32; 2],
+}
+
+/// Whether `fleet` is a live player-side escadra, returning its stable identity.
+///
+/// # Safety
+/// Call on the game thread with a map object pointer from the live campaign roster or a native
+/// map-tick callback.
+unsafe fn player_fleet_identity(fleet: usize) -> Option<FleetId> {
+    if !plausible(fleet)
+        || !readable_span(fleet, ESCADRA_READ_SPAN)
+        || read::<u16>(fleet + NODE_CODE) != ESCADRA_CLASS
+    {
+        return None;
+    }
+    let side = strike::side_of(fleet);
+    if !side.is_finite() || side <= 0.0 {
+        return None;
+    }
+    Some((fleet, read::<i64>(fleet + offset_of!(Node, id))))
+}
+
+/// Clears every held fleet, e.g. on an off-map transition, clock jump or reset. No speed write
+/// is needed: the next native aggregate-stat recomputation restores the fleet's natural speed.
+unsafe fn release_all_entry_holds() {
+    let mut holds = match ENTRY_HOLDS.lock() {
+        Ok(holds) => holds,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    holds.targets.clear();
+    holds.held.clear();
+    ENTRY_HOLD_DIALOGUE_PENDING.store(false, Relaxed);
+}
+
+/// Whether the city under `target.city` is shelled by someone other than `identity`, lies within
+/// the hold radius of `position`, and the fleet's move destination is still toward that city. A
+/// fleet whose destination points away is allowed to spin up and leave; selecting the shelled
+/// city again makes its destination approach the city and re-arms the hold. A fleet that is
+/// itself shelling that city keeps its own close-range handoff.
+fn entry_hold_blocks(
+    targets: &[ActiveShelling],
+    identity: FleetId,
+    position: [f32; 2],
+    target_position: Option<[f32; 2]>,
+) -> bool {
+    targets.iter().any(|target| {
+        if target.owner == identity
+            || targets
+                .iter()
+                .any(|own| own.owner == identity && same_shelling_city(own.city, target.city))
+        {
+            return false;
+        }
+        let distance = (position[0] - target.city[0]).hypot(position[1] - target.city[1]);
+        if !distance.is_finite() || distance > ENTRY_HOLD_RADIUS_KM {
+            return false;
+        }
+        let approaching = match target_position {
+            Some(destination) => {
+                let to_city = [target.city[0] - position[0], target.city[1] - position[1]];
+                let to_destination = [destination[0] - position[0], destination[1] - position[1]];
+                let destination_length_sq =
+                    to_destination[0] * to_destination[0] + to_destination[1] * to_destination[1];
+                destination_length_sq > 1e-6
+                    && to_city[0] * to_destination[0] + to_city[1] * to_destination[1] > 0.0
+            }
+            // If the move destination is unreadable, fail safe by keeping the hold.
+            None => true,
+        };
+        approaching
+    })
+}
+
+/// Runs immediately after `Escadra_RecalculateAggregateStats` for one fleet inside
+/// `UpdateStrategicFleet`, before the native movement update consumes `m_velocity`. This is the
+/// authoritative 2 km hold check: it runs on every native map tick even under time acceleration.
+///
+/// # Safety
+/// Called by the installed call-site trampoline on the game thread with `RSI` = the fleet pointer.
+unsafe extern "C" fn on_fleet_stats_recalculated(fleet: usize) {
+    if !ENABLED.load(Relaxed) || fleet == 0 {
+        return;
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        let Some(identity) = player_fleet_identity(fleet) else {
+            return;
+        };
+        let Ok(mut holds) = ENTRY_HOLDS.try_lock() else {
+            return;
+        };
+        if holds.targets.is_empty() {
+            if !holds.held.is_empty() {
+                let released: Vec<FleetId> = holds.held.keys().copied().collect();
+                holds.held.clear();
+                for identity in released {
+                    log::info!(
+                        "CCU: resuming escadra {:#x}/{}: no city under another escadra's barrage",
+                        identity.0,
+                        identity.1
+                    );
+                }
+            }
+            return;
+        }
+        let position: [f32; 2] = read(fleet + MAP_POSITION);
+        if !position.iter().all(|coordinate| coordinate.is_finite()) {
+            return;
+        }
+        let target_position = rd::<[f32; 2]>(fleet + MAP_TARGET_POSITION)
+            .filter(|destination| destination.iter().all(|coordinate| coordinate.is_finite()));
+        let blocked = entry_hold_blocks(&holds.targets, identity, position, target_position);
+        if blocked {
+            if holds.held.insert(identity, ()).is_none() {
+                ENTRY_HOLD_DIALOGUE_PENDING.store(true, Relaxed);
+                log::info!(
+                    "CCU: holding escadra {:#x}/{} at {:.0} km: city under another escadra's barrage",
+                    identity.0,
+                    identity.1,
+                    ENTRY_HOLD_RADIUS_KM
+                );
+            }
+            ((fleet + MAP_SPEED) as *mut f32).write_volatile(0.0);
+        } else if holds.held.remove(&identity).is_some() {
+            log::info!(
+                "CCU: resuming escadra {:#x}/{}: moving away or shelling ended",
+                identity.0,
+                identity.1
+            );
+        }
+    }));
+    if outcome.is_err() {
+        log::error!("CCU: caught a panic while updating a held escadra");
+    }
+}
+
+fn active_shelling_targets(menu: &Menu, clock: f64) -> Vec<ActiveShelling> {
+    menu.escadras
+        .iter()
+        .filter_map(|(&owner, state)| {
+            let barrage = state.barrage.as_ref()?;
+            remaining(barrage, clock)
+                .is_some_and(|left| left > 0.0)
+                .then_some(ActiveShelling {
+                    owner,
+                    city: barrage.city,
+                })
+        })
+        .collect()
+}
+
+/// Refreshes the active-barrage target snapshot used by the per-fleet native hold hook. The
+/// per-fleet checks themselves run inside `UpdateStrategicFleet` so time compression cannot skip
+/// the hold radius between GUI ticks.
+///
+/// # Safety
+/// Call on the game thread while `menu` reflects the live campaign roster.
+unsafe fn refresh_entry_hold_targets(menu: &Menu, clock: f64) {
+    let targets = active_shelling_targets(menu, clock);
+    let Ok(mut holds) = ENTRY_HOLDS.try_lock() else {
+        return;
+    };
+    holds.targets = targets;
+}
+
+/// Shows Pyotr's one-answer hold notice on the live map through the hf_events runtime. Pending
+/// stays armed while the map is not ready so an open native screen is never overwritten.
+///
+/// # Safety
+/// Call on the game thread with the campaign map live.
+unsafe fn show_entry_hold_dialogue() {
+    if !ENTRY_HOLD_DIALOGUE_PENDING.load(Relaxed) || !map_ready() {
+        return;
+    }
+    if !ENTRY_HOLD_DIALOGUE_PENDING.swap(false, Relaxed) {
+        return;
+    }
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        crate::hf_events::show_event(c"city_under_bombardment")
+    }));
+    match outcome {
+        Ok(true) => log::info!("CCU: hf_events displayed Pyotr city-under-bombardment notice"),
+        Ok(false) => log::warn!(
+            "CCU: hf_events could not show `city_under_bombardment`; is the pack staged?"
+        ),
+        Err(_) => log::error!("CCU: caught a panic while showing city-under-bombardment dialogue"),
+    }
 }
 
 /// Current launch-time accuracy parameters for `barrage`: live distance, firing speed in km/h
@@ -1760,17 +2001,144 @@ unsafe fn battery_stats(ship: usize) -> Option<Battery> {
     Some(battery)
 }
 
+/// Native current level-script name (`g_levelScriptName`, an MSVC string; the `LVL_SCRIPT` key
+/// from the loaded level).
+const LEVEL_SCRIPT_NAME: usize = 0x1_403c_2b80;
+/// Pending level request (`SeriaToLoad`, an MSVC string) written by `Scene_RequestLevelLoad`.
+const PENDING_LEVEL_NAME: usize = 0x1_403c_1390;
+
+fn combat_reason_for_level_name(name: &[u8]) -> Option<&'static str> {
+    match name {
+        b"Missile.seria" => Some("missile attack"),
+        b"Bombers.seria" => Some("air raid"),
+        b"Combat.seria" => Some("fleet combat"),
+        _ => None,
+    }
+}
+
+fn combat_reason_for_script_name(name: &[u8]) -> Option<&'static str> {
+    match name {
+        b"SCR_MISSILE" => Some("missile attack"),
+        b"SCR_BOMBERS" => Some("air raid"),
+        b"SCR_COMBAT" => Some("fleet combat"),
+        _ => None,
+    }
+}
+
+/// Returns the native combat scene about to open according to the pending `SeriaToLoad` name.
+unsafe fn pending_native_combat_scene() -> Option<&'static str> {
+    let pending = crate::memory::native_string(PENDING_LEVEL_NAME)?;
+    combat_reason_for_level_name(pending.to_bytes())
+}
+
+/// Returns the native combat scene named by the loaded level's `LVL_SCRIPT`.
+unsafe fn script_native_combat_scene() -> Option<&'static str> {
+    let script = crate::memory::native_string(LEVEL_SCRIPT_NAME)?;
+    combat_reason_for_script_name(script.to_bytes())
+}
+
+/// Returns the native combat scene about to open or currently active, if it should interrupt an
+/// active barrage. CCU's own shelling raid also loads `Missile.seria`; callers must exclude
+/// `encounter::scene_active()`.
+unsafe fn native_combat_scene() -> Option<&'static str> {
+    pending_native_combat_scene().or_else(|| script_native_combat_scene())
+}
+
+/// Whether a latched native combat scene has moved on to a non-map destination (title, editor,
+/// preselect, etc.) instead of the transient loading gap or the return to `Map.seria`.
+unsafe fn left_native_combat_for_non_map() -> bool {
+    if let Some(pending) = crate::memory::native_string(PENDING_LEVEL_NAME) {
+        let bytes = pending.to_bytes();
+        if !bytes.is_empty() {
+            return !matches!(
+                bytes,
+                b"Missile.seria" | b"Bombers.seria" | b"Combat.seria" | b"Map.seria"
+            );
+        }
+    }
+    if let Some(script) = crate::memory::native_string(LEVEL_SCRIPT_NAME) {
+        let bytes = script.to_bytes();
+        if !bytes.is_empty() {
+            return !matches!(
+                bytes,
+                b"SCR_MISSILE" | b"SCR_BOMBERS" | b"SCR_COMBAT" | b"SCR_MAP"
+            );
+        }
+    }
+    false
+}
+
+/// Whether `barrage` belongs to one of the player escadras staged in the native scene.
+/// Identity matching is primary; ship overlap covers an escadra that merged with a staged fleet
+/// between the barrage snapshot and scene entry.
+unsafe fn barrage_in_scene(barrage: &Barrage, involved: &[FleetId]) -> bool {
+    if involved.contains(&barrage.fleet) {
+        return true;
+    }
+    involved.iter().any(|&(fleet, id)| {
+        live_fleet((fleet, id)).is_some_and(|fleet| {
+            fleet_ship_ids(fleet)
+                .is_some_and(|ships| ships.iter().any(|ship| barrage.ship_ids.contains(ship)))
+        })
+    })
+}
+
+/// Interrupts the active barrages owned by the player escadras involved in a native tactical
+/// scene. Unrelated escadras keep shelling across the scene. Already-launched rounds keep their
+/// landing tail, exactly like the speed/range/ABORT interruptions.
+unsafe fn interrupt_barrages_for_scene(
+    menu: &mut Menu,
+    involved: &[FleetId],
+    clock: f64,
+    reason: &str,
+) {
+    let mut changed = false;
+    for state in menu.escadras.values_mut() {
+        let matches = state
+            .barrage
+            .as_ref()
+            .is_some_and(|barrage| !barrage.aborted && barrage_in_scene(barrage, involved));
+        if matches {
+            interrupt_barrage(state, clock, reason);
+            changed = true;
+        }
+    }
+    if changed {
+        menu.last_refresh = None;
+    }
+}
+
 /// Called by the existing game-thread GUI input callback, before rendering.
 unsafe fn reset_when_off_map() {
     LAMP_ON.store(false, Relaxed);
     clear_watch_arc();
     lanyard::reset();
-    // A CCU shelling raid temporarily leaves the campaign map for Missile.seria. Other escadras'
-    // active barrages are paused across that tactical scene and keep their reservations; only
-    // untracked previews are discarded. Any other departure from the map clears all shelling state.
-    if encounter::scene_active() {
-        visual::suspend_interrupted_warning_for_scene();
+    // A CCU shelling raid temporarily leaves the campaign map for Missile.seria. Native missile
+    // attacks, air raids and fleet combat also open tactical scenes: they interrupt active
+    // barrages first, then preserve the ОБСТРЕЛ ПРЕРВАН warning across the scene so it resumes at
+    // its city-relative anchor when the map returns. Other escadras' waiting barrages pause across
+    // a CCU raid and keep their reservations; only untracked previews are discarded. Any other
+    // departure from the map clears all shelling state.
+    let ccu_raid = encounter::scene_active();
+    let native_scene = if ccu_raid {
+        None
+    } else {
+        native_combat_scene()
+    };
+    if let Some(reason) = native_scene {
+        if !NATIVE_COMBAT_SCENE.swap(true, Relaxed) {
+            log::info!("CCU: native combat scene ({reason}) interrupts shelling");
+        }
+    }
+    let latched =
+        !ccu_raid && NATIVE_COMBAT_SCENE.load(Relaxed) && !left_native_combat_for_non_map();
+    if ccu_raid || native_scene.is_some() || latched {
         if let Ok(mut menu) = MENU.try_lock() {
+            if let Some(reason) = native_scene {
+                let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
+                let involved = encounter::escadra_fleets_in_scene();
+                interrupt_barrages_for_scene(&mut menu, &involved, clock, reason);
+            }
             menu.last_refresh = None;
             menu.last_control_click = None;
             for state in menu.escadras.values_mut() {
@@ -1779,8 +2147,11 @@ unsafe fn reset_when_off_map() {
                 }
             }
         }
+        visual::suspend_interrupted_warning_for_scene();
         return;
     }
+    NATIVE_COMBAT_SCENE.store(false, Relaxed);
+    release_all_entry_holds();
     visual::clear_interrupted_warning();
     if let Ok(mut menu) = MENU.try_lock() {
         menu.escadras.clear();
@@ -1793,6 +2164,7 @@ unsafe fn reset_when_off_map() {
 
 /// Clears every escadra's shelling state and releases all reservations.
 unsafe fn reset_all_state() {
+    release_all_entry_holds();
     if let Ok(mut menu) = MENU.try_lock() {
         menu.escadras.clear();
         menu.last_clock = None;
@@ -1806,12 +2178,15 @@ unsafe fn reset_all_state() {
 }
 
 /// A loaded campaign clock must not inherit the previous firing plan.
-unsafe fn reset_after_clock_jump(menu: &mut Menu) {
+unsafe fn reset_after_clock_jump(menu: &mut Menu, preserve_interrupted_warning: bool) {
+    release_all_entry_holds();
     menu.escadras.clear();
     menu.last_refresh = None;
     menu.last_control_click = None;
     clear_watch_arc();
-    visual::clear_interrupted_warning();
+    if !preserve_interrupted_warning {
+        visual::clear_interrupted_warning();
+    }
     lanyard::reset();
     visual::clear_all();
 }
@@ -2400,6 +2775,25 @@ pub(crate) unsafe fn tick() {
         reset_when_off_map();
         return;
     }
+    let ccu_raid = encounter::scene_active();
+    let active_combat = if ccu_raid {
+        None
+    } else {
+        pending_native_combat_scene().or_else(|| script_native_combat_scene())
+    };
+    if let Some(reason) = active_combat {
+        if !NATIVE_COMBAT_SCENE.swap(true, Relaxed) {
+            log::info!("CCU: native combat scene ({reason}) interrupts shelling");
+        }
+        let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
+        if let Ok(mut menu) = MENU.try_lock() {
+            let involved = encounter::escadra_fleets_in_scene();
+            interrupt_barrages_for_scene(&mut menu, &involved, clock, reason);
+        }
+        visual::suspend_interrupted_warning_for_scene();
+        return;
+    }
+    let returning_from_native_combat = NATIVE_COMBAT_SCENE.swap(false, Relaxed);
     hgbb_stock::grant_starting_stock();
     let abandoned_raid = encounter::reset_abandoned_on_map();
     encounter::mark_map_live();
@@ -2434,17 +2828,23 @@ pub(crate) unsafe fn tick() {
     };
     let wall_now = Instant::now();
     let clock: f64 = read(CAMPAIGN_HOUR_CLOCK);
-    let clock_reset = menu
-        .last_clock
+    let previous_clock = menu.last_clock;
+    let clock_reset = previous_clock
         .is_some_and(|previous| clock.is_finite() && previous.is_finite() && clock < previous);
     menu.last_clock = clock.is_finite().then_some(clock);
     if clock_reset {
-        reset_after_clock_jump(&mut menu);
+        log::info!(
+            "CCU: campaign clock jumped back {:.6} -> {:.6}; clearing shelling state (preserve_warning={returning_from_native_combat})",
+            previous_clock.unwrap_or(f64::NAN),
+            clock
+        );
+        reset_after_clock_jump(&mut menu, returning_from_native_combat);
     }
     if active {
         prune_stale_previews(&mut menu);
     }
     abort_barrage_if_conditions_broken(&mut menu, active, clock);
+    refresh_entry_hold_targets(&menu, clock);
     if let Some(request) = advance_barrages(&mut menu, active, clock, wall_now) {
         drop(menu);
         launch_raid_request(request);
@@ -2474,6 +2874,8 @@ pub(crate) unsafe fn tick() {
         if menu.last_refresh.is_some_and(|last| {
             wall_now.duration_since(last).as_millis() < PREVIEW_REFRESH_MS.into()
         }) {
+            drop(menu);
+            show_entry_hold_dialogue();
             return;
         }
         menu.last_refresh = Some(wall_now);
@@ -2486,17 +2888,23 @@ pub(crate) unsafe fn tick() {
     } else {
         clear_watch_arc();
     }
-    let interrupted_landing = menu.escadras.values().any(|state| {
-        state
-            .barrage
-            .as_ref()
-            .is_some_and(|barrage| barrage.aborted)
-    });
-    visual::prune_interrupted_warning(wall_now, interrupted_landing);
+    let aborted_owners: BTreeSet<FleetId> = menu
+        .escadras
+        .iter()
+        .filter_map(|(&fleet, state)| {
+            state
+                .barrage
+                .as_ref()
+                .is_some_and(|barrage| barrage.aborted)
+                .then_some(fleet)
+        })
+        .collect();
+    visual::prune_interrupted_warning(wall_now, &aborted_owners);
     let fleet_identity = view.fleet.as_ref().map(|fleet| fleet.identity);
     let reserved_others = fleet_identity.map(|fleet| menu.reserved_excluding(fleet));
     let total_reserved = menu.total_reserved();
     drop(menu);
+    show_entry_hold_dialogue();
 
     let total_stock = hgbb_stock::available();
     let available = match reserved_others {
@@ -2737,7 +3145,7 @@ unsafe fn interrupt_barrage(state: &mut EscadraState, clock: f64, reason: &str) 
         .min(total_rounds);
     let interrupted_at = Instant::now();
     state.interrupted_at = Some(interrupted_at);
-    visual::arm_interrupted_warning(target_city, interrupted_at);
+    visual::arm_interrupted_warning(fleet, target_city, interrupted_at);
     if launched == 0 {
         log::info!("CCU: barrage interrupted ({reason}) before any round launched");
         state.barrage = None;

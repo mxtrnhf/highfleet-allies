@@ -53,7 +53,13 @@ const BUTTON_SFX: &CStr = c"switch_press";
 const BUTTON_SFX_VOLUME: f32 = 80.0;
 const BUTTON_SIZE: [f32; 2] = [86.0, 41.0];
 /// Button centre in the top-left-origin virtual 1920x1080 frame.
-const BUTTON_CENTER: [f32; 2] = [1292.5, 280.5];
+///
+/// X keeps the panel's `.5` fractional phase (`MAPMODE_FLEET` screen X is 1505.5) and Y matches
+/// the panel's integer phase (screen Y 540.0). `Sprite_PrepareRenderQuad` snaps unit-scale,
+/// unrotated GUI sprites to integer pixels; a `.5` Y here made the button round at a different
+/// threshold than the moving panel artwork, producing 1 px vertical jitter relative to the panel
+/// during the native map pan shake.
+const BUTTON_CENTER: [f32; 2] = [1292.5, 280.0];
 /// Counter box: centre x, top y in the 1920x1080 frame, and the 6 x 19x21 cell size.
 const COUNTER_CENTER: [f32; 2] = [1414.5, 287.5];
 const COUNTER_SIZE: [f32; 2] = [114.0, 21.0];
@@ -69,10 +75,12 @@ const COUNTER_FONT_BLEND: u32 = 2;
 /// `Animation sign_shell_hi` of `Media/Tex/Midground2.res` (rect 4056,2512,13x29, hotspot 6,14):
 /// the white shell that labels the counter.
 const COUNTER_ICON: &CStr = c"sign_shell_hi";
-/// Icon centre relative to the counter element's centre. The old seam-drawn point was
-/// (1481.75, 296.0), i.e. offset `[67.25, 8.5]`; v0.3.70 raised it 15 px and v0.3.71 lowers it
-/// 5 px, so it sits 10 px above the seam-drawn point.
-const COUNTER_ICON_OFFSET: [f32; 2] = [67.25, -1.5];
+/// Icon centre relative to the counter element's centre. The counter body's resting screen
+/// centre is `(1414.5, 298.0)`, so this puts the icon's resting screen point at the integer
+/// `(1482.0, 297.0)`, on the same pixel-snap phase as the `MAPMODE_FLEET` panel art. The render
+/// seam adds the panel's subpixel snap correction because the icon is drawn at scale 0.5 and
+/// therefore is not pixel-snapped by `Sprite_PrepareRenderQuad`.
+const COUNTER_ICON_OFFSET: [f32; 2] = [67.5, -1.0];
 /// Half size, so 6.5x14.5 px, as the seam-drawn counter had it.
 const COUNTER_ICON_SCALE: f32 = 0.5;
 /// `0xFFC2B7A5` as the sprite's RGBA multiplier: the white shell takes the panel's beige.
@@ -145,6 +153,11 @@ const ELEMENT_OPACITY: usize = 0x8f8;
 const ELEMENT_COMPUTED_OPACITY: usize = 0x98c;
 const ELEMENT_SCREEN_X: usize = 0x95c;
 const ELEMENT_SCREEN_Y: usize = 0x960;
+const ELEMENT_WORLD_X: usize = 0x964;
+const ELEMENT_WORLD_Y: usize = 0x968;
+const ELEMENT_GUI: usize = 0x91c;
+const ELEMENT_SCALABLE: usize = 0x91d;
+const ELEMENT_SHAKE_ENABLED: usize = 0x91e;
 const ELEMENT_SPRITES_BEGIN: usize = 0x8c0;
 const ELEMENT_SPRITES_END: usize = 0x8c8;
 const ELEMENT_FOCUSABLE: usize = 0xa38;
@@ -887,6 +900,12 @@ unsafe fn panel_shake() -> [f32; 2] {
 
 const TARGET_SCREEN_X: usize = 0x1_4807_5ce8;
 const TARGET_SCREEN_Y: usize = 0x1_4807_5cec;
+const FAST_SHAKE_X: usize = 0x1_4807_5cf0;
+const FAST_SHAKE_Y: usize = 0x1_4807_5cf4;
+const SLOW_SHAKE_X: usize = 0x1_4807_5cf8;
+const SLOW_SHAKE_Y: usize = 0x1_4807_5cfc;
+const NATIVE_SHAKE_CACHED_X: usize = 0x1_43a2_c5e8;
+const NATIVE_SHAKE_CACHED_Y: usize = 0x1_43a2_c5ec;
 const MAP_ZOOM_LEVEL: usize = 0x1_403c_11c4;
 const SHAKEN_PANELS: [(&[u8], f32); 9] = [
     (b"MAPMODE_RADAR_PNL", 1.0 / 1.5),
@@ -900,6 +919,25 @@ const SHAKEN_PANELS: [(&[u8], f32); 9] = [
     (b"MAPMODE_RADIO_HANDSET", 1.0),
 ];
 static NATIVE_FLEET_PANEL_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
+/// User-selected strength multiplier for the lanyard shockwave.
+static SHAKE_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
+
+/// Sets the lanyard shockwave strength from the `shake` config choice. Returns `false` for an
+/// unknown value and leaves the current strength unchanged.
+pub(crate) fn set_shake_mode(mode: &str) -> bool {
+    let scale: f32 = match mode.trim().to_ascii_lowercase().as_str() {
+        "noshake" | "no shake" => 0.0,
+        "standard" => 1.0,
+        "strong" => 2.0,
+        "smack my bitch up" | "smack_my_bitch_up" => 10.0,
+        _ => return false,
+    };
+    SHAKE_SCALE_BITS.store(scale.to_bits(), Relaxed);
+    log::info!("CCU: shake mode set to '{mode}' (x{scale})");
+    true
+}
+/// Diagnostic snapshot: log panel/button coordinates and shake inputs whenever they change.
+static DIAG_SAMPLE: Mutex<Option<(Instant, [u32; 33])>> = Mutex::new(None);
 const NATIVE_SHAKE_BURST_SECONDS: f32 = 0.45;
 const NATIVE_SHAKE_BURST_SCALE: f32 = 0.18;
 const SLOW_SHAKE_SOURCE_GAIN: f32 = 1.5;
@@ -996,8 +1034,59 @@ pub(crate) fn fleet_panel_native_shake() -> [f32; 2] {
     ]
 }
 
-/// Applies the native map-mode panel shake at the map render seam, before the cockpit panels are
-/// drawn. Called once per rendered campaign frame from `shelling::on_map_frame`.
+/// Aligns CCU's scaled native sprites (both knobs and the shell icon) with the pixel-snap grid of
+/// `MAPMODE_FLEET`'s own art. The panel's unit-scale sprites are floored to whole pixels by
+/// `Sprite_PrepareRenderQuad` (`0x1402e02c0`), while a scaled sprite fails its `finalScale == 1`
+/// snap check and is drawn at the exact fractional screen position. Add the panel's subpixel
+/// snap correction to the knob child bodies and the counter icon sprite offset so they step in
+/// lockstep with the panel art instead of sliding subpixel against it during pan shake.
+///
+/// # Safety
+/// Call on the game thread with the live strategic-map GUI list; only writes CCU-owned child
+/// bodies and the CCU counter's icon sprite after page-checked reads.
+unsafe fn align_scaled_controls_to_panel_snap(panel: usize, panel_offset: [f32; 2]) {
+    if !(panel_offset[0].is_finite() && panel_offset[1].is_finite()) {
+        return;
+    }
+    let snapped_x = (panel_offset[0] + 0.5).floor();
+    let snapped_y = panel_offset[1].floor();
+    let correction = [snapped_x - panel_offset[0], snapped_y - panel_offset[1]];
+    if !(correction[0].is_finite() && correction[1].is_finite()) {
+        return;
+    }
+    let half_x = read::<f32>(SCREEN_HALF_X);
+    let half_y = read::<f32>(SCREEN_HALF_Y);
+    let base_x = rd::<f32>(panel + PANEL_BASE_X).unwrap_or(0.0);
+    let base_y = rd::<f32>(panel + PANEL_BASE_Y).unwrap_or(0.0);
+    if !(half_x.is_finite() && half_y.is_finite() && base_x.is_finite() && base_y.is_finite()) {
+        return;
+    }
+    for (index, guid) in [CCU_KNOB_L, CCU_KNOB_R].iter().enumerate() {
+        let knob = find_active(guid);
+        if knob == 0 {
+            continue;
+        }
+        let base_local_x = KNOB_CENTERS[index][0] - half_x - base_x;
+        let base_local_y = KNOB_CENTERS[index][1] - half_y - base_y;
+        write_f32(knob + POSITION_X, base_local_x + correction[0]);
+        write_f32(knob + POSITION_Y, base_local_y + correction[1]);
+    }
+    let counter = find_active(CCU_COUNT);
+    if counter != 0 {
+        if let Some(icon) = rd::<usize>(counter + ELEMENT_SPRITES_BEGIN)
+            .filter(|&begin| begin != 0)
+            .and_then(|begin| rd::<usize>(begin))
+            .filter(|&icon| plausible(icon))
+        {
+            write_f32(icon + SPRITE_POS_X, COUNTER_ICON_OFFSET[0] + correction[0]);
+            write_f32(icon + SPRITE_POS_Y, COUNTER_ICON_OFFSET[1] + correction[1]);
+        }
+    }
+}
+
+/// Applies the simulated native map-mode panel shake directly at the map render seam, before the
+/// cockpit panels are drawn, using each panel's stored base position. Called once per rendered
+/// campaign frame from `shelling::on_map_frame`.
 ///
 /// # Safety
 /// Call on the game thread at the Steam 1.163 map render seam.
@@ -1055,9 +1144,14 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
         if !(zoom.is_finite() && target_x.is_finite() && target_y.is_finite()) {
             return;
         }
+        // Apply the configurable artillery multiplier only to the lanyard's fast shake impulse.
+        // The directional slow shove stays at its normal decay so amplified modes snap back as a
+        // violent shake instead of leaving the cockpit displaced for seconds. Camera panning
+        // (`TARGET_SCREEN`) and native gameplay shake also stay at their normal 1x strength.
+        let scale = f32::from_bits(SHAKE_SCALE_BITS.load(Relaxed));
         let target = [
-            zoom * target_x + sim.fast[0] * 10.0,
-            zoom * target_y + sim.fast[1] * 10.0,
+            zoom * target_x + sim.fast[0] * scale * 10.0,
+            zoom * target_y + sim.fast[1] * scale * 10.0,
         ];
         let previous = sim.cached.unwrap_or(target);
         let delta = [target[0] - previous[0], target[1] - previous[1]];
@@ -1114,6 +1208,7 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
         return;
     };
     let mut fleet_offset = [0.0f32; 2];
+    let mut fleet_panel = 0usize;
     for _ in 0..limit {
         if node == head {
             break;
@@ -1143,6 +1238,7 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
                 write_f32(element + POSITION_X, base_x + offset_x);
                 write_f32(element + POSITION_Y, base_y + offset_y);
                 if panel_name == b"MAPMODE_FLEET" {
+                    fleet_panel = element;
                     fleet_offset = [offset_x, offset_y];
                 }
             }
@@ -1151,6 +1247,172 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
     }
     NATIVE_FLEET_PANEL_SHAKE[0].store(fleet_offset[0].to_bits(), Relaxed);
     NATIVE_FLEET_PANEL_SHAKE[1].store(fleet_offset[1].to_bits(), Relaxed);
+    if fleet_panel != 0 {
+        align_scaled_controls_to_panel_snap(fleet_panel, fleet_offset);
+    }
+    log_panel_diag("render");
+}
+
+/// Logs the live `MAPMODE_FLEET` panel and `CCU_BTN` transforms plus the shake inputs when any
+/// tracked value changes (throttled to ~60 Hz, with a 500 ms keepalive when idle).
+unsafe fn log_panel_diag(context: &str) {
+    if rd::<u8>(CAMPAIGN_MAP).unwrap_or(0) == 0 {
+        return;
+    }
+    let panel = read::<usize>(FLEET_PANEL_LINK + LINK_NODE);
+    let panel = if plausible(panel) { panel } else { 0 };
+    let button = find_active(CCU_BTN);
+    let f = |addr: usize| rd::<f32>(addr).unwrap_or(f32::NAN);
+    let fleet = fleet_panel_native_shake();
+    let inst = panel_shake();
+    let values = [
+        f(TARGET_SCREEN_X),
+        f(TARGET_SCREEN_Y),
+        f(MAP_ZOOM_LEVEL),
+        f(FAST_SHAKE_X),
+        f(FAST_SHAKE_Y),
+        f(SLOW_SHAKE_X),
+        f(SLOW_SHAKE_Y),
+        f(NATIVE_SHAKE_CACHED_X),
+        f(NATIVE_SHAKE_CACHED_Y),
+        if panel != 0 {
+            f(panel + POSITION_X)
+        } else {
+            f32::NAN
+        },
+        if panel != 0 {
+            f(panel + POSITION_Y)
+        } else {
+            f32::NAN
+        },
+        if panel != 0 {
+            f(panel + PANEL_BASE_X)
+        } else {
+            f32::NAN
+        },
+        if panel != 0 {
+            f(panel + PANEL_BASE_Y)
+        } else {
+            f32::NAN
+        },
+        if panel != 0 {
+            f(panel + ELEMENT_SCREEN_X)
+        } else {
+            f32::NAN
+        },
+        if panel != 0 {
+            f(panel + ELEMENT_SCREEN_Y)
+        } else {
+            f32::NAN
+        },
+        if panel != 0 {
+            f(panel + ELEMENT_WORLD_X)
+        } else {
+            f32::NAN
+        },
+        if panel != 0 {
+            f(panel + ELEMENT_WORLD_Y)
+        } else {
+            f32::NAN
+        },
+        if button != 0 {
+            f(button + POSITION_X)
+        } else {
+            f32::NAN
+        },
+        if button != 0 {
+            f(button + POSITION_Y)
+        } else {
+            f32::NAN
+        },
+        if button != 0 {
+            f(button + ELEMENT_SCREEN_X)
+        } else {
+            f32::NAN
+        },
+        if button != 0 {
+            f(button + ELEMENT_SCREEN_Y)
+        } else {
+            f32::NAN
+        },
+        if button != 0 {
+            f(button + ELEMENT_WORLD_X)
+        } else {
+            f32::NAN
+        },
+        if button != 0 {
+            f(button + ELEMENT_WORLD_Y)
+        } else {
+            f32::NAN
+        },
+        fleet[0],
+        fleet[1],
+        inst[0],
+        inst[1],
+    ];
+    let byte = |addr: usize| rd::<u8>(addr).map_or(u32::MAX, u32::from);
+    let flags = [
+        if panel != 0 {
+            byte(panel + ELEMENT_SHAKE_ENABLED)
+        } else {
+            u32::MAX
+        },
+        if button != 0 {
+            byte(button + ELEMENT_SHAKE_ENABLED)
+        } else {
+            u32::MAX
+        },
+        if panel != 0 {
+            byte(panel + ELEMENT_GUI)
+        } else {
+            u32::MAX
+        },
+        if button != 0 {
+            byte(button + ELEMENT_GUI)
+        } else {
+            u32::MAX
+        },
+        if panel != 0 {
+            byte(panel + ELEMENT_SCALABLE)
+        } else {
+            u32::MAX
+        },
+        if button != 0 {
+            byte(button + ELEMENT_SCALABLE)
+        } else {
+            u32::MAX
+        },
+    ];
+    let key: [u32; 33] = std::array::from_fn(|i| {
+        if i < values.len() {
+            values[i].to_bits()
+        } else {
+            flags[i - values.len()]
+        }
+    });
+    let now = Instant::now();
+    let Ok(mut last) = DIAG_SAMPLE.try_lock() else {
+        return;
+    };
+    if let Some((last_time, last_key)) = *last {
+        let elapsed = now.duration_since(last_time);
+        if last_key == key {
+            if elapsed.as_millis() < 500 {
+                return;
+            }
+        } else if elapsed.as_millis() < 12 {
+            return;
+        }
+    }
+    *last = Some((now, key));
+    drop(last);
+    let v = values;
+    log::info!(
+        "CCU diag {context}: target=({:.2},{:.2}) zoom={:.4} fast=({:.3},{:.3}) slow=({:.3},{:.3}) native_cached=({:.2},{:.2}) fleet_off=({:.2},{:.2}) inst_shake=({:.2},{:.2}) panel pos=({:.2},{:.2}) base=({:.2},{:.2}) screen=({:.2},{:.2}) world=({:.2},{:.2}) btn pos=({:.2},{:.2}) screen=({:.2},{:.2}) world=({:.2},{:.2}) flags panel[shake={} gui={} scal={}] btn[shake={} gui={} scal={}]",
+        v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[23], v[24], v[25], v[26],
+        v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21],
+        v[22], flags[0], flags[2], flags[4], flags[1], flags[3], flags[5],
+    );
 }
 
 // --- frame update and click ----------------------------------------------------------------
@@ -1169,6 +1431,7 @@ pub(crate) unsafe fn tick() {
     apply_knob_angles();
     update_counter_text();
     update_lamp();
+    log_panel_diag("tick");
     if let Some(button) = Some(find_active(CCU_BTN)).filter(|&e| e != 0) {
         let flash = BUTTON_FLASH.load(Relaxed);
         let hover = pointer().is_some_and(|point| {

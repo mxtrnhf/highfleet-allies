@@ -751,7 +751,30 @@ pub(super) unsafe fn impact(
     }
 }
 
+/// Small mid-air flak airburst for a CIWS interception. Purely visual and auditory: it spawns
+/// the stock explosion FX at `point` and plays an impact cue, with no body damage or hull
+/// explosion. Unlike a real shell impact this never dispatches `Body_Explode`.
+///
+/// # Safety
+/// Game-thread raid tick with the native world and effects manager initialized. `point` is a
+/// finite world coordinate.
+pub(super) unsafe fn airburst(point: Point, intensity: f32, cue: u32, depth: Depth) {
+    let spawn: unsafe extern "C" fn(*const Point, f32, i32, f32, f32, f32, u8, i32, f32) =
+        std::mem::transmute(SPAWN_EXPLOSION_FX);
+    let variation = (cue & 0xff) as f32 / 255.0;
+    let size = (7.0 + 3.0 * variation + 2.0 * intensity).min(15.0);
+    let _ = QUIET_IMPACT.try_with(|quiet| {
+        let previous = quiet.replace(true);
+        spawn(&point, 0.0, 0, size, 0.0, 0.0, 0, 41, 1.0);
+        quiet.set(previous);
+    });
+    // Reuse the ground-impact sample palette at reduced weight: it reads as a distant sharp crack
+    // rather than a hull detonation.
+    sound::shelling_impact(true, intensity * 0.5, cue, depth);
+}
+
 /// Reduce the opacity and brightness of the stock explosion particles created by one shelling
+/// impact. `opacity` is the per-impact scale in/// Reduce the opacity and brightness of the stock explosion particles created by one shelling
 /// impact. `opacity` is the per-impact scale in
 /// `SHELLING_FX_OPACITY_MIN..=SHELLING_FX_OPACITY_MAX`. The flash body's light power stays stock
 /// so the explosion does not dim the scene-wide light grid.

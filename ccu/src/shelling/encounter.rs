@@ -15,9 +15,9 @@ use patchy_host::Condition;
 use crate::patchy::{PatchSession, ReturnType, Trampoline};
 
 use crate::{
-    memory::readable_span,
+    memory::{rd, readable_span},
     native::{read, roster, CLOCK, OFF_ACTIVE, OFF_STATE, SCENE_FLAGS},
-    native_layout::{Body, Creature, Link, Node},
+    native_layout::{Body, Creature, Link, Node, PartStats, NODE_OWNER},
     ship_health::health_summary as ship_health_summary,
     sound,
 };
@@ -44,6 +44,22 @@ const BATTLE_RENDER: usize = 0x1_4030_50a0;
 const BATTLE_RENDER_CALL: usize = 0x1_4030_0d7d;
 const COMBAT_EVENTS: usize = 0x1_4029_a7d0;
 const COMBAT_EVENTS_CALL: usize = 0x1_4030_93fa;
+/// Native per-part command dispatcher (servo command 200 turns the turret joint).
+const PART_HANDLE_COMMAND: usize = 0x1_4005_33f0;
+/// Native one-gun fire gate: checks power/loaded/rate/block, then FireGun -> FireShell.
+const FIRE_GUNS: usize = 0x1_4005_59e0;
+/// Body angle field (`m_angle`), compared with the desired gun-local angle before firing.
+const BODY_ANGLE: usize = offset_of!(Body, angle);
+/// Body weapon runtime counters used only for the first native-fire diagnostic.
+const BODY_WEAPON_LOADED: usize = 0x860;
+const BODY_WEAPON_TIMER: usize = 0x86c;
+const BODY_WEAPON_BLOCK: usize = 0x870;
+const BODY_WEAPON_LATCH: usize = 0x874;
+const BODY_WEAPON_POWER: usize = 0x818;
+/// `FindAmmoIndex(const char*)`: table index of an ammo record by `item_name`.
+const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
+/// Vanilla 37 mm plain HE ammo record.
+const AMMO_37_ITEM: &std::ffi::CStr = c"ITEM_AMMO_37MM";
 // Body_DieExplode and all five ShipStatusCheck "ship lost" branches queue this code;
 // PlayRadioSounds_ maps 0x1b to radio_kill_01–03.
 const KILL_CONFIRMATION: i32 = 0x1b;
@@ -72,6 +88,25 @@ const MAX_IN_FLIGHT: usize = 48;
 /// Ceiling on the real shells one raid spawns. A barrage of thousands of rounds at close range
 /// would otherwise resolve every round as a hit; the surplus is dropped and logged.
 const MAX_REAL_SHELLS: u32 = 240;
+/// Ceiling on cosmetic CIWS interception visuals. The hit model can intercept many more rounds
+/// than this; the surplus stays in the math but is not shown on screen.
+const MAX_INTERCEPT_VISUALS: u32 = 48;
+/// Native 37 mm gun caliber key (`m_weapon_caliber` / `PartStats.caliber` = 5).
+const CALIBER_37_MM: i32 = 5;
+/// Stock 37 mm mount OID fallback in case a modified part keeps the stock identity without the
+/// caliber key. The caliber table (`OL.seria`) maps `MDL_CANNON_30_6` to 37 mm.
+const STOCK_37MM_OID: &[u8] = b"MDL_CANNON_30_6";
+/// Mesh bounding-box width/height on `Body` (`+0x218`/`+0x21c`), used for the vertical
+/// firing-clearance test above a mount. World `-y` is up.
+const BODY_WIDTH: usize = 0x218;
+const BODY_HEIGHT: usize = 0x21c;
+/// Airburst height above the target hull: `ship.y - half_height - rise`, with `-y` up.
+const AIRBURST_RISE_MIN: f32 = 430.0;
+const AIRBURST_RISE_MAX: f32 = 720.0;
+/// CIWS burst lead window before the incoming shell reaches its airburst point. The mounts track
+/// the incoming shell from this range and keep firing while it descends.
+const CIWS_LEAD_MIN: f64 = 0.55;
+const CIWS_LEAD_MAX: f64 = 0.80;
 /// How far above the aim point a shell spawns when the framed viewport is not known yet. The
 /// camera leaves at least 1,200 world units of sky above the ground, so this is always off screen.
 const SHELL_FALLBACK_RISE: f32 = 1_600.0;
@@ -217,6 +252,46 @@ struct Flight {
     cue: u32,
 }
 
+/// One intercepted round: a descending cosmetic 180 mm tracer that ends at an airburst point
+/// above a defender. The assigned native 37 mm mounts are turned/fired with `Part_HandleCommand`
+/// and `FireGuns`, so the game itself spawns the 37 mm tracers, flashes and sound.
+#[derive(Clone, Copy)]
+struct InterceptFlight {
+    origin: Point,
+    target: Point,
+    fired_at: f64,
+    lands_at: f64,
+    burst_start: f64,
+    depth: Depth,
+    cue: u32,
+    mounts: [CiwsMountRef; 2],
+    mount_count: usize,
+}
+
+/// One working upward 37 mm mount on a staged defender, owned by that ship for this raid.
+#[derive(Clone, Copy, Default)]
+struct CiwsMountRef {
+    ship: usize,
+    part: usize,
+}
+
+/// Upward-capable 37 mm mounts on one ship: count and mount references.
+#[derive(Default)]
+struct Upward37Guns {
+    count: u32,
+    mounts: Vec<CiwsMountRef>,
+}
+
+/// One native turret action generated for an active interception this tick.
+#[derive(Clone, Copy)]
+struct NativeCiwsAction {
+    ship: usize,
+    part: usize,
+    target: Point,
+    fire: bool,
+    idle_aim_up: bool,
+}
+
 #[derive(Clone, Copy)]
 enum Cadence {
     /// No active salvo; the next round starts the next pattern group.
@@ -247,6 +322,21 @@ struct Raid {
     /// Hull footprints of the staged defenders, kept so calculated damage for untargeted garrison
     /// ships shares one combined `shells_on_ships` roll across the whole garrison.
     staged_sizes: Vec<estimate::Footprint>,
+    /// Upward 37 mm counts of the staged defenders captured at setup, kept for the post-raid
+    /// whole-garrison air-defense umbrella roll.
+    staged_upward_37mm: Vec<u32>,
+    /// Captured hulls per defender index (None when that defender had no readable hull).
+    defender_hulls: Vec<Option<Hull>>,
+    /// Working upward 37 mm mounts per defender, used for native aiming/firing.
+    ciws_mounts: Vec<Vec<CiwsMountRef>>,
+    /// Intercepted would-be hits still to show as cosmetic incoming tracers.
+    intercept_shells: Vec<u32>,
+    /// Active cosmetic interceptions (tracer + CIWS bursts + airburst).
+    intercepts: Vec<InterceptFlight>,
+    /// Total intercepted visuals scheduled in this raid, for the teardown log.
+    intercepted_scheduled: u32,
+    /// Hit-model intercepted total before the visual cap, for logging.
+    resolved_intercepted: u32,
     /// Defender creature pointers, borrowed for this raid only and revalidated before each use.
     defenders: Vec<usize>,
     /// The defenders' hulls as captured at setup, for the cosmetic depth offsets.
@@ -320,6 +410,10 @@ static RAID_RENDERED: AtomicBool = AtomicBool::new(false);
 /// distinguish its own tactical detour from leaving the campaign map and keep other fleets'
 /// shelling barrages paused across the raid.
 static RETURN_SCENE_ACTIVE: AtomicBool = AtomicBool::new(false);
+/// Native C-RAM diagnostics: FireGuns attempts/shots and one-shot first-result log guard.
+static NATIVE_CIWS_ATTEMPTS: AtomicU32 = AtomicU32::new(0);
+static NATIVE_CIWS_SHOTS: AtomicU32 = AtomicU32::new(0);
+static NATIVE_CIWS_LOGGED: AtomicBool = AtomicBool::new(false);
 
 impl Raid {
     fn roll(&mut self) -> u32 {
@@ -386,7 +480,11 @@ impl Raid {
     }
 
     fn real_shells_left(&self) -> u32 {
-        self.shells.iter().sum()
+        self.shells
+            .iter()
+            .chain(self.intercept_shells.iter())
+            .copied()
+            .fold(0_u32, u32::saturating_add)
     }
 }
 
@@ -615,6 +713,42 @@ pub(super) fn scene_active() -> bool {
             .is_ok_and(|state| !matches!(*state, State::Idle))
 }
 
+/// Player-side escadras currently staged in the native engagement side vectors, as stable
+/// `(Escadra*, Node::id)` identities. Both sides are scanned because the player's escadra can be
+/// in either vector depending on the scene (`Missile.seria` puts it in A, `Bombers.seria` in B).
+/// Enemy escadras are harmless here: only identities with an active barrage in `MENU` match.
+/// Returns an empty vector when either vector header is malformed; callers must not fall back to
+/// interrupting every barrage.
+pub(super) unsafe fn escadra_fleets_in_scene() -> Vec<(usize, i64)> {
+    let mut fleets = Vec::new();
+    for vector in [SIDE_A, SIDE_B] {
+        let [begin, end, capacity]: [usize; 3] = read(vector);
+        if begin > end
+            || end > capacity
+            || !(capacity - begin).is_multiple_of(size_of::<Link>())
+            || capacity - begin > 4096 * size_of::<Link>()
+            || (capacity > begin && !readable_span(begin, capacity - begin))
+        {
+            continue;
+        }
+        let mut entry = begin;
+        while entry < end {
+            let fleet: usize = read(entry + offset_of!(Link, target));
+            if fleet != 0
+                && readable_span(fleet, ESCADRA_READ_SPAN)
+                && read::<u16>(fleet + NODE_CODE) == ESCADRA_CLASS
+            {
+                let identity = (fleet, read::<i64>(fleet + offset_of!(Node, id)));
+                if !fleets.contains(&identity) {
+                    fleets.push(identity);
+                }
+            }
+            entry += size_of::<Link>();
+        }
+    }
+    fleets
+}
+
 /// Marks that the campaign map has been observed again after a CCU raid return.
 pub(super) fn mark_map_live() {
     RETURN_SCENE_ACTIVE.store(false, Ordering::Relaxed);
@@ -800,7 +934,23 @@ unsafe extern "C" fn after_setup() -> u8 {
         .iter()
         .map(|hull| hull.map_or(estimate::Footprint::default(), Hull::footprint_m))
         .collect();
-    let mut shells = estimate::shells_on_ships(volume.seed, &volume.shots, &footprints);
+    let barrels = volume.barrels.max(1);
+    let upward: Vec<Upward37Guns> = defenders
+        .iter()
+        .enumerate()
+        .map(|(index, &ship)| upward_37mm_guns(ship, captured[index].map(|hull| hull.center), true))
+        .collect();
+    let upward_counts: Vec<u32> = upward.iter().map(|guns| guns.count).collect();
+    let ciws_mounts: Vec<Vec<CiwsMountRef>> = upward.into_iter().map(|guns| guns.mounts).collect();
+    let resolved_barrage = estimate::shells_on_ships(
+        volume.seed,
+        &volume.shots,
+        &footprints,
+        &upward_counts,
+        barrels,
+    );
+    let mut shells = resolved_barrage.hits;
+    let mut intercept_shells = resolved_barrage.intercepted;
     let resolved: u32 = shells.iter().sum();
     if resolved > MAX_REAL_SHELLS {
         for count in &mut shells {
@@ -811,14 +961,24 @@ unsafe extern "C" fn after_setup() -> u8 {
             "CCU: shelling raid capped at {MAX_REAL_SHELLS} real shells; the hit model resolved {resolved}"
         );
     }
+    let resolved_intercepted: u32 = intercept_shells.iter().sum();
+    if resolved_intercepted > MAX_INTERCEPT_VISUALS {
+        for count in &mut intercept_shells {
+            *count = ((u64::from(*count) * u64::from(MAX_INTERCEPT_VISUALS))
+                / u64::from(resolved_intercepted)) as u32;
+        }
+        log::warn!(
+            "CCU: shelling raid capped at {MAX_INTERCEPT_VISUALS} interception visuals; the air-defense model intercepted {resolved_intercepted}"
+        );
+    }
     let planned: u32 = shells.iter().sum();
-    let barrels = volume.barrels.max(1);
+    let planned_interceptions: u32 = intercept_shells.iter().sum();
     let scale = barrel_scale(barrels);
     let ground_left = ground_rounds(volume.rounds(), planned, barrels);
     let volume_intensity = (ground_left as f32 / MAX_GROUND_ROUNDS as f32).clamp(0.15, 1.0);
     let intensity = (0.35 * volume_intensity + 0.65 * scale).clamp(0.15, 1.0);
     let max_in_flight = (6.0 + 42.0 * scale).round() as usize;
-    let hulls: Vec<Hull> = captured.into_iter().flatten().collect();
+    let hulls: Vec<Hull> = captured.iter().flatten().copied().collect();
     let frame_margin = if airborne {
         airborne::FRAME_MARGIN_X
     } else {
@@ -847,12 +1007,13 @@ unsafe extern "C" fn after_setup() -> u8 {
         .map(|fp| format!("{:.1}x{:.1}", fp.width_m, fp.height_m))
         .collect();
     log::info!(
-        "CCU: shelling barrage plan: {} rounds ({}), {} barrels (scale {scale:.2}), {} real shells on {} defenders (hit model resolved {resolved}), {} cosmetic ground rounds, hull footprints [{labels}] m",
+        "CCU: shelling barrage plan: {} rounds ({}), {} barrels (scale {scale:.2}), {} real shells on {} defenders (hit model resolved {resolved}), {} interception visuals (air defense intercepted {resolved_intercepted}), {} cosmetic ground rounds, hull footprints [{labels}] m, upward 37mm {upward_counts:?}",
         volume.rounds(),
         shot_summary(&volume.shots),
         barrels,
         planned,
         defenders.len(),
+        planned_interceptions,
         ground_left,
         labels = footprint_labels.join(", "),
     );
@@ -862,11 +1023,13 @@ unsafe extern "C" fn after_setup() -> u8 {
         .collect();
     for (index, &ship) in defenders.iter().enumerate() {
         log::info!(
-            "CCU: shelling defender plan: ship {} at {ship:#x}, hull {:.1}x{:.1} m, {} real shells",
+            "CCU: shelling defender plan: ship {} at {ship:#x}, hull {:.1}x{:.1} m, {} real shells, {} intercepted visuals, {} upward 37mm mounts",
             targeted_ids[index],
             footprints[index].width_m,
             footprints[index].height_m,
             shells[index],
+            intercept_shells[index],
+            upward_counts[index],
         );
     }
     let defender_count = shells.len();
@@ -882,9 +1045,16 @@ unsafe extern "C" fn after_setup() -> u8 {
         fleet_ids,
         targeted_ids,
         staged_sizes: footprints,
+        staged_upward_37mm: upward_counts,
+        defender_hulls: captured,
+        ciws_mounts,
         defenders,
         hulls,
         shells,
+        intercept_shells,
+        intercepts: Vec::with_capacity(MAX_INTERCEPT_VISUALS as usize),
+        intercepted_scheduled: 0,
+        resolved_intercepted,
         exhausted: vec![false; defender_count],
         target_next_at: vec![f64::NEG_INFINITY; defender_count],
         last_target: None,
@@ -930,6 +1100,9 @@ unsafe extern "C" fn after_setup() -> u8 {
     KILL_SUPPRESSION_UNTIL.store(0, Ordering::Relaxed);
     SUPPRESSED_KILL_CUES.store(0, Ordering::Relaxed);
     LAST_KILL_LOG.store(0, Ordering::Relaxed);
+    NATIVE_CIWS_ATTEMPTS.store(0, Ordering::Relaxed);
+    NATIVE_CIWS_SHOTS.store(0, Ordering::Relaxed);
+    NATIVE_CIWS_LOGGED.store(false, Ordering::Relaxed);
     1
 }
 
@@ -977,8 +1150,323 @@ unsafe fn hull(ship: usize) -> Option<Hull> {
     })
 }
 
+/// World position and axis-aligned mesh extents of one live ship part.
+unsafe fn part_world_box(part: usize) -> Option<(Point, f32, f32)> {
+    if !readable_span(part, offset_of!(Body, health) + size_of::<f32>()) {
+        return None;
+    }
+    let position = strike::part_position(part)?;
+    let width = read::<f32>(part + BODY_WIDTH);
+    let height = read::<f32>(part + BODY_HEIGHT);
+    if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+        return None;
+    }
+    Some((position, width, height))
+}
+
+/// Whether a 37 mm mount has a clear vertical barrel corridor directly above it on its own
+/// ship. World `-y` is up; a blocker must lie entirely above the mount's top edge and cover the
+/// mount centreline. The corridor is the barrel line (not the whole turret mesh width): upper
+/// side turrets in armored recesses can still fire upward through their centerline, while a
+/// belly mount under the hull is blocked by the fuel/hull body directly above it.
+///
+/// Trusses/hardpoints (`MDL_FERMA*`/`MDL_HARD*`) and antennas are open frames/markers, not solid
+/// hull or armor, so they do not count as blockers. Native 1.163 has no firing-arc check in
+/// FireGun; this geometric clearance is the documented fallback.
+unsafe fn upward_mount_clear(ship: usize, mount: usize, mount_position: Point) -> bool {
+    const UPWARD_CORRIDOR_HALF_WIDTH: f32 = 0.02;
+    const ABOVE_TOUCH_TOLERANCE: f32 = 0.5;
+    let (_, mount_height) = part_world_box(mount)
+        .map(|(_, width, height)| (width, height))
+        .unwrap_or((12.0, 12.0));
+    let mount_top = mount_position[1] - (mount_height * 0.5).max(1.0);
+    let corridor_left = mount_position[0] - UPWARD_CORRIDOR_HALF_WIDTH;
+    let corridor_right = mount_position[0] + UPWARD_CORRIDOR_HALF_WIDTH;
+    for part in strike::creature_parts(ship) {
+        // Only plain part Bodies (class 0x0f), never the Frame (0x1f) or Creature (0x2f).
+        if part == mount
+            || read::<u8>(part + NODE_CODE) != 0x0f
+            || read::<i32>(part + OFF_ACTIVE) == 0
+            || read::<i32>(part + offset_of!(Body, logic)) == 0x38e
+        {
+            continue;
+        }
+        let oid = crate::memory::native_string(part + offset_of!(Body, oid));
+        if oid
+            .as_deref()
+            .map(std::ffi::CStr::to_bytes)
+            .is_some_and(|name| name.starts_with(b"MDL_FERMA") || name.starts_with(b"MDL_HARD"))
+        {
+            continue;
+        }
+        let health = read::<f32>(part + offset_of!(Body, health));
+        if !health.is_finite() || health <= 0.0 {
+            continue;
+        }
+        let Some((position, width, height)) = part_world_box(part) else {
+            continue;
+        };
+        let half_width = width * 0.5;
+        let left = position[0] - half_width;
+        let right = position[0] + half_width;
+        let bottom = position[1] + height * 0.5;
+        // A mounting bracket or neighboring part that overlaps the mount body is not above it.
+        if bottom > mount_top + ABOVE_TOUCH_TOLERANCE {
+            continue;
+        }
+        if right >= corridor_left && left <= corridor_right {
+            return false;
+        }
+    }
+    true
+}
+
+/// Ensure a staged defender's 37 mm mount has a real loaded magazine before the raid starts.
+/// Saved designs do not serialize the runtime weapon counters, so a freshly spawned defender can
+/// start with an undefined ammo slot or an empty magazine; native `FireGuns` then silently refuses
+/// to fire. Set the 37 mm ammo slot, loaded rounds and a full reserve magazine, leaving any
+/// already-full state alone.
+unsafe fn load_37mm_mount(gun: usize, stats: usize, ship: usize) {
+    let find: unsafe extern "C" fn(*const u8) -> i32 = std::mem::transmute(FIND_AMMO_INDEX);
+    let ammo_slot = find(AMMO_37_ITEM.as_ptr().cast());
+    if ammo_slot <= 0 {
+        log::warn!("CCU: C-RAM could not resolve ITEM_AMMO_37MM for mount {gun:#x}");
+        return;
+    }
+    let capacity = read::<i32>(stats + offset_of!(PartStats, magazine_capacity)).clamp(1, 1000);
+    let loaded_before = read::<f32>(gun + offset_of!(Body, weapon_ammo_loaded));
+    let slot_before = read::<i32>(gun + offset_of!(Body, weapon_ammo));
+    let reserve_before = read::<i32>(gun + offset_of!(Body, weapon_ammo_amount));
+    if slot_before != ammo_slot {
+        ((gun + offset_of!(Body, weapon_ammo)) as *mut i32).write_unaligned(ammo_slot);
+    }
+    if !loaded_before.is_finite() || loaded_before < capacity as f32 {
+        ((gun + offset_of!(Body, weapon_ammo_loaded)) as *mut f32).write_unaligned(capacity as f32);
+    }
+    if reserve_before < capacity {
+        ((gun + offset_of!(Body, weapon_ammo_amount)) as *mut i32).write_unaligned(capacity);
+    }
+    // A freshly spawned non-player AI gun can start latched/in its 1.5 s burst pause; clear the
+    // block timer and latch so native FireGuns is immediately usable. The native rate timer
+    // (+0x86c) is left untouched so FireGun still limits the shot rate.
+    ((gun + BODY_WEAPON_BLOCK) as *mut f32).write_unaligned(0.0);
+    ((gun + BODY_WEAPON_LATCH) as *mut u8).write_unaligned(0);
+    ((gun + BODY_WEAPON_LATCH + 1) as *mut u8).write_unaligned(0);
+    log::info!(
+        "CCU: C-RAM loaded 37mm mount ship={ship:#x} part={gun:#x}: slot {slot_before}->{ammo_slot}, loaded {loaded_before:.1}->{:.1}, reserve {reserve_before}->{}",
+        (capacity as f32).max(loaded_before).max(0.0),
+        capacity.max(reserve_before),
+    );
+}
+
+/// Count working, upward-capable 37 mm mounts on `ship` by walking the live ship parts (the
+/// gun-group lists are not guaranteed to be populated yet at the native `Missile.seria` setup
+/// seam, while the part list is). Returns their local offsets from `ship_center` when supplied
+/// (staged defenders) so the visual layer can aim CIWS bursts at the incoming shell.
+unsafe fn upward_37mm_guns(
+    ship: usize,
+    ship_center: Option<Point>,
+    load_ammo: bool,
+) -> Upward37Guns {
+    let mut result = Upward37Guns::default();
+    if !is_ship(ship) {
+        return result;
+    }
+    let get_stats: unsafe extern "C" fn(i32) -> usize = std::mem::transmute(super::GET_STATS);
+    let hull_center = ship_center.or_else(|| center(ship));
+    for gun in strike::creature_parts(ship) {
+        // Only plain working part Bodies (0x0f), never the Frame (0x1f) / Creature (0x2f).
+        if read::<u8>(gun + NODE_CODE) != 0x0f
+            || !readable_span(gun, offset_of!(Body, health) + size_of::<f32>())
+            || read::<i32>(gun + OFF_ACTIVE) == 0
+        {
+            continue;
+        }
+        let health: f32 = read(gun + offset_of!(Body, health));
+        if !health.is_finite() || health <= 0.0 {
+            continue;
+        }
+        let stats = get_stats(read::<i32>(gun + offset_of!(Body, part_index)));
+        if !crate::native::plausible(stats)
+            || !readable_span(stats + offset_of!(PartStats, caliber), size_of::<i32>())
+        {
+            continue;
+        }
+        let caliber = read::<i32>(stats + offset_of!(PartStats, caliber));
+        let oid = crate::memory::native_string(gun + offset_of!(Body, oid));
+        let stock_oid = oid
+            .as_deref()
+            .map(std::ffi::CStr::to_bytes)
+            .is_some_and(|name| name == STOCK_37MM_OID);
+        if caliber != CALIBER_37_MM && !stock_oid {
+            continue;
+        }
+        if load_ammo {
+            load_37mm_mount(gun, stats, ship);
+        }
+        let Some(position) = strike::part_position(gun) else {
+            log::info!(
+                "CCU: C-RAM ignoring 37mm part {gun:#x} on ship {ship:#x}: world position unavailable"
+            );
+            continue;
+        };
+        let clear = upward_mount_clear(ship, gun, position);
+        if !clear {
+            // Upper side turrets can sit in armored recesses where a wide/AABB blocker check
+            // grazes the overhang; a mount in the lower half with a blocker above is a belly
+            // mount and stays excluded.
+            let is_belly = hull_center.is_some_and(|center| position[1] >= center[1] - 1.0);
+            if is_belly {
+                log::info!(
+                    "CCU: C-RAM rejecting belly 37mm part {gun:#x} on ship {ship:#x} at ({:.1},{:.1}), hull center {:?}",
+                    position[0],
+                    position[1],
+                    hull_center,
+                );
+                continue;
+            }
+            log::info!(
+                "CCU: C-RAM keeping upper 37mm part {gun:#x} on ship {ship:#x} at ({:.1},{:.1}) despite recess overlap",
+                position[0],
+                position[1],
+            );
+        }
+        result.count = result.count.saturating_add(1);
+        result.mounts.push(CiwsMountRef { ship, part: gun });
+    }
+    result
+}
+
 /// Advance the raid on the native `Battle_InitPlayerRoster` call seam. Returns 0 when the
 /// barrage is over and native teardown may run.
+fn wrap_pi(angle: f32) -> f32 {
+    let mut value = angle % std::f32::consts::TAU;
+    if value > std::f32::consts::PI {
+        value -= std::f32::consts::TAU;
+    } else if value < -std::f32::consts::PI {
+        value += std::f32::consts::TAU;
+    }
+    value
+}
+
+/// The game's barrel-angle convention: the command is `-atan2(-dx, -dy) - pi`,
+/// which makes the barrel forward vector `(dx, dy) / |d|`.
+fn gun_angle(dx: f32, dy: f32) -> f32 {
+    wrap_pi(-((-dx).atan2(-dy)) - std::f32::consts::PI)
+}
+
+/// One native `Part_HandleCommand` record. Layout from `UpdateShipsAndMapFrame`:
+/// code at +0, angle at +4, count at +0xC.
+#[repr(C)]
+struct GunCommand {
+    code: i32,
+    value: f32,
+    _padding: i32,
+    count: i32,
+}
+
+/// Revalidate one staged native 37 mm mount and return its current world position.
+unsafe fn live_ciws_mount(action: &NativeCiwsAction) -> Option<Point> {
+    let ship = action.ship;
+    let part = action.part;
+    if !is_ship(ship)
+        || !crate::native::live_ship(ship)
+        || !crate::native::plausible(part)
+        || !readable_span(part, size_of::<Body>())
+        || read::<usize>(part + NODE_OWNER) != ship
+        || read::<i32>(part + OFF_ACTIVE) == 0
+    {
+        return None;
+    }
+    let health = read::<f32>(part + offset_of!(Body, health));
+    if !health.is_finite() || health <= 0.0 {
+        return None;
+    }
+    strike::part_position(part)
+}
+
+/// Turn one native 37 mm turret toward the airburst point with servo command 200, then (once
+/// aligned in the burst window) call the native `FireGuns` gate so the game spawns its own 37 mm
+/// shell, tracer, muzzle flash and sound.
+unsafe fn native_ciws_action(action: &NativeCiwsAction) {
+    let Some(gun_position) = live_ciws_mount(action) else {
+        return;
+    };
+    let (dx, dy) = if action.idle_aim_up {
+        (0.0, -100.0)
+    } else {
+        (
+            action.target[0] - gun_position[0],
+            action.target[1] - gun_position[1],
+        )
+    };
+    let distance = dx.hypot(dy);
+    if !distance.is_finite() || distance < 1.0 {
+        return;
+    }
+    // Enemy defenders normally have no target link; if one exists the native servo applies
+    // center-ray parallax, so send the center-ray angle in that case.
+    let center: [f32; 2] = read(action.ship + offset_of!(Creature, bounds_center_x));
+    let has_link_target = !action.idle_aim_up
+        && (rd::<usize>(action.ship + 0xb00).unwrap_or(0) != 0
+            || rd::<usize>(action.ship + 0xb18).unwrap_or(0) != 0);
+    let (command_angle, gun_desired) =
+        if has_link_target && center.iter().all(|value| value.is_finite()) {
+            (
+                gun_angle(action.target[0] - center[0], action.target[1] - center[1]),
+                gun_angle(dx, dy),
+            )
+        } else {
+            let angle = gun_angle(dx, dy);
+            (angle, angle)
+        };
+    if !command_angle.is_finite() || !gun_desired.is_finite() {
+        return;
+    }
+    let part_command: unsafe extern "win64" fn(usize, usize) -> u8 =
+        std::mem::transmute(PART_HANDLE_COMMAND);
+    let mut command = GunCommand {
+        code: 200,
+        value: command_angle,
+        _padding: 0,
+        count: 999_999,
+    };
+    let _ = part_command(action.part, &mut command as *mut GunCommand as usize);
+    if !action.fire {
+        return;
+    }
+    let current_angle: f32 = read(action.part + BODY_ANGLE);
+    if !current_angle.is_finite() || wrap_pi(current_angle - gun_desired).abs() > 0.18 {
+        return;
+    }
+    // Non-player guns use +0x870/+0x874 as the 3 s fire / 1.5 s pause burst latch. Our C-RAM
+    // calls FireGuns directly and wants continuous defensive fire, so clear that burst pause
+    // before each native fire gate while keeping the native +0x86c shot-rate timer intact.
+    ((action.part + BODY_WEAPON_BLOCK) as *mut f32).write_unaligned(0.0);
+    ((action.part + BODY_WEAPON_LATCH) as *mut u8).write_unaligned(0);
+    ((action.part + BODY_WEAPON_LATCH + 1) as *mut u8).write_unaligned(0);
+    let fire: unsafe extern "win64" fn(usize) -> u8 = std::mem::transmute(FIRE_GUNS);
+    let attempts = NATIVE_CIWS_ATTEMPTS.fetch_add(1, Ordering::Relaxed) + 1;
+    let fired = fire(action.part) != 0;
+    if fired {
+        let shot = NATIVE_CIWS_SHOTS.fetch_add(1, Ordering::Relaxed);
+        crate::sound::shelling_ciws_shot(shot.wrapping_add(action.part as u32));
+    }
+    if !NATIVE_CIWS_LOGGED.swap(true, Ordering::Relaxed) {
+        let loaded: f32 = rd::<f32>(action.part + BODY_WEAPON_LOADED).unwrap_or(f32::NAN);
+        let timer: f32 = rd::<f32>(action.part + BODY_WEAPON_TIMER).unwrap_or(f32::NAN);
+        let block: f32 = rd::<f32>(action.part + BODY_WEAPON_BLOCK).unwrap_or(f32::NAN);
+        let power: f32 = rd::<f32>(action.part + BODY_WEAPON_POWER).unwrap_or(f32::NAN);
+        log::info!(
+            "CCU: native C-RAM FireGuns ship={:#x} part={:#x} attempt={} fired={} angle={current_angle:.3} desired={gun_desired:.3} loaded={loaded:.1} rate={timer:.3} block={block:.3} power={power:.2} link_target={has_link_target}",
+            action.ship,
+            action.part,
+            attempts,
+            fired,
+        );
+    }
+}
+
 unsafe extern "C" fn tick() -> u8 {
     let active = RAID.lock().ok().and_then(|state| match &*state {
         State::Active(raid) => Some(raid.airborne_started),
@@ -1249,6 +1737,14 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         }
         false
     });
+    let mut landed_intercepts = Vec::new();
+    raid.intercepts.retain_mut(|flight| {
+        if now < flight.lands_at {
+            return true;
+        }
+        landed_intercepts.push(*flight);
+        false
+    });
     let mut whistle_depth = None;
     if now >= raid.next_at && raid.flights.len() < raid.max_in_flight {
         whistle_depth = schedule_round(raid, now);
@@ -1256,6 +1752,7 @@ unsafe fn barrage_tick(now: f64) -> u8 {
     if raid.real_shells_left() == 0
         && raid.ground_left == 0
         && raid.flights.is_empty()
+        && raid.intercepts.is_empty()
         && raid
             .last_landing
             .is_none_or(|landing| now >= landing + SHELL_SETTLE_SECONDS)
@@ -1267,7 +1764,64 @@ unsafe fn barrage_tick(now: f64) -> u8 {
         raid.ground_impacts += 1;
         raid.near_misses += u32::from(flight.near_miss);
     }
+    let mut native_ciws_actions: Vec<NativeCiwsAction> = Vec::new();
+    for flight in &raid.intercepts {
+        if now < flight.fired_at || now >= flight.lands_at {
+            continue;
+        }
+        let fire = now >= flight.burst_start;
+        for mount in &flight.mounts[..flight.mount_count.min(flight.mounts.len())] {
+            if mount.part == 0 || mount.ship == 0 {
+                continue;
+            }
+            if native_ciws_actions
+                .iter()
+                .any(|existing| existing.part == mount.part)
+            {
+                continue;
+            }
+            let total = (flight.lands_at - flight.fired_at).max(0.001);
+            let fraction = ((now - flight.fired_at) / total).clamp(0.0, 1.0) as f32;
+            let progress = fraction * (0.75 + 0.25 * fraction);
+            let shell_point = [
+                flight.origin[0] + (flight.target[0] - flight.origin[0]) * progress,
+                flight.origin[1] + (flight.target[1] - flight.origin[1]) * progress,
+            ];
+            native_ciws_actions.push(NativeCiwsAction {
+                ship: mount.ship,
+                part: mount.part,
+                target: shell_point,
+                fire,
+                idle_aim_up: false,
+            });
+        }
+    }
+    // Keep every unassigned 37 mm mount pointed skyward between interceptions so the slow
+    // native servo is already near the intercept bearing when a round is scheduled.
+    for mounts in &raid.ciws_mounts {
+        for mount in mounts {
+            if mount.part == 0
+                || mount.ship == 0
+                || native_ciws_actions
+                    .iter()
+                    .any(|existing| existing.part == mount.part)
+            {
+                continue;
+            }
+            native_ciws_actions.push(NativeCiwsAction {
+                ship: mount.ship,
+                part: mount.part,
+                target: [0.0, 0.0],
+                fire: false,
+                idle_aim_up: true,
+            });
+        }
+    }
     drop(state);
+
+    for action in &native_ciws_actions {
+        native_ciws_action(action);
+    }
 
     if let Some(seconds) = crowd_calm_seconds {
         // SAFETY: the native raid scene is live on its game thread; the calm
@@ -1313,6 +1867,16 @@ unsafe fn barrage_tick(now: f64) -> u8 {
                 flight.opening,
                 flight.depth,
             );
+        }
+    }
+    for flight in landed_intercepts {
+        if flight
+            .target
+            .iter()
+            .all(|coordinate| coordinate.is_finite())
+        {
+            // Purely visual mid-air burst: FX + audio only, no hull damage.
+            presentation::airburst(flight.target, intensity, flight.cue, flight.depth);
         }
     }
     1
@@ -1400,6 +1964,27 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<(usize, Depth)> {
         .is_multiple_of(WHISTLE_EVERY_NTH_SHELL);
     let whistle_variant = whistle.then(|| raid.roll() as usize % sound::INCOMING_WHISTLE_VARIANTS);
     if raid.sample() < real_chance {
+        let hits_left: u32 = raid.shells.iter().copied().fold(0u32, u32::saturating_add);
+        let intercepts_left: u32 = raid
+            .intercept_shells
+            .iter()
+            .copied()
+            .fold(0u32, u32::saturating_add);
+        let total = hits_left.saturating_add(intercepts_left);
+        let choose_intercept = intercepts_left > 0
+            && (hits_left == 0
+                || u64::from(raid.roll()) % u64::from(total.max(1)) < u64::from(intercepts_left));
+        if choose_intercept && schedule_intercept_shell(raid, now) {
+            let gap =
+                (6.0 / (f64::from(real_left) + 6.0)).clamp(REAL_SHELL_GAP_MIN, REAL_SHELL_GAP_MAX);
+            let real_gap_scale = f64::from(1.6 - 0.85 * barrel_scale(raid.barrels));
+            let gap =
+                (gap * real_gap_scale).clamp(REAL_SHELL_GAP_SCALED_MIN, REAL_SHELL_GAP_SCALED_MAX);
+            raid.next_real_at = now + gap * (0.8 + 0.4 * raid.sample());
+            let depth = Depth::Near;
+            raid.space_next_launch(now);
+            return whistle_variant.map(|variant| (variant, depth));
+        }
         match spawn_real_shell(raid, now) {
             RealShellSpawn::Spawned => {
                 // Space the real shells out: a few shells land far apart, a heavy barrage tightens up.
@@ -1467,6 +2052,127 @@ unsafe fn schedule_round(raid: &mut Raid, now: f64) -> Option<(usize, Depth)> {
     whistle_variant.map(|variant| (variant, depth))
 }
 
+/// Schedule one intercepted round: a descending cosmetic 180 mm tracer toward an airburst point
+/// above a defender, plus 1-2 native upward 37 mm mounts that will aim and fire at it.
+/// Returns false when no live target or mount remains (the caller falls back to normal rounds).
+unsafe fn schedule_intercept_shell(raid: &mut Raid, now: f64) -> bool {
+    let mut total = 0_u64;
+    let mut candidates = [(0usize, 0u64); MAX_DEFENDERS];
+    let mut count = 0usize;
+    for (index, &ship) in raid.defenders.iter().enumerate() {
+        let weight = u64::from(raid.intercept_shells[index]);
+        if weight == 0 {
+            continue;
+        }
+        if !is_ship(ship) || !crate::native::live_ship(ship) {
+            raid.intercept_shells[index] = 0;
+            continue;
+        }
+        total += weight;
+        if count < candidates.len() {
+            candidates[count] = (index, weight);
+            count += 1;
+        }
+    }
+    if total == 0 || count == 0 {
+        return false;
+    }
+    let mut pick = u64::from(raid.roll()) % total;
+    let mut index = candidates[count - 1].0;
+    for &(candidate, weight) in &candidates[..count] {
+        if pick < weight {
+            index = candidate;
+            break;
+        }
+        pick -= weight;
+    }
+    let ship = raid.defenders[index];
+    let Some(ship_hull) = hull(ship).or_else(|| raid.defender_hulls.get(index).copied().flatten())
+    else {
+        raid.intercept_shells[index] = 0;
+        return false;
+    };
+    let half_height = (ship_hull.height * 0.5).max(20.0);
+    let rise = AIRBURST_RISE_MIN + raid.sample() as f32 * (AIRBURST_RISE_MAX - AIRBURST_RISE_MIN);
+    let [offset_x, offset_y] = approach_offset(raid.incoming_direction);
+    if offset_y >= 0.0 || !offset_y.is_finite() {
+        return false;
+    }
+    let slope = offset_x / -offset_y;
+    let mut vertical = half_height + rise;
+    let mut target_y = ship_hull.center[1] - vertical;
+    if let Some(bounds) = presentation::view_bounds_world() {
+        let top_limit = bounds[2] + 120.0;
+        if target_y < top_limit {
+            target_y = top_limit;
+            vertical = (ship_hull.center[1] - target_y).max(half_height + 120.0);
+        }
+    }
+    let lateral = (raid.sample() as f32 - 0.5) * ship_hull.width.max(20.0) * 0.25;
+    let target = [ship_hull.center[0] + slope * vertical + lateral, target_y];
+    if !target.iter().all(|value| value.is_finite()) {
+        raid.intercept_shells[index] = 0;
+        return false;
+    }
+    let Some((origin, flight)) = launch_geometry(target, offset_x, offset_y, 0.0) else {
+        raid.intercept_shells[index] = 0;
+        return false;
+    };
+    // Give the native turret servo time to turn, track the incoming shell and fire before the
+    // airburst point.
+    let flight = flight.max(1.05);
+    let mut mounts = [CiwsMountRef::default(); 2];
+    let mut mount_count = 0usize;
+    // Panicking crews fire both available mounts.
+    let want = 2;
+    let mut owners = Vec::with_capacity(MAX_DEFENDERS);
+    owners.push(index);
+    for other in 0..raid.ciws_mounts.len().min(MAX_DEFENDERS) {
+        if other != index && !raid.ciws_mounts[other].is_empty() {
+            owners.push(other);
+        }
+    }
+    for owner in owners {
+        if mount_count >= want {
+            break;
+        }
+        let options = raid.ciws_mounts.get(owner).cloned().unwrap_or_default();
+        if options.is_empty() {
+            continue;
+        }
+        let start = raid.roll() as usize % options.len();
+        for step in 0..options.len() {
+            if mount_count >= want {
+                break;
+            }
+            let mount = options[(start + step) % options.len()];
+            if mount.part != 0 && mount.ship != 0 {
+                mounts[mount_count] = mount;
+                mount_count += 1;
+            }
+        }
+    }
+    let lead = (CIWS_LEAD_MIN + (CIWS_LEAD_MAX - CIWS_LEAD_MIN) * raid.sample())
+        .min((flight - 0.05).max(0.10));
+    let burst_start = now + flight - lead;
+    let cue = raid.roll();
+    raid.intercept_shells[index] -= 1;
+    raid.intercepted_scheduled += 1;
+    raid.last_landing = Some(now + flight);
+    raid.intercepts.push(InterceptFlight {
+        origin,
+        target,
+        fired_at: now,
+        lands_at: now + flight,
+        burst_start,
+        depth: Depth::Near,
+        cue,
+        mounts,
+        mount_count,
+    });
+    true
+}
+
 /// World y just above the framed viewport for a shell aimed at `target`.
 ///
 /// Before the first battle draw there is no captured top edge, so a fixed rise well above the
@@ -1532,6 +2238,9 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> RealShellSpawn {
                 let dropped = raid.real_shells_left();
                 if dropped != 0 {
                     raid.shells.iter_mut().for_each(|count| *count = 0);
+                    raid.intercept_shells
+                        .iter_mut()
+                        .for_each(|count| *count = 0);
                     log::info!(
                         "CCU: shelling barrage dropped {dropped} shells: no defender is left to take them"
                     );
@@ -1549,6 +2258,7 @@ unsafe fn spawn_real_shell(raid: &mut Raid, now: f64) -> RealShellSpawn {
             raid.exhausted[index] = true;
             let remaining = raid.shells[index];
             raid.shells[index] = 0;
+            raid.intercept_shells[index] = 0;
             let room = ground_round_cap(raid.barrels)
                 .saturating_sub(raid.ground_scheduled + raid.ground_left);
             let converted = remaining.min(room);
@@ -1722,11 +2432,18 @@ extern "C" fn after_teardown() {
         RETURN_SCENE_ACTIVE.store(true, Ordering::Relaxed);
     }
     if let Some(State::Active(raid)) = raid {
+        let native_attempts = NATIVE_CIWS_ATTEMPTS.swap(0, Ordering::Relaxed);
+        let native_shots = NATIVE_CIWS_SHOTS.swap(0, Ordering::Relaxed);
+        NATIVE_CIWS_LOGGED.store(false, Ordering::Relaxed);
         log::info!(
-            "CCU: shelling raid native return completed: {}/{} real shells spawned ({} failed), {} cosmetic ground misses shown ({} near ships), {suppressed} kill cues suppressed",
+            "CCU: shelling raid native return completed: {}/{} real shells spawned ({} failed), {}/{} interception visuals shown, {} native C-RAM attempts/{} shots fired, {} cosmetic ground misses shown ({} near ships), {suppressed} kill cues suppressed",
             raid.spawned_shells,
             raid.resolved_shells.min(MAX_REAL_SHELLS),
             raid.failed_shells,
+            raid.intercepted_scheduled,
+            raid.resolved_intercepted.min(MAX_INTERCEPT_VISUALS),
+            native_attempts,
+            native_shots,
             raid.ground_impacts,
             raid.near_misses,
         );
@@ -1820,8 +2537,21 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
     let mut combined_footprints = Vec::with_capacity(staged_count + footprints.len());
     combined_footprints.extend_from_slice(&raid.staged_sizes);
     combined_footprints.extend_from_slice(&footprints);
-    let mut combined_counts =
-        estimate::shells_on_ships(raid.volume.seed, &raid.volume.shots, &combined_footprints);
+    let upward_after: Vec<u32> = ships
+        .iter()
+        .map(|&ship| upward_37mm_guns(ship, None, false).count)
+        .collect();
+    let mut combined_upward = Vec::with_capacity(staged_count + upward_after.len());
+    combined_upward.extend_from_slice(&raid.staged_upward_37mm);
+    combined_upward.extend_from_slice(&upward_after);
+    let combined_barrage = estimate::shells_on_ships(
+        raid.volume.seed,
+        &raid.volume.shots,
+        &combined_footprints,
+        &combined_upward,
+        raid.barrels.max(1),
+    );
+    let mut combined_counts = combined_barrage.hits;
     let resolved: u32 = combined_counts.iter().sum();
     if resolved > MAX_REAL_SHELLS {
         for count in &mut combined_counts {
@@ -1837,8 +2567,9 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
         .iter()
         .map(|fp| format!("{:.1}x{:.1}", fp.width_m, fp.height_m))
         .collect();
+    let combined_intercepted: u32 = combined_barrage.intercepted.iter().sum();
     log::info!(
-        "CCU: shelling calculated damage: {} garrison ships were not in the raid, hull footprints [{}] m, resolved shells {counts:?}",
+        "CCU: shelling calculated damage: {} garrison ships were not in the raid, hull footprints [{}] m, upward 37mm {upward_after:?}, resolved shells {counts:?}, garrison intercepted {combined_intercepted}",
         ships.len(),
         footprint_labels.join(", "),
     );
@@ -1907,6 +2638,7 @@ unsafe extern "C" fn draw_tracer() {
     let mut background_slots = raid.background.iter().copied();
     let background: [Option<presentation::BackgroundShell>; presentation::MAX_BACKGROUND_SHELLS] =
         std::array::from_fn(|_| background_slots.next());
+    let intercepts = raid.intercepts.clone();
     drop(state);
     let Some(sky) = presentation::SkyEntry::capture() else {
         return;
@@ -1918,6 +2650,12 @@ unsafe extern "C" fn draw_tracer() {
         let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
         if fraction.is_finite() && flight.point.iter().all(|n| n.is_finite()) {
             sky.tracer(flight.point, direction, fraction, flight.depth);
+        }
+    }
+    for flight in intercepts {
+        let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
+        if fraction.is_finite() && flight.target.iter().all(|n| n.is_finite()) {
+            sky.tracer(flight.target, direction, fraction, flight.depth);
         }
     }
 }

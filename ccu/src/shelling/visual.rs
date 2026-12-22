@@ -8,6 +8,7 @@
 //! game's own campaign projection and clipping and need no font or sprite state.
 
 use std::{
+    collections::{BTreeMap, BTreeSet},
     ffi::{c_char, CStr},
     mem::offset_of,
     sync::Mutex,
@@ -760,11 +761,11 @@ pub(super) enum CardWarning {
 /// How long the blinking `ОБСТРЕЛ ПРЕРВАН` warning lingers after interruption/visualization.
 const INTERRUPTED_WARNING_LINGER_SECONDS: f32 = 2.5;
 
-/// Blink clock and short-lived post-interruption state for the red `ОБСТРЕЛ ПРЕРВАН` notice.
-/// While the target card is visible it draws the warning and records its anchor; after the
-/// campaign visualization/raid returns (or when the card is gone) the warning lingers at that
+/// Blink clock and short-lived post-interruption state for one fleet's red `ОБСТРЕЛ ПРЕРВАН`
+/// notice. While its target card is visible it draws the warning and records its anchor; after
+/// the campaign visualization/raid returns (or when the card is gone) the warning lingers at that
 /// anchor for [`INTERRUPTED_WARNING_LINGER_SECONDS`] with the same blink cadence.
-struct InterruptedWarningClock {
+struct InterruptedWarning {
     elapsed: f32,
     last_tick: Option<Instant>,
     armed: bool,
@@ -777,7 +778,7 @@ struct InterruptedWarningClock {
     drew_card_this_frame: bool,
 }
 
-impl InterruptedWarningClock {
+impl InterruptedWarning {
     const fn new() -> Self {
         Self {
             elapsed: 0.0,
@@ -791,14 +792,10 @@ impl InterruptedWarningClock {
             drew_card_this_frame: false,
         }
     }
-
-    fn reset(&mut self) {
-        *self = Self::new();
-    }
 }
 
-static INTERRUPTED_WARNING_CLOCK: Mutex<InterruptedWarningClock> =
-    Mutex::new(InterruptedWarningClock::new());
+static INTERRUPTED_WARNINGS: Mutex<BTreeMap<super::FleetId, InterruptedWarning>> =
+    Mutex::new(BTreeMap::new());
 
 pub(crate) fn begin(
     fleet: super::FleetId,
@@ -1021,79 +1018,122 @@ unsafe fn projection_divisor() -> f32 {
 }
 
 /// Marks the start of one map render frame so a card-drawn warning suppresses the independent
-/// lingering overlay for that frame.
+/// lingering overlay for that fleet this frame.
 pub(super) fn begin_map_frame() {
-    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-        clock.drew_card_this_frame = false;
+    if let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() {
+        for warning in warnings.values_mut() {
+            warning.drew_card_this_frame = false;
+        }
     }
 }
 
-/// Arms the persistent post-interruption warning as soon as a barrage is interrupted.
-pub(super) fn arm_interrupted_warning(city: Option<[f32; 2]>, now: Instant) {
-    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-        clock.elapsed = 0.0;
-        clock.last_tick = None;
-        clock.armed = true;
-        clock.linger_until =
+/// Whether `fleet` has an armed, on-map `ОБСТРЕЛ ПРЕРВАН` warning that the target card should show.
+pub(super) fn interrupted_warning_active(fleet: super::FleetId) -> bool {
+    INTERRUPTED_WARNINGS
+        .try_lock()
+        .ok()
+        .and_then(|warnings| {
+            warnings
+                .get(&fleet)
+                .map(|warning| warning.armed && !warning.return_pending)
+        })
+        .unwrap_or(false)
+}
+
+/// Arms the persistent post-interruption warning for `fleet` as soon as its barrage is interrupted.
+pub(super) fn arm_interrupted_warning(fleet: super::FleetId, city: Option<[f32; 2]>, now: Instant) {
+    if let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() {
+        let mut warning = InterruptedWarning::new();
+        warning.elapsed = 0.0;
+        warning.last_tick = None;
+        warning.armed = true;
+        warning.linger_until =
             Some(now + Duration::from_secs_f32(INTERRUPTED_WARNING_LINGER_SECONDS));
-        clock.return_pending = false;
-        clock.city = city;
-        clock.city_offset = None;
-        clock.anchor = None;
-        clock.drew_card_this_frame = false;
+        warning.return_pending = false;
+        warning.city = city;
+        warning.city_offset = None;
+        warning.anchor = None;
+        warning.drew_card_this_frame = false;
+        warnings.insert(fleet, warning);
     }
 }
 
-/// Keeps an armed warning across a CCU shelling visualization/raid and schedules its linger when
-/// the campaign map comes back.
+/// Keeps every armed warning across a CCU shelling visualization/raid or native combat scene and
+/// schedules its linger when the campaign map comes back.
 pub(super) fn suspend_interrupted_warning_for_scene() {
-    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-        if clock.armed {
-            clock.return_pending = true;
-            clock.linger_until = None;
-            clock.last_tick = None;
+    if let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() {
+        for warning in warnings.values_mut() {
+            if warning.armed {
+                warning.return_pending = true;
+                warning.linger_until = None;
+                warning.last_tick = None;
+            }
         }
     }
 }
 
-/// Starts the 2.5 s blink linger when the campaign map is observed again after a visualization.
+/// Starts the 2.5 s blink linger for every suspended warning when the campaign map comes back.
 pub(super) fn resume_interrupted_warning_on_map(now: Instant) {
-    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-        if clock.armed && clock.return_pending {
-            clock.return_pending = false;
-            clock.linger_until =
-                Some(now + Duration::from_secs_f32(INTERRUPTED_WARNING_LINGER_SECONDS));
-            clock.elapsed = 0.0;
-            clock.last_tick = None;
+    if let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() {
+        let mut resumed = 0usize;
+        for warning in warnings.values_mut() {
+            if warning.armed && warning.return_pending {
+                warning.return_pending = false;
+                warning.linger_until =
+                    Some(now + Duration::from_secs_f32(INTERRUPTED_WARNING_LINGER_SECONDS));
+                warning.elapsed = 0.0;
+                warning.last_tick = None;
+                resumed += 1;
+            }
+        }
+        if resumed > 0 {
+            log::info!("CCU: ОБСТРЕЛ ПРЕРВАН warning resumed on map ({resumed} fleet(s))");
         }
     }
 }
 
-/// Drops the persistent warning once its linger window has elapsed and no interrupted barrage is
-/// still landing on the map.
-pub(super) fn prune_interrupted_warning(now: Instant, keep_for_aborted_barrage: bool) {
-    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-        if clock.armed
-            && !clock.return_pending
-            && !keep_for_aborted_barrage
-            && clock.linger_until.is_some_and(|until| now >= until)
-        {
-            clock.reset();
-        }
+/// Drops each fleet's persistent warning once its own linger window has elapsed and no aborted
+/// barrage of that fleet is still landing on the map.
+pub(super) fn prune_interrupted_warning(now: Instant, aborted_owners: &BTreeSet<super::FleetId>) {
+    if let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() {
+        warnings.retain(|fleet, warning| {
+            if !warning.armed {
+                return false;
+            }
+            if warning.return_pending || aborted_owners.contains(fleet) {
+                return true;
+            }
+            warning.linger_until.is_some_and(|until| now < until)
+        });
     }
 }
 
-/// Records the warning's city-relative offset the first time the target card lays it out; later
-/// frames re-project the city and add the same offset so the text stays fixed relative to it.
-pub(super) fn record_interrupted_anchor(city_screen: [f32; 2], center_x: f32, box_top: f32) {
+/// Records one fleet's warning city-relative offset the first time its target card lays it out;
+/// later frames re-project the city and add the same offset so the text stays fixed relative to it.
+pub(super) fn record_interrupted_anchor(
+    fleet: super::FleetId,
+    card_city: [f32; 2],
+    city_screen: [f32; 2],
+    center_x: f32,
+    box_top: f32,
+) {
     if city_screen.iter().all(|value| value.is_finite())
         && center_x.is_finite()
         && box_top.is_finite()
     {
-        if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-            if clock.armed && clock.city_offset.is_none() {
-                clock.city_offset = Some([center_x - city_screen[0], box_top - city_screen[1]]);
-                clock.anchor = Some((center_x, box_top));
+        if let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() {
+            if let Some(warning) = warnings.get_mut(&fleet) {
+                let same_city = warning
+                    .city
+                    .is_none_or(|city| super::same_shelling_city(card_city, city));
+                if warning.armed && same_city && warning.city_offset.is_none() {
+                    if warning.city.is_none() {
+                        warning.city = Some(card_city);
+                    }
+                    warning.city_offset =
+                        Some([center_x - city_screen[0], box_top - city_screen[1]]);
+                    warning.anchor = Some((center_x, box_top));
+                }
             }
         }
     }
@@ -1145,99 +1185,145 @@ unsafe fn draw_interrupted_warning_text(center_x: f32, box_top: f32, elapsed: f3
     style(SPEED_WARNING_FONT.as_ptr(), old_scale, old_blend, old_color);
 }
 
-fn advance_interrupted_blink(clock: &mut InterruptedWarningClock, now: Instant) -> f32 {
-    if let Some(last) = clock.last_tick {
-        clock.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
+fn advance_interrupted_blink(warning: &mut InterruptedWarning, now: Instant) -> f32 {
+    if let Some(last) = warning.last_tick {
+        warning.elapsed += now.saturating_duration_since(last).as_secs_f32().min(0.5);
     }
-    clock.last_tick = Some(now);
-    clock.elapsed
+    warning.last_tick = Some(now);
+    warning.elapsed
 }
 
-/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning at its city-relative anchor and records that
-/// the target card owns this frame's warning draw.
+/// Draws the blinking red `ОБСТРЕЛ ПРЕРВАН` warning for `fleet` at its city-relative anchor and
+/// records that the target card owns this fleet's warning draw for this frame.
 ///
 /// # Safety
 /// Call on the game thread at the post-`ps_main` campaign render seam, with the HGE resource
 /// manager and native renderer live.
-pub(super) unsafe fn draw_interrupted_warning(city_screen: [f32; 2], center_x: f32, box_top: f32) {
+pub(super) unsafe fn draw_interrupted_warning(
+    fleet: super::FleetId,
+    card_city: [f32; 2],
+    city_screen: [f32; 2],
+    center_x: f32,
+    box_top: f32,
+) {
     let (anchor, elapsed) = {
-        let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
+        let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() else {
             return;
         };
-        clock.drew_card_this_frame = true;
+        let Some(warning) = warnings.get_mut(&fleet) else {
+            return;
+        };
+        if !warning.armed || warning.return_pending {
+            return;
+        }
+        if let Some(city) = warning.city {
+            if !super::same_shelling_city(card_city, city) {
+                return;
+            }
+        } else {
+            warning.city = Some(card_city);
+        }
+        warning.drew_card_this_frame = true;
         if city_screen.iter().all(|value| value.is_finite())
             && center_x.is_finite()
             && box_top.is_finite()
-            && clock.city_offset.is_none()
+            && warning.city_offset.is_none()
         {
-            clock.city_offset = Some([center_x - city_screen[0], box_top - city_screen[1]]);
+            warning.city_offset = Some([center_x - city_screen[0], box_top - city_screen[1]]);
         }
-        let anchor = clock
+        let anchor = warning
             .city_offset
             .filter(|_| city_screen.iter().all(|value| value.is_finite()))
             .map(|offset| (city_screen[0] + offset[0], city_screen[1] + offset[1]))
-            .or_else(|| clock.anchor)
+            .or(warning.anchor)
             .unwrap_or((center_x, box_top));
-        clock.anchor = Some(anchor);
-        let elapsed = advance_interrupted_blink(&mut clock, Instant::now());
+        warning.anchor = Some(anchor);
+        let elapsed = advance_interrupted_blink(warning, Instant::now());
         (anchor, elapsed)
     };
     draw_interrupted_warning_text(anchor.0, anchor.1, elapsed);
 }
 
-/// Draws the independent lingering warning when the target card is no longer drawing it.
+/// Draws every independent lingering warning whose target card is not drawing it, de-duplicating
+/// fleets interrupted on the same city.
 ///
 /// # Safety
 /// Same render-seam contract as [`draw_interrupted_warning`].
 pub(super) unsafe fn draw_lingering_interrupted_warning() {
-    let (anchor, elapsed) = {
-        let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() else {
+    let draws = {
+        let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() else {
             return;
         };
-        if !clock.armed || clock.drew_card_this_frame || clock.return_pending {
-            return;
-        }
         let now = Instant::now();
-        if !clock.linger_until.is_some_and(|until| now < until) {
-            return;
-        }
-        if clock.city_offset.is_none() {
-            // No card layout was observed before the transition: derive a default city-relative
-            // offset once from the target card geometry.
-            if let Some(city) = clock.city {
-                let screen = project(city);
-                if screen.iter().all(|value| value.is_finite()) {
-                    let layout = target_card_layout(screen, 0.0, 0, 0, 0);
-                    let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
-                    clock.city_offset = Some([center_x - screen[0], layout.top - screen[1]]);
+        let card_drawn_cities: Vec<[f32; 2]> = warnings
+            .values()
+            .filter(|warning| warning.drew_card_this_frame)
+            .filter_map(|warning| warning.city)
+            .collect();
+        let mut drawn_cities: Vec<[f32; 2]> = Vec::new();
+        let mut draws = Vec::new();
+        for warning in warnings.values_mut() {
+            if !warning.armed || warning.drew_card_this_frame || warning.return_pending {
+                continue;
+            }
+            if !warning.linger_until.is_some_and(|until| now < until) {
+                continue;
+            }
+            if let Some(city) = warning.city {
+                if card_drawn_cities
+                    .iter()
+                    .any(|&drawn| super::same_shelling_city(drawn, city))
+                    || drawn_cities
+                        .iter()
+                        .any(|&drawn| super::same_shelling_city(drawn, city))
+                {
+                    continue;
                 }
             }
+            if warning.city_offset.is_none() {
+                // No card layout was observed before the transition: derive a default
+                // city-relative offset once from the target card geometry.
+                if let Some(city) = warning.city {
+                    let screen = project(city);
+                    if screen.iter().all(|value| value.is_finite()) {
+                        let layout = target_card_layout(screen, 0.0, 0, 0, 0);
+                        let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
+                        warning.city_offset = Some([center_x - screen[0], layout.top - screen[1]]);
+                    }
+                }
+            }
+            let anchor = warning
+                .city
+                .zip(warning.city_offset)
+                .and_then(|(city, offset)| {
+                    let screen = project(city);
+                    screen
+                        .iter()
+                        .all(|value| value.is_finite())
+                        .then_some((screen[0] + offset[0], screen[1] + offset[1]))
+                })
+                .or(warning.anchor);
+            if let Some(position) = anchor {
+                warning.anchor = Some(position);
+            }
+            if let Some(city) = warning.city {
+                drawn_cities.push(city);
+            }
+            let elapsed = advance_interrupted_blink(warning, now);
+            draws.push((anchor, elapsed));
         }
-        let anchor = clock
-            .city
-            .zip(clock.city_offset)
-            .and_then(|(city, offset)| {
-                let screen = project(city);
-                screen
-                    .iter()
-                    .all(|value| value.is_finite())
-                    .then_some((screen[0] + offset[0], screen[1] + offset[1]))
-            })
-            .or(clock.anchor);
-        if let Some(position) = anchor {
-            clock.anchor = Some(position);
-        }
-        let elapsed = advance_interrupted_blink(&mut clock, now);
-        (anchor, elapsed)
+        draws
     };
-    let (center_x, box_top) = anchor.unwrap_or((SCREEN_WIDTH * 0.5, SCREEN_HEIGHT * 0.25));
-    draw_interrupted_warning_text(center_x, box_top, elapsed);
+    for (anchor, elapsed) in draws {
+        let (center_x, box_top) = anchor.unwrap_or((SCREEN_WIDTH * 0.5, SCREEN_HEIGHT * 0.25));
+        draw_interrupted_warning_text(center_x, box_top, elapsed);
+    }
 }
 
-/// Fully resets the `ОБСТРЕЛ ПРЕРВАН` warning state (normal off-map exit / campaign reload).
+/// Fully resets every fleet's `ОБСТРЕЛ ПРЕРВАН` warning state (normal off-map exit / campaign reload).
 pub(super) fn clear_interrupted_warning() {
-    if let Ok(mut clock) = INTERRUPTED_WARNING_CLOCK.try_lock() {
-        clock.reset();
+    if let Ok(mut warnings) = INTERRUPTED_WARNINGS.try_lock() {
+        warnings.clear();
     }
 }
 
@@ -1857,6 +1943,7 @@ unsafe fn draw_target_card_civ_erase(
 }
 
 pub(super) unsafe fn draw_target_card(
+    fleet: super::FleetId,
     city: [f32; 2],
     selected_at: Instant,
     estimated_hits_tenths: u32,
@@ -1921,7 +2008,7 @@ pub(super) unsafe fn draw_target_card(
     );
     let center_x = layout.left + TARGET_CARD_WIDTH * 0.5;
     if interrupted {
-        record_interrupted_anchor(screen, center_x, layout.top);
+        record_interrupted_anchor(fleet, city, screen, center_x, layout.top);
     }
     let Some(card_font) = acquire_card_font() else {
         reset_warnings();
@@ -2004,7 +2091,7 @@ pub(super) unsafe fn draw_target_card(
     }
     if interrupted {
         clear_speed_warning();
-        draw_interrupted_warning(screen, center_x, layout.top);
+        draw_interrupted_warning(fleet, city, screen, center_x, layout.top);
     }
 }
 

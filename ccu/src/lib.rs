@@ -35,6 +35,7 @@ struct Config {
     load_limit_1_180: u32,
     load_limit_2_180: u32,
     load_limit_squall: u32,
+    shake: String,
     combat_level_scaling: CombatLevelScaling,
 }
 
@@ -56,6 +57,7 @@ impl Default for Config {
             load_limit_1_180: 125,
             load_limit_2_180: 250,
             load_limit_squall: 750,
+            shake: "standard".to_string(),
             combat_level_scaling: CombatLevelScaling::default(),
         }
     }
@@ -107,6 +109,13 @@ unsafe fn install() -> Result<(), String> {
         config.combat_level_scaling.max_scale,
     );
     shelling::set_easy_lanyard(config.easy_lanyard);
+    if !map_overlay::set_shake_mode(&config.shake) {
+        log::warn!(
+            "CCU: unknown shake mode '{}' in {CONFIG_PATH}, using standard",
+            config.shake
+        );
+        map_overlay::set_shake_mode("standard");
+    }
     shelling::configure_load_limits(
         config.load_limit_1_180,
         config.load_limit_2_180,

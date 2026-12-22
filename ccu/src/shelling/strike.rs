@@ -311,7 +311,7 @@ unsafe fn is_targetable_module(ship: usize, part: usize) -> bool {
     health.is_finite() && health > 0.0
 }
 
-unsafe fn part_position(part: usize) -> Option<Point> {
+pub(super) unsafe fn part_position(part: usize) -> Option<Point> {
     let vtable = read::<usize>(part);
     let entry =
         rd::<usize>(vtable.checked_add(WORLD_POSITION_SLOT)?).filter(|&entry| entry != 0)?;
@@ -415,7 +415,7 @@ pub(super) unsafe fn garrison_fleets(city: [f32; 2]) -> Vec<usize> {
     fleets
 }
 
-unsafe fn side_of(fleet: usize) -> f32 {
+pub(super) unsafe fn side_of(fleet: usize) -> f32 {
     let vtable: usize = read(fleet);
     if !plausible(vtable) {
         return f32::NAN;

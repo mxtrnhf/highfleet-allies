@@ -38,6 +38,12 @@ const SND_SHELL: [&[u8]; 4] = [
 ];
 /// One heavy report that opens every barrage before the per-barrel volley.
 const SND_SHELL_LOUD: &[u8] = b"shell_out_big_far_01\0";
+/// Far 37 mm shell-out samples for native C-RAM fire.
+const SND_CIWS_FAR: [&[u8]; 3] = [
+    b"shell_out_small_far_01\0",
+    b"shell_out_small_far_02\0",
+    b"shell_out_small_far_03\0",
+];
 /// Incoming whistle variants and their lengths in seconds. The loose files live
 /// below the game folder; passing the path needs no vanilla `sound.res` edit
 /// (see `hf_notes/docs/sound.md`).
@@ -351,6 +357,16 @@ pub(crate) unsafe fn shelling_wind() {
     if SHELLING_SOUNDS.load(Ordering::Relaxed) {
         let _ = play_sfx_silent(SND_RAID_WIND, artillery_volume(RAID_WIND_VOLUME), 1.0);
     }
+}
+
+/// One native 37 mm C-RAM shot. Uses the stock far small-shell sample with a little pitch chaos.
+pub(crate) unsafe fn shelling_ciws_shot(cue: u32) {
+    if !SHELLING_SOUNDS.load(Ordering::Relaxed) {
+        return;
+    }
+    let variant = (cue as usize).wrapping_mul(7) % SND_CIWS_FAR.len();
+    let pitch = 0.94 + ((cue >> 3) & 0x0f) as f32 * (0.10 / 15.0);
+    let _ = play_sfx_silent(SND_CIWS_FAR[variant], artillery_volume(52.0), pitch);
 }
 
 /// Vary loudness, pitch and the odds of a hard-clipped onset without changing the master mix.

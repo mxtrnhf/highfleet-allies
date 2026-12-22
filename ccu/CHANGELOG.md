@@ -1,3 +1,125 @@
+# 0.5.61
+
+- Scope native combat-scene interruption to the player escadras actually staged in the scene (`SIDE_A` and `SIDE_B` link vectors, matched by stable `FleetId` or overlapping tracked ships). An unrelated escadra keeps its barrage running across another escadra's missile attack, air raid, or fleet combat.
+- Track `ОБСТРЕЛ ПРЕРВАН` warnings per fleet instead of one global record, so multiple interrupted barrages keep independent city anchors, blink clocks, and linger windows; duplicate same-city warnings are drawn once. Card warning state now also consults the fleet's warning record, fixing zero-round interruptions after a scene.
+
+# 0.5.60
+
+- Log the native combat scene interruption once per scene transition instead of on every frame of the tactical scene.
+
+# 0.5.59
+
+- Fix the `ОБСТРЕЛ ПРЕРВАН` warning still being lost across a native missile attack: keep the native-combat latch active while the loaded level script is `SCR_MISSILE`/`SCR_BOMBERS`/`SCR_COMBAT` even if `CAMPAIGN_MAP` is briefly non-zero during the tactical scene, return early from the map tick while a native combat scene is loaded (so battle-time clock changes cannot reset shelling state), and preserve the armed interrupted warning if the campaign clock jumps on return from a native combat scene. Added a log line when the campaign clock jump clears shelling state and when a native combat scene is detected off-map.
+
+# 0.5.58
+
+- Fix the `ОБСТРЕЛ ПРЕРВАН` warning disappearing after a native missile attack, air raid, or fleet combat: latch the native combat scene when its pending `SeriaToLoad` request or active `SCR_*` script is seen, so transient off-map loading frames (`SCR_MAP` / empty pending name before `SCR_MISSILE`/`SCR_BOMBERS`/`SCR_COMBAT` takes effect) no longer clear the interrupted warning and menu state. Interruption also triggers on the pending request frame while the map is still up. Added a resume log line for the warning.
+
+# 0.5.57
+
+- Interrupt active barrages when the player is pulled into native tactical scenes: a strategic missile attack (`Missile.seria` / `SCR_MISSILE`), an air raid (`Bombers.seria` / `SCR_BOMBERS`), or fleet combat (`Combat.seria` / `SCR_COMBAT`). CCU's own shelling raid (also `Missile.seria`) is excluded. Already-launched rounds keep their landing tail; unlaunched rounds stay in stock. The `ОБСТРЕЛ ПРЕРВАН` warning is preserved across the native pre-combat/battle sequence and resumes at its city-relative anchor for the normal linger when the strategic map returns.
+
+# 0.5.56
+
+- Tune 37 mm C-RAM interception down to about 15% of would-be hits in the normal four-Wanderer / 12-barrel case by lowering the interception ceiling from 50% to 40%: `P_int = 0.40 * (1 - exp(-N_eff / (3.0 + 0.5 * barrels)))` (4.4 effective mounts vs 12 barrels is now 15.5%, down from 19.3%).
+
+# 0.5.55
+
+- Make native C-RAM track incoming shells instead of firing straight up: intercepted airburst points now sit far out along the barrage approach line (430-720 m above the hull, offset laterally by the approach slope), turrets aim at the shell's moving tracer position each tick, intercepted visual flight lasts at least 1.05 s, and native fire begins 0.55-0.80 s before airburst. Added explicit stock `shell_out_small_far_01..03` audio on each successful native 37 mm shot.
+
+# 0.5.54
+
+- Give native C-RAM turrets time to aim: idle unassigned 37 mm mounts continuously track straight up via native command 200, intercepted rounds get at least a 0.85 s descent before airburst so the slow 37 mm servo can slew from its design angle, and both available mounts are assigned per interception.
+
+# 0.5.53
+
+- Fix defenders' native 37 mm `FireGuns` refusing with `block=1.500`: non-player AI guns can spawn latched in the native 3 s fire / 1.5 s pause cycle (`+0x870` block timer, `+0x874/+0x875` latch). Clear the block timer and latch on staged 37 mm mounts at spawn and before each C-RAM `FireGuns` call; leave the native rate timer (`+0x86c`) intact so FireGun still limits cadence. First-shot diagnostic showed `fired=false` with loaded=100, power=1.00, rate=0.000, block=1.500.
+
+# 0.5.52
+
+- Load defender 37 mm mounts when a shelling raid spawns them: resolve `ITEM_AMMO_37MM` via `FindAmmoIndex`, set each working 37 mm gun's ammo slot (when wrong), full loaded magazine (`weapon_ammo_loaded`) and a full reserve magazine (`weapon_ammo_amount`). Freshly spawned saved defenders start without serialized runtime weapon counters, which left native `FireGuns` with an undefined/empty magazine. Only staged tactical defenders are modified; campaign garrison counting for post-raid calculation stays read-only.
+
+# 0.5.51
+
+- Replace the synthetic CIWS tracer lines with real native 37 mm gun fire: assigned defender 37 mm mounts are turned with native command 200 (`Part_HandleCommand`) toward the airburst point and fired through native `FireGuns` (0x1400559e0), so the game spawns its own 37 mm shells, tracers, muzzle flashes and sound. Remove the fake `ciws_burst` renderer; keep the cosmetic incoming tracer and airburst. Add native FireGuns diagnostics and teardown shot counts.
+
+# 0.5.50
+
+- Rework 37 mm C-RAM visuals to read as panicked vanilla-style 37 mm fire instead of silent airbursts: tracers now leave each turret muzzle with a muzzle flash, travel the entire mount-to-airburst path as layered yellow-white streaks at a rapid cadence, use wider/wilder 37 mm spread with occasional off-axis rounds, and both mounts fire most of the time.
+
+# 0.5.49
+
+- Count 37 mm C-RAM mounts from the live ship part list instead of `Creature.gun_group_0/1`, which can still be empty at the native `Missile.seria` setup callback (logs showed `upward 37mm [0, 0, 0, 0]` on four Wanderers). Add C-RAM mount diagnostics and keep upper-half 37 mm turrets in armored recesses while still rejecting blocked belly mounts.
+
+# 0.5.48
+
+- Fix upward 37 mm mount detection on vanilla ships such as Wanderer: use the narrow barrel centerline above the mount and ignore open truss/hardpoint frames (`MDL_FERMA*`/`MDL_HARD*`) and parts overlapping the mount body. The earlier full-turret-width corridor falsely rejected upper side turrets in armored recesses, leaving every ship's upward 37 mm count at 0.
+
+# 0.5.47
+
+- Add 37 mm C-RAM air defense against incoming 180 mm strategic shells as a deterministic second-stage check after a ballistic hit: `P_int = 0.50 * (1 - exp(-N_eff / (3.0 + 0.5 * barrels)))`, capped at 50%, with allied ships contributing 40% of their upward 37 mm mounts. The standard dispersion hit model and `EST.HIT` preview are unchanged.
+- Count working upward-capable 37 mm mounts (`PartStats.caliber == 5` / `MDL_CANNON_30_6`) on both staged defenders and untargeted garrison ships, using the mounting geometry to reject belly-mounted or overhead-blocked turrets.
+- Render intercepted rounds as purely visual descending tracers ending in mid-air flak airbursts with rapid 37 mm CIWS bursts from 1-2 upward mounts (preferring the target ship, then allied umbrella ships). Visual interceptions are capped at 48 proportionally; no live 37 mm projectiles are spawned and airbursts cause zero hull damage.
+- Post-raid calculated damage re-rolls the whole garrison (staged + untargeted ships) with the full garrison 37 mm umbrella counts so untargeted ships use consistent air-defense math.
+
+# 0.5.46
+
+- Make amplified `shake` modes snap back as a shake instead of a lingering camera displacement: the multiplier now scales only the fast lanyard impulse, while the directional slow shove keeps its normal 1x decay.
+
+# 0.5.45
+
+- Limit the `shake` multiplier to artillery-fire lanyard shake only. Camera panning (`TARGET_SCREEN` pan shake) and other native shake stay at normal strength; the selected multiplier now scales only the lanyard fast impulse and its directional slow shove.
+
+# 0.5.44
+
+- Add a configurable lanyard shockwave strength `shake` setting, exposed as `LANYARD SHAKE` in MOD SETTINGS: `noshake` (0x), `standard` (1x), `strong` (2x), and `Smack my bitch up` (10x). The selected multiplier scales the full panel offset (fast shake plus directional slow shove).
+
+# 0.5.43
+
+- Restore the lanyard-pull screen shake: v0.5.34 stopped CCU writing the map-mode panel positions and relied on the native `Gui_ApplyMapModePanelShake` pass, but CCU's synthetic impulse only fed its private shake simulation and never wrote the native `FAST_SHAKE` globals, so the native pass had no shake to apply. The render seam now writes the nine cockpit panel positions directly from the simulated shake again, as it did through v0.5.33, while keeping the pixel-snap alignment for CCU's knobs and shell icon.
+
+# 0.5.42
+
+- Increase the non-owner city-under-shelling hold radius from 5 km to **20 km**. The firing escadra's own close-range shelling handoff remains at 2 km.
+
+# 0.5.41
+
+- Allow a fleet held outside a shelled city to move away: the native hold check now also requires the fleet's move destination (`targetPos`) to point toward the shelled city. Right-clicking a destination away from the city releases the hold so the fleet spins back up; selecting the shelled city again re-arms the hold and Pyotr notice. The hold radius remains 5 km only for this non-owner city-under-shelling rule.
+
+# 0.5.40
+
+- Hold non-owner escadras at **5 km** from a city under another escadra's active barrage (the firing escadra's own close-range shelling handoff stays at 2 km). The first hold triggers the `city_under_bombardment` Pyotr notice, now with periods on both the prompt and reply.
+- The `city_under_bombardment` reply now closes directly via the native `EXIT` answer token (with `hf_events 0.10.2`), removing the empty dialogue page after replying.
+
+# 0.5.39
+
+- Make the 2 km hold check run inside the per-fleet native `UpdateStrategicFleet` recalculation hook instead of the rendered-frame GUI tick. Under time acceleration the GUI tick can miss a fleet crossing the 2 km radius between frames; the native hook now evaluates the latest active-barrage snapshot, closes the dialogue trigger, zeroes `m_velocity` after recalculation and before movement, and releases the fleet on the first native tick after shelling ends.
+
+# 0.5.38
+
+- Fix the 2 km hold not stopping the approaching fleet: `UpdateStrategicFleet` recomputes `Escadra_RecalculateAggregateStats` every tick before moving, overwriting the earlier `m_velocity = 0`. The recalculation call site is now trampolined so held fleets have their freshly recomputed map speed zeroed immediately after the native stats calculation; releasing a hold lets the next native recomputation restore speed naturally and resume the existing move order.
+- Update the `city_under_bombardment` reply to «Понял, подождём, пока артиллерия не закончит» (EN: "Understood, we will wait until the artillery finishes").
+
+# 0.5.37
+
+- Hold any non-owner player escadra at 2 km from a city under another escadra's active barrage by forcing its map speed to 0; restore its last natural speed automatically when the barrage ends. Owner fleets keep the existing close-range shelling handoff, and a fleet that is itself shelling the same city is not held. The first hold in an approach triggers Pyotr's one-answer notice through the `hf_events` `city_under_bombardment` event ("Мы не можем отправить флот в город под обстрелом" / "Понял, подождём, пока парни отработают").
+
+# 0.5.36
+
+- Align the two CCU knobs and the shell counter icon with the `MAPMODE_FLEET` panel's pixel-snap grid. Knobs and icon are drawn at scale 0.5, so `Sprite_PrepareRenderQuad` does not snap them and they previously slid subpixel against the panel's floored art during pan shake. At the map render seam CCU now adds the panel's subpixel snap correction `(floor(offset_x + 0.5) - offset_x, floor(offset_y) - offset_y)` to the knob child positions and to the icon sprite offset; the icon's resting screen point is also moved to the integer `(1482, 297)` (offset `[67.5, -1.0]`).
+
+# 0.5.35
+
+- Fix the artillery button visually jittering out of sync with the `MAPMODE_FLEET` panel during vertical map panning. The button's pre-snap screen Y was 280.5 while the panel art is at an integer Y phase; `Sprite_PrepareRenderQuad` floors snapped GUI sprite positions, so the button crossed integer pixel boundaries 0.5 px out of phase with the panel. Move the button center Y to 280.0 (same resting pixel, same snap phase as the panel); X stays at 1292.5 to match the panel's `.5` phase.
+
+# 0.5.34
+
+- Diagnostic follow-up: stop CCU's render-seam panel-shake simulation from writing the nine map-mode panels' positions. The native `Gui_ApplyMapModePanelShake` pass now owns all panel motion; CCU only reads the live `MAPMODE_FLEET` position minus its stored base for the lanyard anchor and diagnostics. Coordinate logging from v0.5.33 remains.
+
+# 0.5.33
+
+- Add diagnostic logging for the `MAPMODE_FLEET` panel and `CCU_BTN` (`АРТ.УДАР`) transforms: target/zoom/fast/slow shake inputs, native shake cache, applied panel offsets, panel/button local positions, screen positions, world positions and GUI/shake flags. Logged from both the render seam and game tick whenever values change (throttled ~60 Hz).
+
 # 0.5.25
 
 - Apply the airborne-garrison accuracy debuff (kata 9avp): binary landed vs airborne target state multiplies shell dispersion sigma by `k_air = 2.5` in `estimate.rs`, using `RoundShot.target_airborne` for resolved rounds and the live airborne predicate for previews/estimated hits.
