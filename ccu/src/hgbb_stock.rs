@@ -15,7 +15,7 @@
 use std::{
     ffi::CStr,
     mem::{offset_of, size_of},
-    sync::atomic::{AtomicU32, Ordering::Relaxed},
+    sync::atomic::{AtomicI32, AtomicU32, Ordering::Relaxed},
 };
 
 use highfleet::{general::EscadraString, v1_163::profile::Profile};
@@ -25,10 +25,11 @@ use crate::{
     native::{plausible, read, GetProfileFn, GET_PROFILE},
     native_layout::Node,
     patchy::{PatchSession, ReturnType, Trampoline},
+    time::pick,
 };
 
-/// 50 crates of 250 rounds, the stock a city keeps on its first visit.
-const SHELLS_PER_CITY: i32 = 12_500;
+/// Default inclusive `[min, max]` first-visit city stock range (`shells_in_shop`).
+const DEFAULT_SHELLS_IN_SHOP: [i32; 2] = [100, 300];
 const HGBB_ITEM: &CStr = c"ITEM_HGBB";
 const CURRENT_LOCATION: usize = 0x1_43a1_1940;
 const SHIP_GET_AMMO_COUNT: usize = 0x1_400f_0060;
@@ -66,14 +67,49 @@ const _: () = {
     assert!(offset_of!(Node, name) == 0xc8);
     assert!(offset_of!(Profile, trigger) == 0x3f0);
     assert!(size_of::<EscadraString>() == 0x20 && SHOP_KEY.len() <= 15 && START_KEY.len() <= 15);
-    assert!(SHELLS_PER_CITY > 0);
+    assert!(
+        DEFAULT_SHELLS_IN_SHOP[0] >= 0 && DEFAULT_SHELLS_IN_SHOP[0] <= DEFAULT_SHELLS_IN_SHOP[1]
+    );
 };
 
 static STARTING_SHELLS: AtomicU32 = AtomicU32::new(500);
+static CITY_SHELLS_MIN: AtomicI32 = AtomicI32::new(DEFAULT_SHELLS_IN_SHOP[0]);
+static CITY_SHELLS_MAX: AtomicI32 = AtomicI32::new(DEFAULT_SHELLS_IN_SHOP[1]);
 
 /// Sets how many HGBB shells a new campaign starts with.
 pub(crate) fn configure_starting_shells(shells: u32) {
     STARTING_SHELLS.store(shells, Relaxed);
+}
+
+/// Sets the inclusive `[min, max]` first-visit city stock range from `shells_in_shop`.
+///
+/// Native item counts are `i32`, so valid values are two integers in
+/// `0..=i32::MAX` with `min <= max`. Anything else logs a warning and falls back
+/// to `DEFAULT_SHELLS_IN_SHOP`.
+pub(crate) fn configure_shells_in_shop(value: &serde_json::Value, config_path: &str) {
+    let range = value.as_array().and_then(|items| {
+        let [min, max] = items.as_slice() else {
+            return None;
+        };
+        let min = min.as_u64()?;
+        let max = max.as_u64()?;
+        if min > max || max > i32::MAX as u64 {
+            return None;
+        }
+        Some((min as i32, max as i32))
+    });
+    let (min, max) = match range {
+        Some(range) => range,
+        None => {
+            log::warn!(
+                "CCU: invalid shells_in_shop {value} in {config_path}; expected [min, max] with 0 <= min <= max <= {}, using default {DEFAULT_SHELLS_IN_SHOP:?}",
+                i32::MAX
+            );
+            (DEFAULT_SHELLS_IN_SHOP[0], DEFAULT_SHELLS_IN_SHOP[1])
+        }
+    };
+    CITY_SHELLS_MIN.store(min, Relaxed);
+    CITY_SHELLS_MAX.store(max, Relaxed);
 }
 
 /// # Safety
@@ -255,22 +291,26 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 
 /// `supplyRoom` entry: fail soft when the record is gone.
 unsafe extern "C" fn on_supplies_entry() {
-    if hgbb_index().is_none() {
-        log::error!(
-            "CCU: ITEM_HGBB is not in the ammo table; ammo_extended's ammo_extended.json must define it. \
-             The HGBB offer is disabled."
-        );
-        // A profile item without a table record makes the native register index
-        // past the vector, so drop the items instead of crashing the room.
-        withdraw_profile_items();
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if hgbb_index().is_none() {
+            log::error!(
+                "CCU: ITEM_HGBB is not in the ammo table; ammo_extended's ammo_extended.json must define it. \
+                 The HGBB offer is disabled."
+            );
+            // A profile item without a table record makes the native register index
+            // past the vector, so drop the items instead of crashing the room.
+            withdraw_profile_items();
+        }
+    }));
 }
 
 /// The supplies room is built: stock the current city before ammo_extended reads it.
 unsafe extern "C" fn on_room_built() {
-    if hgbb_index().is_some() {
-        ensure_city_stocked();
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if hgbb_index().is_some() {
+            ensure_city_stocked();
+        }
+    }));
 }
 
 /// Remove every `ITEM_HGBB` profile entry when the record cannot be resolved.
@@ -328,13 +368,19 @@ unsafe fn ensure_city_stocked() {
         log::info!("CCU: HGBB this city was stocked before ({key}); not restocking");
         return;
     }
-    let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
-        std::mem::transmute(ADD_AMMO_TO_LOCATION);
-    add(location, index, SHELLS_PER_CITY);
+    let min = CITY_SHELLS_MIN.load(Relaxed);
+    let max = CITY_SHELLS_MAX.load(Relaxed);
+    // Inclusive uniform draw in [min, max]; width >= 1 keeps `pick` nonzero.
+    let shells = min + pick((max - min) as usize + 1) as i32;
+    if shells > 0 {
+        let add: unsafe extern "C" fn(usize, i32, i32) -> i32 =
+            std::mem::transmute(ADD_AMMO_TO_LOCATION);
+        add(location, index, shells);
+    }
     if let Some(marker) = trigger_value(profile, &key, true).flatten() {
         marker.write_unaligned(1.0);
     }
-    log::info!("CCU: stocked {SHELLS_PER_CITY} HGBB shells in this city ({key})");
+    log::info!("CCU: stocked {shells} HGBB shells in this city ({key})");
 }
 
 /// Grants the configured starting shells once to each campaign profile.

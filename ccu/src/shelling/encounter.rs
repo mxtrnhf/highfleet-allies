@@ -4,6 +4,7 @@
 
 use std::{
     mem::{offset_of, size_of},
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
         Mutex,
@@ -15,9 +16,12 @@ use patchy_host::Condition;
 use crate::patchy::{PatchSession, ReturnType, Trampoline};
 
 use crate::{
-    memory::{rd, readable_span},
+    memory::{rd, readable_span, writable_span},
     native::{read, roster, CLOCK, OFF_ACTIVE, OFF_STATE, SCENE_FLAGS},
-    native_layout::{Body, Creature, Link, Node, PartStats, NODE_OWNER},
+    native_layout::{
+        Body, Creature, Link, Node, PartStats, BODY_HEIGHT, BODY_WEAPON_BLOCK, BODY_WEAPON_LATCH,
+        BODY_WEAPON_LOADED, BODY_WEAPON_POWER, BODY_WEAPON_TIMER, BODY_WIDTH, NODE_OWNER,
+    },
     ship_health::health_summary as ship_health_summary,
     sound,
 };
@@ -50,12 +54,9 @@ const PART_HANDLE_COMMAND: usize = 0x1_4005_33f0;
 const FIRE_GUNS: usize = 0x1_4005_59e0;
 /// Body angle field (`m_angle`), compared with the desired gun-local angle before firing.
 const BODY_ANGLE: usize = offset_of!(Body, angle);
-/// Body weapon runtime counters used only for the first native-fire diagnostic.
-const BODY_WEAPON_LOADED: usize = 0x860;
-const BODY_WEAPON_TIMER: usize = 0x86c;
-const BODY_WEAPON_BLOCK: usize = 0x870;
-const BODY_WEAPON_LATCH: usize = 0x874;
-const BODY_WEAPON_POWER: usize = 0x818;
+/// Body weapon counter / block / latch byte span `[0x850, 0x876)` that C-RAM writes.
+const WEAPON_WRITE_START: usize = offset_of!(Body, weapon_ammo);
+const WEAPON_WRITE_BYTES: usize = (BODY_WEAPON_LATCH + 2) - WEAPON_WRITE_START;
 /// `FindAmmoIndex(const char*)`: table index of an ammo record by `item_name`.
 const FIND_AMMO_INDEX: usize = 0x1_4021_abb0;
 /// Vanilla 37 mm plain HE ammo record.
@@ -96,10 +97,6 @@ const CALIBER_37_MM: i32 = 5;
 /// Stock 37 mm mount OID fallback in case a modified part keeps the stock identity without the
 /// caliber key. The caliber table (`OL.seria`) maps `MDL_CANNON_30_6` to 37 mm.
 const STOCK_37MM_OID: &[u8] = b"MDL_CANNON_30_6";
-/// Mesh bounding-box width/height on `Body` (`+0x218`/`+0x21c`), used for the vertical
-/// firing-clearance test above a mount. World `-y` is up.
-const BODY_WIDTH: usize = 0x218;
-const BODY_HEIGHT: usize = 0x21c;
 /// Airburst height above the target hull: `ship.y - half_height - rise`, with `-y` up.
 const AIRBURST_RISE_MIN: f32 = 430.0;
 const AIRBURST_RISE_MAX: f32 = 720.0;
@@ -530,6 +527,13 @@ fn clear_shell_bodies() {
 /// # Safety
 /// Called on the game thread from the native body loop with `body` a live global Body.
 unsafe extern "C" fn skip_raid_shell_out_of_bounds(body: usize) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        skip_raid_shell_out_of_bounds_inner(body)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe fn skip_raid_shell_out_of_bounds_inner(body: usize) -> u8 {
     let tracked = RAID_SHELL_BODIES
         .try_lock()
         .ok()
@@ -889,21 +893,61 @@ pub(super) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 }
 
 extern "C" fn is_loading() -> bool {
-    RAID.lock()
-        .is_ok_and(|raid| matches!(*raid, State::Loading(..)))
+    catch_unwind(AssertUnwindSafe(|| {
+        RAID.lock()
+            .is_ok_and(|raid| matches!(*raid, State::Loading(..)))
+    }))
+    .unwrap_or(false)
 }
 
 extern "C" fn is_raid() -> bool {
-    RAID.lock().is_ok_and(|raid| !matches!(*raid, State::Idle))
+    catch_unwind(AssertUnwindSafe(|| {
+        RAID.lock().is_ok_and(|raid| !matches!(*raid, State::Idle))
+    }))
+    .unwrap_or(false)
 }
 
 /// Native defender-spawner override at 0x1402d4699: returns whether the loading shelling raid
 /// should take the airborne placement/gear branch when the fleet's altitude is zero.
 extern "C" fn raid_airborne() -> u8 {
-    u8::from(RAID_AIRBORNE.load(Ordering::Relaxed) && is_loading())
+    catch_unwind(AssertUnwindSafe(|| {
+        u8::from(RAID_AIRBORNE.load(Ordering::Relaxed) && is_loading())
+    }))
+    .unwrap_or(0)
+}
+
+/// Clears a poisoned/aborted raid back to `State::Idle` and native control flags so native
+/// extraction, teardown and return-to-map paths run their stock branches.
+fn reset_raid_state_after_panic(context: &str) {
+    log::error!("CCU: caught a panic in {context}; releasing raid state to native control");
+    let mut state = match RAID.lock() {
+        Ok(state) => state,
+        Err(poisoned) => {
+            RAID.clear_poison();
+            poisoned.into_inner()
+        }
+    };
+    *state = State::Idle;
+    drop(state);
+    RETURN_SCENE_ACTIVE.store(false, Ordering::Relaxed);
+    RAID_AIRBORNE.store(false, Ordering::Relaxed);
+    KILL_SUPPRESSION_ACTIVE.store(false, Ordering::Relaxed);
+    RAID_RENDERED.store(false, Ordering::Relaxed);
+    sound::set_voice_ducking(false);
+    airborne::stop();
 }
 
 unsafe extern "C" fn after_setup() -> u8 {
+    match catch_unwind(AssertUnwindSafe(|| unsafe { after_setup_inner() })) {
+        Ok(result) => result,
+        Err(_) => {
+            reset_raid_state_after_panic("raid setup");
+            0
+        }
+    }
+}
+
+unsafe fn after_setup_inner() -> u8 {
     let Ok(mut state) = RAID.lock() else {
         return 0;
     };
@@ -938,7 +982,9 @@ unsafe extern "C" fn after_setup() -> u8 {
     let upward: Vec<Upward37Guns> = defenders
         .iter()
         .enumerate()
-        .map(|(index, &ship)| upward_37mm_guns(ship, captured[index].map(|hull| hull.center), true))
+        .map(|(index, &ship)| {
+            upward_37mm_guns(ship, captured[index].map(|hull| hull.center), true, true)
+        })
         .collect();
     let upward_counts: Vec<u32> = upward.iter().map(|guns| guns.count).collect();
     let ciws_mounts: Vec<Vec<CiwsMountRef>> = upward.into_iter().map(|guns| guns.mounts).collect();
@@ -1152,7 +1198,7 @@ unsafe fn hull(ship: usize) -> Option<Hull> {
 
 /// World position and axis-aligned mesh extents of one live ship part.
 unsafe fn part_world_box(part: usize) -> Option<(Point, f32, f32)> {
-    if !readable_span(part, offset_of!(Body, health) + size_of::<f32>()) {
+    if !readable_span(part, size_of::<Body>()) {
         return None;
     }
     let position = strike::part_position(part)?;
@@ -1227,6 +1273,18 @@ unsafe fn upward_mount_clear(ship: usize, mount: usize, mount_position: Point) -
 /// to fire. Set the 37 mm ammo slot, loaded rounds and a full reserve magazine, leaving any
 /// already-full state alone.
 unsafe fn load_37mm_mount(gun: usize, stats: usize, ship: usize) {
+    // PartStats is a modeled 0x150-byte prefix (`caliber` +0x144, `magazine_capacity` +0x148).
+    // Weapon writes cover weapon_ammo (0x850), reserve (0x858), loaded (0x860), block (0x870)
+    // and both latch bytes (0x874..0x876); verify full Body span and page writability before any write.
+    if !readable_span(stats, size_of::<PartStats>())
+        || !readable_span(gun, size_of::<Body>())
+        || !writable_span(gun + WEAPON_WRITE_START, WEAPON_WRITE_BYTES)
+    {
+        log::warn!(
+            "CCU: C-RAM skipping 37mm load on mount {gun:#x}: Body/PartStats span unreadable or weapon span unwritable"
+        );
+        return;
+    }
     let find: unsafe extern "C" fn(*const u8) -> i32 = std::mem::transmute(FIND_AMMO_INDEX);
     let ammo_slot = find(AMMO_37_ITEM.as_ptr().cast());
     if ammo_slot <= 0 {
@@ -1263,10 +1321,18 @@ unsafe fn load_37mm_mount(gun: usize, stats: usize, ship: usize) {
 /// gun-group lists are not guaranteed to be populated yet at the native `Missile.seria` setup
 /// seam, while the part list is). Returns their local offsets from `ship_center` when supplied
 /// (staged defenders) so the visual layer can aim CIWS bursts at the incoming shell.
+///
+/// `world_belly_filter` enables world-Y corridor/belly rejection for staged tactical ships whose
+/// transforms are live. It must be `false` for unstaged campaign ships: `Body::get_world_pos`
+/// composes hull/creature rotation (arbitrary campaign map heading) while `+0x218/+0x21c` are
+/// unrotated mesh AABB extents and `+0x1840` bounds center is unverified outside a scene, so a
+/// world-space belly/corridor test silently drops valid mounts (audit M2). Ammo loading, when
+/// requested, runs only after all mount filtering has accepted the mount (audit C2).
 unsafe fn upward_37mm_guns(
     ship: usize,
     ship_center: Option<Point>,
     load_ammo: bool,
+    world_belly_filter: bool,
 ) -> Upward37Guns {
     let mut result = Upward37Guns::default();
     if !is_ship(ship) {
@@ -1277,7 +1343,7 @@ unsafe fn upward_37mm_guns(
     for gun in strike::creature_parts(ship) {
         // Only plain working part Bodies (0x0f), never the Frame (0x1f) / Creature (0x2f).
         if read::<u8>(gun + NODE_CODE) != 0x0f
-            || !readable_span(gun, offset_of!(Body, health) + size_of::<f32>())
+            || !readable_span(gun, size_of::<Body>())
             || read::<i32>(gun + OFF_ACTIVE) == 0
         {
             continue;
@@ -1287,9 +1353,8 @@ unsafe fn upward_37mm_guns(
             continue;
         }
         let stats = get_stats(read::<i32>(gun + offset_of!(Body, part_index)));
-        if !crate::native::plausible(stats)
-            || !readable_span(stats + offset_of!(PartStats, caliber), size_of::<i32>())
-        {
+        // Modeled PartStats prefix (0x150 bytes) covers both caliber (+0x144) and magazine (+0x148).
+        if !crate::native::plausible(stats) || !readable_span(stats, size_of::<PartStats>()) {
             continue;
         }
         let caliber = read::<i32>(stats + offset_of!(PartStats, caliber));
@@ -1301,35 +1366,37 @@ unsafe fn upward_37mm_guns(
         if caliber != CALIBER_37_MM && !stock_oid {
             continue;
         }
-        if load_ammo {
-            load_37mm_mount(gun, stats, ship);
-        }
-        let Some(position) = strike::part_position(gun) else {
-            log::info!(
-                "CCU: C-RAM ignoring 37mm part {gun:#x} on ship {ship:#x}: world position unavailable"
-            );
-            continue;
-        };
-        let clear = upward_mount_clear(ship, gun, position);
-        if !clear {
-            // Upper side turrets can sit in armored recesses where a wide/AABB blocker check
-            // grazes the overhang; a mount in the lower half with a blocker above is a belly
-            // mount and stays excluded.
-            let is_belly = hull_center.is_some_and(|center| position[1] >= center[1] - 1.0);
-            if is_belly {
+        if world_belly_filter {
+            let Some(position) = strike::part_position(gun) else {
                 log::info!(
-                    "CCU: C-RAM rejecting belly 37mm part {gun:#x} on ship {ship:#x} at ({:.1},{:.1}), hull center {:?}",
-                    position[0],
-                    position[1],
-                    hull_center,
+                    "CCU: C-RAM ignoring 37mm part {gun:#x} on ship {ship:#x}: world position unavailable"
                 );
                 continue;
+            };
+            let clear = upward_mount_clear(ship, gun, position);
+            if !clear {
+                // Upper side turrets can sit in armored recesses where a wide/AABB blocker check
+                // grazes the overhang; a mount in the lower half with a blocker above is a belly
+                // mount and stays excluded.
+                let is_belly = hull_center.is_some_and(|center| position[1] >= center[1] - 1.0);
+                if is_belly {
+                    log::info!(
+                        "CCU: C-RAM rejecting belly 37mm part {gun:#x} on ship {ship:#x} at ({:.1},{:.1}), hull center {:?}",
+                        position[0],
+                        position[1],
+                        hull_center,
+                    );
+                    continue;
+                }
+                log::info!(
+                    "CCU: C-RAM keeping upper 37mm part {gun:#x} on ship {ship:#x} at ({:.1},{:.1}) despite recess overlap",
+                    position[0],
+                    position[1],
+                );
             }
-            log::info!(
-                "CCU: C-RAM keeping upper 37mm part {gun:#x} on ship {ship:#x} at ({:.1},{:.1}) despite recess overlap",
-                position[0],
-                position[1],
-            );
+        }
+        if load_ammo {
+            load_37mm_mount(gun, stats, ship);
         }
         result.count = result.count.saturating_add(1);
         result.mounts.push(CiwsMountRef { ship, part: gun });
@@ -1442,6 +1509,11 @@ unsafe fn native_ciws_action(action: &NativeCiwsAction) {
     // Non-player guns use +0x870/+0x874 as the 3 s fire / 1.5 s pause burst latch. Our C-RAM
     // calls FireGuns directly and wants continuous defensive fire, so clear that burst pause
     // before each native fire gate while keeping the native +0x86c shot-rate timer intact.
+    // SAFETY: live_ciws_mount validated `part` is a live Body on `ship` owned by the raid; verify
+    // page writability of the block/latch bytes immediately before writing.
+    if !writable_span(action.part + WEAPON_WRITE_START, WEAPON_WRITE_BYTES) {
+        return;
+    }
     ((action.part + BODY_WEAPON_BLOCK) as *mut f32).write_unaligned(0.0);
     ((action.part + BODY_WEAPON_LATCH) as *mut u8).write_unaligned(0);
     ((action.part + BODY_WEAPON_LATCH + 1) as *mut u8).write_unaligned(0);
@@ -1468,6 +1540,18 @@ unsafe fn native_ciws_action(action: &NativeCiwsAction) {
 }
 
 unsafe extern "C" fn tick() -> u8 {
+    match catch_unwind(AssertUnwindSafe(|| unsafe { tick_inner() })) {
+        Ok(result) => result,
+        Err(_) => {
+            reset_raid_state_after_panic("raid tick");
+            // Native branches on AL at 0x1402c5059: 0 falls through to native scene progression
+            // instead of the raid's "keep waiting" epilogue jump.
+            0
+        }
+    }
+}
+
+unsafe fn tick_inner() -> u8 {
     let active = RAID.lock().ok().and_then(|state| match &*state {
         State::Active(raid) => Some(raid.airborne_started),
         _ => None,
@@ -1529,6 +1613,10 @@ unsafe extern "C" fn tick() -> u8 {
 /// the shelled garrison dying, so it is wrong for the spectator raid. Suppression ends
 /// a few seconds after the native return so status checks during teardown stay quiet.
 unsafe extern "C" fn suppress_kill_radio(code: i32) {
+    let _ = catch_unwind(AssertUnwindSafe(|| suppress_kill_radio_inner(code)));
+}
+
+unsafe fn suppress_kill_radio_inner(code: i32) {
     let now = read::<f64>(CLOCK);
     if code == KILL_CONFIRMATION && kill_radio_suppressed(now) {
         let count = SUPPRESSED_KILL_CUES.fetch_add(1, Ordering::Relaxed) + 1;
@@ -2411,6 +2499,12 @@ unsafe fn next_target_excluding(raid: &mut Raid, now: f64, excluded: &[usize]) -
 }
 
 extern "C" fn after_teardown() {
+    if catch_unwind(AssertUnwindSafe(|| unsafe { after_teardown_inner() })).is_err() {
+        reset_raid_state_after_panic("raid teardown");
+    }
+}
+
+unsafe fn after_teardown_inner() {
     // The raid owns its scene until this callback, so the clock is live here.
     let now = unsafe { read::<f64>(CLOCK) };
     if now.is_finite() {
@@ -2424,14 +2518,21 @@ extern "C" fn after_teardown() {
     airborne::stop();
     clear_shell_bodies();
     let suppressed = SUPPRESSED_KILL_CUES.load(Ordering::Relaxed);
-    let raid = RAID
-        .lock()
-        .ok()
-        .map(|mut state| std::mem::replace(&mut *state, State::Idle));
-    if matches!(raid, Some(State::Active(_))) {
+    // Always clear raid ownership, even if an earlier hook panic poisoned the mutex.
+    let raid = {
+        let mut state = match RAID.lock() {
+            Ok(state) => state,
+            Err(poisoned) => {
+                RAID.clear_poison();
+                poisoned.into_inner()
+            }
+        };
+        std::mem::replace(&mut *state, State::Idle)
+    };
+    if matches!(raid, State::Active(_)) {
         RETURN_SCENE_ACTIVE.store(true, Ordering::Relaxed);
     }
-    if let Some(State::Active(raid)) = raid {
+    if let State::Active(raid) = raid {
         let native_attempts = NATIVE_CIWS_ATTEMPTS.swap(0, Ordering::Relaxed);
         let native_shots = NATIVE_CIWS_SHOTS.swap(0, Ordering::Relaxed);
         NATIVE_CIWS_LOGGED.store(false, Ordering::Relaxed);
@@ -2537,9 +2638,11 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
     let mut combined_footprints = Vec::with_capacity(staged_count + footprints.len());
     combined_footprints.extend_from_slice(&raid.staged_sizes);
     combined_footprints.extend_from_slice(&footprints);
+    // Unstaged campaign ships keep map heading and lack verified tactical world bounds, so count
+    // their working 37 mm mounts without world-space belly/corridor rejection (audit M2).
     let upward_after: Vec<u32> = ships
         .iter()
-        .map(|&ship| upward_37mm_guns(ship, None, false).count)
+        .map(|&ship| upward_37mm_guns(ship, None, false, false).count)
         .collect();
     let mut combined_upward = Vec::with_capacity(staged_count + upward_after.len());
     combined_upward.extend_from_slice(&raid.staged_upward_37mm);
@@ -2608,12 +2711,35 @@ unsafe fn apply_calculated_damage(raid: &Raid) {
 }
 
 unsafe extern "C" fn render_battle(first: usize, second: usize, third: usize) {
+    let drew = std::cell::Cell::new(false);
+    let outcome = catch_unwind(AssertUnwindSafe(|| {
+        render_battle_inner(first, second, third, &drew)
+    }));
+    if outcome.is_err() {
+        log::error!("CCU: panic caught in shelling raid battle render");
+        if !drew.get() {
+            let stock: unsafe extern "C" fn(usize, usize, usize) =
+                std::mem::transmute(BATTLE_RENDER);
+            stock(first, second, third);
+        }
+    }
+}
+
+unsafe fn render_battle_inner(
+    first: usize,
+    second: usize,
+    third: usize,
+    drew: &std::cell::Cell<bool>,
+) {
     let frame = RAID.lock().ok().and_then(|state| match &*state {
         State::Active(raid) => raid.frame,
         _ => None,
     });
     let stock: unsafe extern "C" fn(usize, usize, usize) = std::mem::transmute(BATTLE_RENDER);
-    let draw = || stock(first, second, third);
+    let draw = || {
+        drew.set(true);
+        stock(first, second, third);
+    };
     if let Some(frame) = frame {
         RAID_RENDERED.store(true, Ordering::Release);
         frame.render(draw);
@@ -2624,6 +2750,12 @@ unsafe extern "C" fn render_battle(first: usize, second: usize, third: usize) {
 
 /// Snapshot only scalar flight data. A spectator raid need not have a player HUD or ship.
 unsafe extern "C" fn draw_tracer() {
+    if catch_unwind(AssertUnwindSafe(|| unsafe { draw_tracer_inner() })).is_err() {
+        log::error!("CCU: panic caught while drawing shelling tracers");
+    }
+}
+
+unsafe fn draw_tracer_inner() {
     crate::tactical_hud::draw();
     let Ok(state) = RAID.lock() else {
         return;
@@ -2649,13 +2781,19 @@ unsafe extern "C" fn draw_tracer() {
     for flight in flights.into_iter().flatten() {
         let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
         if fraction.is_finite() && flight.point.iter().all(|n| n.is_finite()) {
-            sky.tracer(flight.point, direction, fraction, flight.depth);
+            let origin = sky.approach_origin(flight.point, direction);
+            sky.tracer(origin, flight.point, fraction, flight.depth);
         }
     }
     for flight in intercepts {
         let fraction = ((time - flight.fired_at) / (flight.lands_at - flight.fired_at)) as f32;
-        if fraction.is_finite() && flight.target.iter().all(|n| n.is_finite()) {
-            sky.tracer(flight.target, direction, fraction, flight.depth);
+        if fraction.is_finite()
+            && flight.origin.iter().all(|n| n.is_finite())
+            && flight.target.iter().all(|n| n.is_finite())
+        {
+            // Render from the schedule-time origin so CIWS aim and the 180 mm streak share the
+            // exact segment even when camera framing/zoom changes during flight (audit M1).
+            sky.tracer(flight.origin, flight.target, fraction, flight.depth);
         }
     }
 }

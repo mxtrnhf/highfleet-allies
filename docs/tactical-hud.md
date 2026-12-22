@@ -1,8 +1,29 @@
 # Tactical HUD additions (CCU)
 
+Gated by top-level `"tactical_battle_adjustments"` in `ccu.json` (boolean, default
+`true`, JSON-only — not on MOD SETTINGS). When `false`, `tactical_hud::draw()` returns
+immediately before drawing anything: CCU's FCR off-screen guides/tips, the yellow
+pre-aim lead square and the non-native own-panel `ALT` readout are all disabled,
+leaving native battle HUD rendering intact. Combat map scaling is gated separately
+by the same switch (see [Combat level scaling](combat-level-scaling.md)); strategic
+shelling hooks and tracers are unaffected.
+
 Drawn by `ccu/src/tactical_hud.rs` from CCU's existing `combatEvents` call wrapper
 (`0x1403093fa`, `shelling/encounter.rs::draw_tracer`) so it uses the native battle
-render pass and native HGE font renderer with no new hook owner. The panel ALT uses `vcr_30` scale 0.5; FCR guide primary readouts use `vcr_14` scale 1.0; tactical/flavour guide lines use the allies `flash_large_shadow` recipe (`scale 1.0`). Guide text has a thick down-right drop shadow and sits on a dark translucent backing plate (`Gfx_DrawSolidRect`). The FCR guide uses two faces: `vcr_14` scale 1.0 for the primary `SHIPNAME`/`ALT`/`DST` readouts (with a thick black outline for readability) and `flash_large_shadow` scale 1.0 for the tactical/flavour lines (`AIM`, weapon events, `VEL`).
+render pass and native HGE font renderer with no new hook owner. Native call order in
+`VideoTask_RenderBattleScene` (`0x1403050a0`) is preserved around CCU's post-pass:
+CCU's trampoline calls native `combatEvents` (`0x14029a7d0`) first via a
+register-preserving `CALL [RIP+2]` (so `RCX = profile` from `0x1403093f2` is untouched),
+then calls `draw_tracer` -> `tactical_hud::draw()`, then jumps to `0x1403093ff` so the
+native flush at `0x140309408` always runs. `combatEvents` itself calls
+`BattleHud_DrawCombatMarkers` (`0x14029c5c0` at call site `0x14029a8c1`, including
+`Hud_DrawAimRay` rocket/ordinary rays, body/missile markers and the native lime target
+box) and `Hud_DrawMapSignLabels`; ship panels `DrawBattleShipPanel` run later at
+`0x140309ab4` and `0x140309b55`. Vanilla ship boost/sprint thrust input (`+0xba8` via
+`Player_SendThrustCommands` `0x1402a9300`) and AA missile launch (`0x1013` ->
+`ship+0x13f0`) are separate native paths outside `tactical_hud::draw()`, so
+`tactical_battle_adjustments = false` only skips CCU's own additions and never
+suppresses vanilla guidance, input, markers or panels. The panel ALT uses `vcr_30` scale 0.5; FCR guide primary readouts use `vcr_14` scale 1.0; tactical/flavour guide lines use the allies `flash_large_shadow` recipe (`scale 1.0`). Guide text has a thick down-right drop shadow and sits on a dark translucent backing plate (`Gfx_DrawSolidRect`). The FCR guide uses two faces: `vcr_14` scale 1.0 for the primary `SHIPNAME`/`ALT`/`DST` readouts (with a thick black outline for readability) and `flash_large_shadow` scale 1.0 for the tactical/flavour lines (`AIM`, weapon events, `VEL`).
 
 - **ALT readout:** on the own-ship panel (350 x 300 target at `(0, H - 300)`),
   `ALT <metres>M` at panel `(30, 48)` in `vcr_30` scale 0.5, white (the vanilla `DrawBattleShipPanel` face). Altitude is `Landscape_GroundHeightAt(x) - bounds_center_y` (world y

@@ -4,6 +4,7 @@ This prototype sizes the `Combat.seria` arena from the largest combatant hull. I
 enabled by `ccu.json`:
 
 ```json
+"tactical_battle_adjustments": true,
 "combat_level_scaling": {
   "enable": true,
   "reference_radius": 50.0,
@@ -11,6 +12,12 @@ enabled by `ccu.json`:
   "max_scale": 3.0
 }
 ```
+
+Effective arena scaling requires **both** `tactical_battle_adjustments` (global
+tactical-battle switch, default `true`, JSON-only) and `combat_level_scaling.enable`.
+When `tactical_battle_adjustments` is `false`, arena bounds, landscape size and the
+cursor target-selection radius are never modified (the detours stay installed and
+keep native values/calls), regardless of `combat_level_scaling.enable`.
 
 ## What is scaled
 

@@ -163,7 +163,8 @@ static SETTINGS: Mutex<Settings> = Mutex::new(Settings {
     max_scale: 3.0,
 });
 
-/// Install the level-scaling settings. Disabled unless `enabled` is true.
+/// Install the level-scaling settings. Disabled unless effective `enabled`
+/// (`tactical_battle_adjustments && combat_level_scaling.enable`) is true.
 pub(crate) fn configure(enabled: bool, reference_radius: f32, min_scale: f32, max_scale: f32) {
     if let Ok(mut settings) = SETTINGS.lock() {
         *settings = Settings {
@@ -239,14 +240,16 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 }
 
 unsafe extern "C" fn before_combat_landscape() {
-    let settings = match SETTINGS.try_lock() {
-        Ok(settings) => *settings,
-        Err(_) => return,
-    };
-    if !settings.enabled {
-        return;
-    }
-    apply_combat_landscape_scale(settings);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let settings = match SETTINGS.try_lock() {
+            Ok(settings) => *settings,
+            Err(_) => return,
+        };
+        if !settings.enabled {
+            return;
+        }
+        apply_combat_landscape_scale(settings);
+    }));
 }
 
 /// Scales the Combat bounds, auxiliary bounds and landscape width before generation.

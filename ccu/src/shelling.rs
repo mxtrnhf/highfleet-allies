@@ -29,15 +29,19 @@ use highfleet::{general::SentinelListNode, v1_163::profile::Profile};
 
 use crate::{
     hgbb_stock,
-    memory::{rd, readable_span},
+    memory::{rd, readable_span, writable_span},
     native::{
         plausible, read, GetProfileFn, GET_PROFILE, IN_COMBAT, OFF_ACTIVE, SCENE_FLAGS,
         SHIP_LIST_LIMIT,
     },
-    native_layout::{Body, CVec, Creature, Gui, Link, Node, PartStats, SentinelList, NODE_CODE},
+    native_layout::{
+        Body, CVec, Creature, Gui, Link, Node, PartStats, SentinelList, MAP_TARGET_POSITION,
+        NODE_CODE,
+    },
     sound,
     time::pick,
 };
+use hf_mod_support::shelling::{ShellingApi, ShellingPreview, StartFn, SHELLING_ABI_VERSION};
 
 use estimate::{estimate, mount_rate, Estimate};
 
@@ -100,8 +104,8 @@ const CREATURE_CLASS: u8 = 0x2f;
 const CALIBER_180_MM: i32 = 25;
 // Escadra and Location both inherit these Mark fields (not in highfleet-rs).
 const MAP_POSITION: usize = 0x150;
-/// `Escadra::m_target_pos` (`targetPos`): the player's current map move destination.
-const MAP_TARGET_POSITION: usize = 0x2d0;
+// `MAP_TARGET_POSITION` (`Escadra::m_target_pos`, `0x2d0`) lives in shared::native_layout with
+// its native layout notes and compile-time assertions.
 /// `Mark::velocity` (`m_velocity`): strategic-map speed in metres per second.
 const MAP_SPEED: usize = 0x158;
 const ESCADRA_READ_SPAN: usize = MAP_SPEED + size_of::<f32>();
@@ -177,6 +181,10 @@ const CLOSE_RANGE_ABORT_KM: f32 = 2.0;
 /// Non-owner escadras approaching a city under another escadra's barrage are held farther out,
 /// while the firing escadra's own close-range shelling handoff keeps `CLOSE_RANGE_ABORT_KM`.
 const ENTRY_HOLD_RADIUS_KM: f32 = 20.0;
+/// Minimum inward distance gain (km) required on segment `[position, destination]` when the
+/// destination itself lies outside `ENTRY_HOLD_RADIUS_KM`. Keeps near-tangential fly-by orders
+/// from being pinned forever inside the hold circle while still holding genuine approaches.
+const ENTRY_HOLD_APPROACH_MARGIN_KM: f32 = 0.5;
 /// `UpdateStrategicFleet` recomputes each fleet's aggregate stats (including `m_velocity`) every
 /// map tick immediately before moving it. The call at `0x140112966` (`CALL Escadra_RecalculateAggregateStats`,
 /// with `RSI` = fleet and `RCX` = fleet) is redirected through a trampoline so held fleets get
@@ -204,7 +212,7 @@ static WATCH_ARC_END_CLOCK_BITS: AtomicU64 = AtomicU64::new(0);
 static LAMP_ON: AtomicBool = AtomicBool::new(false);
 static LAMP_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
 /// Native-tick hold state. `targets` is the latest GUI-tick snapshot of active barrages;
-/// `held` contains non-owner player escadras currently stopped at the 2 km boundary. The native
+/// `held` contains non-owner player escadras currently stopped at the 20 km boundary. The native
 /// stats-recalculation hook re-evaluates every fleet against `targets` on every map tick, so a
 /// fleet cannot outrun the check under time acceleration and its map speed is zeroed after the
 /// per-tick stats recomputation before movement consumes it.
@@ -763,10 +771,83 @@ unsafe fn refresh_lamp(active: bool) {
 const TEST_MAX_FLEETS: usize = 16;
 const TEST_MAX_ROUNDS: u32 = 10_000;
 
-/// Result of the Shipworks firing preview. Kept as a plain C table so ACES can
-/// read the same model without duplicating balance constants.
+// `ShellingApi` / `ShellingPreview` (`hf_ccu_shelling_v2`) are shared with ACES through
+// `hf_mod_support::shelling` with explicit `abi_version`/`struct_size` headers and layout assertions.
+
+/// # Safety
+/// `out` must point to writable caller storage for one `ShellingPreview` whose `abi_version` and
+/// `struct_size` header fields are initialized by the caller.
+unsafe extern "C" fn test_preview(distance_km: f32, rounds: u32, out: *mut ShellingPreview) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        test_preview_inner(distance_km, rounds, out)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe fn test_preview_inner(distance_km: f32, rounds: u32, out: *mut ShellingPreview) -> u8 {
+    if out.is_null()
+        || !readable_span(out as usize, size_of::<ShellingPreview>())
+        || !writable_span(out as usize, size_of::<ShellingPreview>())
+    {
+        return 0;
+    }
+    // SAFETY: header span readability verified above; raw scalar header reads only, no reference
+    // to the caller's buffer formed until abi_version and struct_size are validated.
+    let base = out as *mut u8;
+    let abi_version = base.cast::<u32>().read_unaligned();
+    let struct_size = base.add(4).cast::<u32>().read_unaligned();
+    if abi_version != SHELLING_ABI_VERSION || struct_size < size_of::<ShellingPreview>() as u32 {
+        return 0;
+    }
+    let Some(preview) = compute_preview(distance_km, rounds) else {
+        return 0;
+    };
+    let status = preview.status;
+    // SAFETY: `out` was verified writable for a full ShellingPreview and header matches.
+    out.write_unaligned(preview);
+    status
+}
+
+fn compute_preview(distance_km: f32, rounds: u32) -> Option<ShellingPreview> {
+    if !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
+        return None;
+    }
+    let solution = estimate::estimate(distance_km, rounds, 1.0, 0.0, false)?;
+    let range_km = estimate::range_km();
+    Some(match solution {
+        Estimate::OutOfRange {
+            distance_km,
+            range_km,
+        } => ShellingPreview {
+            status: 1,
+            distance_km,
+            range_km,
+            first_impact_minutes: 0.0,
+            expected_hits: 0.0,
+            any_hit_percent: 0.0,
+            ..ShellingPreview::EMPTY
+        },
+        Estimate::InRange {
+            first_impact_minutes,
+            expected_hits,
+            any_hit_percent,
+            ..
+        } => ShellingPreview {
+            status: 2,
+            distance_km,
+            range_km,
+            first_impact_minutes,
+            expected_hits,
+            any_hit_percent,
+            ..ShellingPreview::EMPTY
+        },
+    })
+}
+
+/// Exact legacy `hf_ccu_shelling_v1` preview record (32 bytes on x86_64, no header). Kept so
+/// older ACES releases keep working against new CCU; field values come from [`compute_preview`].
 #[repr(C)]
-pub struct ShellingPreview {
+pub struct LegacyShellingPreview {
     pub status: u8,
     pub reserved: [u8; 3],
     pub distance_km: f32,
@@ -776,57 +857,64 @@ pub struct ShellingPreview {
     pub any_hit_percent: f64,
 }
 
-pub type PreviewFn = unsafe extern "C" fn(f32, u32, *mut ShellingPreview) -> u8;
-pub type StartFn = unsafe extern "C" fn(*const usize, usize, u32, f32, u64, f32, f32) -> u8;
-
-/// Versioned cross-mod entry points. `hf_ccu_shelling_v1` returns null while
-/// CCU is disabled, so ACES only offers the scenario when the feature is live.
+/// Exact legacy `hf_ccu_shelling_v1` table (16 bytes on x86_64, two function pointers).
 #[repr(C)]
-pub struct ShellingApi {
-    pub preview: PreviewFn,
+pub struct LegacyShellingApi {
+    pub preview: unsafe extern "C" fn(f32, u32, *mut LegacyShellingPreview) -> u8,
     pub start: StartFn,
 }
 
-/// # Safety
-/// `out` must point to writable caller storage for one `ShellingPreview`.
-unsafe extern "C" fn test_preview(distance_km: f32, rounds: u32, out: *mut ShellingPreview) -> u8 {
-    if out.is_null() || !distance_km.is_finite() || distance_km < 0.0 || rounds == 0 {
+const _: () = {
+    assert!(size_of::<LegacyShellingPreview>() == 32);
+    assert!(offset_of!(LegacyShellingPreview, status) == 0);
+    assert!(offset_of!(LegacyShellingPreview, reserved) == 1);
+    assert!(offset_of!(LegacyShellingPreview, distance_km) == 4);
+    assert!(offset_of!(LegacyShellingPreview, range_km) == 8);
+    assert!(offset_of!(LegacyShellingPreview, first_impact_minutes) == 12);
+    assert!(offset_of!(LegacyShellingPreview, expected_hits) == 16);
+    assert!(offset_of!(LegacyShellingPreview, any_hit_percent) == 24);
+    assert!(size_of::<LegacyShellingApi>() == 16);
+    assert!(offset_of!(LegacyShellingApi, preview) == 0);
+    assert!(offset_of!(LegacyShellingApi, start) == 8);
+};
+
+unsafe extern "C" fn test_preview_v1(
+    distance_km: f32,
+    rounds: u32,
+    out: *mut LegacyShellingPreview,
+) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        test_preview_v1_inner(distance_km, rounds, out)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe fn test_preview_v1_inner(
+    distance_km: f32,
+    rounds: u32,
+    out: *mut LegacyShellingPreview,
+) -> u8 {
+    if out.is_null()
+        || !readable_span(out as usize, size_of::<LegacyShellingPreview>())
+        || !writable_span(out as usize, size_of::<LegacyShellingPreview>())
+    {
         return 0;
     }
-    let Some(solution) = estimate::estimate(distance_km, rounds, 1.0, 0.0, false) else {
+    let Some(preview) = compute_preview(distance_km, rounds) else {
         return 0;
     };
-    let range_km = estimate::range_km();
-    let preview = match solution {
-        Estimate::OutOfRange {
-            distance_km,
-            range_km,
-        } => ShellingPreview {
-            status: 1,
-            reserved: [0; 3],
-            distance_km,
-            range_km,
-            first_impact_minutes: 0.0,
-            expected_hits: 0.0,
-            any_hit_percent: 0.0,
-        },
-        Estimate::InRange {
-            first_impact_minutes,
-            expected_hits,
-            any_hit_percent,
-            ..
-        } => ShellingPreview {
-            status: 2,
-            reserved: [0; 3],
-            distance_km,
-            range_km,
-            first_impact_minutes,
-            expected_hits,
-            any_hit_percent,
-        },
+    let legacy = LegacyShellingPreview {
+        status: preview.status,
+        reserved: [0; 3],
+        distance_km: preview.distance_km,
+        range_km: preview.range_km,
+        first_impact_minutes: preview.first_impact_minutes,
+        expected_hits: preview.expected_hits,
+        any_hit_percent: preview.any_hit_percent,
     };
-    let status = preview.status;
-    out.write_unaligned(preview);
+    let status = legacy.status;
+    // SAFETY: `out` verified writable for one 32-byte LegacyShellingPreview above.
+    out.write_unaligned(legacy);
     status
 }
 
@@ -844,9 +932,33 @@ unsafe extern "C" fn test_start(
     incoming_direction: f32,
     target_side: f32,
 ) -> u8 {
+    catch_unwind(AssertUnwindSafe(|| {
+        test_start_inner(
+            fleets,
+            count,
+            rounds,
+            distance_km,
+            seed,
+            incoming_direction,
+            target_side,
+        )
+    }))
+    .unwrap_or(0)
+}
+
+unsafe fn test_start_inner(
+    fleets: *const usize,
+    count: usize,
+    rounds: u32,
+    distance_km: f32,
+    seed: u64,
+    incoming_direction: f32,
+    target_side: f32,
+) -> u8 {
     if fleets.is_null()
         || count == 0
         || count > TEST_MAX_FLEETS
+        || !readable_span(fleets as usize, count * size_of::<usize>())
         || rounds == 0
         || rounds > TEST_MAX_ROUNDS
         || !distance_km.is_finite()
@@ -882,14 +994,34 @@ unsafe extern "C" fn test_start(
 }
 
 static SHELLING_API: ShellingApi = ShellingApi {
+    abi_version: SHELLING_ABI_VERSION,
+    struct_size: size_of::<ShellingApi>() as u32,
     preview: test_preview,
     start: test_start,
 };
 
+/// Versioned cross-mod entry point. Returns null while CCU is disabled; ACES validates
+/// `abi_version` and `struct_size` before reading any function pointer.
 #[no_mangle]
-pub extern "C" fn hf_ccu_shelling_v1() -> *const ShellingApi {
+pub extern "C" fn hf_ccu_shelling_v2() -> *const ShellingApi {
     if ENABLED.load(Relaxed) {
         &SHELLING_API
+    } else {
+        std::ptr::null()
+    }
+}
+
+static LEGACY_SHELLING_API: LegacyShellingApi = LegacyShellingApi {
+    preview: test_preview_v1,
+    start: test_start,
+};
+
+/// Legacy unheadered entry point retained for older ACES releases (`preview` + `start`, with the
+/// original 32-byte `ShellingPreview` layout and semantics). Returns null while CCU is disabled.
+#[no_mangle]
+pub extern "C" fn hf_ccu_shelling_v1() -> *const LegacyShellingApi {
+    if ENABLED.load(Relaxed) {
+        &LEGACY_SHELLING_API
     } else {
         std::ptr::null()
     }
@@ -1002,6 +1134,14 @@ unsafe fn refresh_watch_arc(menu: &Menu, fleet: Option<&Fleet>, clock: f64) {
 /// end time, inside the 160x160 watch gauge (radii <= 80, no overscan). Each tick is either fully
 /// on or absent; both the clock minute and remaining time are rounded to whole minutes.
 unsafe extern "C" fn on_clock_hr_render(element: usize) {
+    if catch_unwind(AssertUnwindSafe(|| on_clock_hr_render_inner(element))).is_err() {
+        // Never leave the map HUD shader float muted if drawing panicked mid-pass.
+        unsafe { set_map_hud_float(1.0) };
+        log::error!("CCU: panic caught in clock render hook");
+    }
+}
+
+unsafe fn on_clock_hr_render_inner(element: usize) {
     if !ENABLED.load(Relaxed) || !WATCH_ARC_ACTIVE.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
@@ -1122,6 +1262,12 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 /// Runs after the map simulation and the map's own draws, before the map's fisheye and CRT
 /// post-processes, on the game thread.
 unsafe extern "C" fn on_map_frame() {
+    if catch_unwind(AssertUnwindSafe(|| on_map_frame_inner())).is_err() {
+        log::error!("CCU: panic caught in map render overlay hook");
+    }
+}
+
+unsafe fn on_map_frame_inner() {
     if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
         return;
     }
@@ -1319,10 +1465,12 @@ unsafe extern "C" fn on_map_frame() {
 /// raw post-`ps_main` screen coordinates; the map-anchored shelling arrow is drawn pre-fisheye in
 /// `on_map_frame`.
 unsafe extern "C" fn on_map_overlay_post() {
-    if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
-        return;
-    }
-    lanyard::draw();
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !ENABLED.load(Relaxed) || read::<u8>(CAMPAIGN_MAP) == 0 {
+            return;
+        }
+        lanyard::draw();
+    }));
 }
 
 unsafe fn draw_overlay_arrow() {
@@ -1483,11 +1631,29 @@ unsafe fn release_all_entry_holds() {
     ENTRY_HOLD_DIALOGUE_PENDING.store(false, Relaxed);
 }
 
-/// Whether the city under `target.city` is shelled by someone other than `identity`, lies within
-/// the hold radius of `position`, and the fleet's move destination is still toward that city. A
-/// fleet whose destination points away is allowed to spin up and leave; selecting the shelled
-/// city again makes its destination approach the city and re-arms the hold. A fleet that is
-/// itself shelling that city keeps its own close-range handoff.
+/// Minimum distance from `point` to the closed segment `[start, end]`.
+fn segment_point_distance(start: [f32; 2], end: [f32; 2], point: [f32; 2]) -> f32 {
+    let dx = end[0] - start[0];
+    let dy = end[1] - start[1];
+    let length_sq = dx * dx + dy * dy;
+    if !length_sq.is_finite() || length_sq <= 1e-6 {
+        return (point[0] - start[0]).hypot(point[1] - start[1]);
+    }
+    let t = (((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length_sq).clamp(0.0, 1.0);
+    (point[0] - (start[0] + dx * t)).hypot(point[1] - (start[1] + dy * t))
+}
+
+/// Whether the city under `target.city` is shelled by someone other than `identity` and lies within
+/// `ENTRY_HOLD_RADIUS_KM` of `position`, and the fleet is still moving toward the city rather than
+/// flying past or leaving.
+///
+/// Geometry (audit H3): a fleet whose destination lies inside the hold zone stays held (including a
+/// stationary fleet already inside the zone with no move displacement). When the destination lies
+/// outside the zone (a different city 300 km away, for example), hold only if the movement segment
+/// `[position, destination]` actually gets meaningfully closer to the city than `position` — by at
+/// least `ENTRY_HOLD_APPROACH_MARGIN_KM` — and allow tangential fly-by/escape segments to pass. A
+/// fleet whose move destination is unreadable fails closed (stays held). A fleet that is itself
+/// shelling that city keeps its own close-range handoff.
 fn entry_hold_blocks(
     targets: &[ActiveShelling],
     identity: FleetId,
@@ -1506,25 +1672,24 @@ fn entry_hold_blocks(
         if !distance.is_finite() || distance > ENTRY_HOLD_RADIUS_KM {
             return false;
         }
-        let approaching = match target_position {
-            Some(destination) => {
-                let to_city = [target.city[0] - position[0], target.city[1] - position[1]];
-                let to_destination = [destination[0] - position[0], destination[1] - position[1]];
-                let destination_length_sq =
-                    to_destination[0] * to_destination[0] + to_destination[1] * to_destination[1];
-                destination_length_sq > 1e-6
-                    && to_city[0] * to_destination[0] + to_city[1] * to_destination[1] > 0.0
-            }
+        let Some(destination) = target_position.filter(|dest| dest.iter().all(|v| v.is_finite()))
+        else {
             // If the move destination is unreadable, fail safe by keeping the hold.
-            None => true,
+            return true;
         };
-        approaching
+        let destination_distance =
+            (destination[0] - target.city[0]).hypot(destination[1] - target.city[1]);
+        if destination_distance.is_finite() && destination_distance <= ENTRY_HOLD_RADIUS_KM {
+            return true;
+        }
+        let closest = segment_point_distance(position, destination, target.city);
+        closest.is_finite() && closest + ENTRY_HOLD_APPROACH_MARGIN_KM < distance
     })
 }
 
 /// Runs immediately after `Escadra_RecalculateAggregateStats` for one fleet inside
 /// `UpdateStrategicFleet`, before the native movement update consumes `m_velocity`. This is the
-/// authoritative 2 km hold check: it runs on every native map tick even under time acceleration.
+/// authoritative 20 km entry-hold check: it runs on every native map tick even under time acceleration.
 ///
 /// # Safety
 /// Called by the installed call-site trampoline on the game thread with `RSI` = the fleet pointer.
@@ -1570,7 +1735,9 @@ unsafe extern "C" fn on_fleet_stats_recalculated(fleet: usize) {
                     ENTRY_HOLD_RADIUS_KM
                 );
             }
-            ((fleet + MAP_SPEED) as *mut f32).write_volatile(0.0);
+            if writable_span(fleet + MAP_SPEED, size_of::<f32>()) {
+                ((fleet + MAP_SPEED) as *mut f32).write_volatile(0.0);
+            }
         } else if holds.held.remove(&identity).is_some() {
             log::info!(
                 "CCU: resuming escadra {:#x}/{}: moving away or shelling ended",

@@ -31,6 +31,9 @@ const CONFIG_PATH: &str = settings_provider::SETTINGS_CONFIG_PATH;
 struct Config {
     enable: bool,
     easy_lanyard: bool,
+    tactical_battle_adjustments: bool,
+    #[serde(default = "default_shells_in_shop")]
+    shells_in_shop: serde_json::Value,
     starting_shells: u32,
     load_limit_1_180: u32,
     load_limit_2_180: u32,
@@ -53,14 +56,20 @@ impl Default for Config {
         Self {
             enable: true,
             easy_lanyard: false,
+            tactical_battle_adjustments: true,
+            shells_in_shop: default_shells_in_shop(),
             starting_shells: 500,
             load_limit_1_180: 125,
             load_limit_2_180: 250,
             load_limit_squall: 750,
-            shake: "standard".to_string(),
+            shake: "low".to_string(),
             combat_level_scaling: CombatLevelScaling::default(),
         }
     }
+}
+
+fn default_shells_in_shop() -> serde_json::Value {
+    serde_json::json!([100, 300])
 }
 
 impl Default for CombatLevelScaling {
@@ -102,19 +111,25 @@ unsafe fn install() -> Result<(), String> {
     }
 
     sound::configure_shelling(native_sound::verify());
+    if !config.tactical_battle_adjustments {
+        log::info!(
+            "CCU: tactical_battle_adjustments is false; combat map scaling, FCR guides and pre-aim square are disabled"
+        );
+    }
     level_scale::configure(
-        config.combat_level_scaling.enable,
+        config.tactical_battle_adjustments && config.combat_level_scaling.enable,
         config.combat_level_scaling.reference_radius,
         config.combat_level_scaling.min_scale,
         config.combat_level_scaling.max_scale,
     );
+    tactical_hud::set_tactical_battle_adjustments(config.tactical_battle_adjustments);
     shelling::set_easy_lanyard(config.easy_lanyard);
     if !map_overlay::set_shake_mode(&config.shake) {
         log::warn!(
-            "CCU: unknown shake mode '{}' in {CONFIG_PATH}, using standard",
+            "CCU: unknown shake mode '{}' in {CONFIG_PATH}, using low",
             config.shake
         );
-        map_overlay::set_shake_mode("standard");
+        map_overlay::set_shake_mode("low");
     }
     shelling::configure_load_limits(
         config.load_limit_1_180,
@@ -122,6 +137,7 @@ unsafe fn install() -> Result<(), String> {
         config.load_limit_squall,
     );
     hgbb_stock::configure_starting_shells(config.starting_shells);
+    hgbb_stock::configure_shells_in_shop(&config.shells_in_shop, CONFIG_PATH);
     hgbb_media::install_media();
     let mut session = patchy::PatchSession::new().map_err(|e| e.to_string())?;
     hgbb_stock::install(&mut session)?;
@@ -144,11 +160,20 @@ unsafe fn install() -> Result<(), String> {
 }
 
 unsafe extern "C" fn tick() {
-    map_overlay::tick();
-    shelling::tick();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        map_overlay::tick();
+        shelling::tick();
+    }))
+    .is_err()
+    {
+        log::error!("CCU: panic caught in GUI tick callback");
+    }
 }
 
 unsafe extern "C" fn click(_: usize, element: usize, button: usize, _: usize) -> bool {
-    let name = gui::cstr(element + gui::GUI_NAME);
-    shelling::on_click(&name, element, button) || map_overlay::on_click(&name, element, button)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let name = gui::cstr(element + gui::GUI_NAME);
+        shelling::on_click(&name, element, button) || map_overlay::on_click(&name, element, button)
+    }))
+    .unwrap_or(false)
 }

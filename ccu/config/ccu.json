@@ -1,6 +1,8 @@
 {
   "enable": true,
   "easy_lanyard": false,
+  "shells_in_shop": [100, 300],
+  "tactical_battle_adjustments": true,
   "combat_level_scaling": {
     "enable": true,
     "reference_radius": 50.0,

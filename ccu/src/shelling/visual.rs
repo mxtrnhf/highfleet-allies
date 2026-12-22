@@ -145,13 +145,28 @@ const SPEED_WARNING_FONT: &CStr = c"vcr_16";
 const SPEED_WARNING_COLOR: u32 = 0xffff_0000;
 /// Game yellow label tone (`0xFFE9D329`, the stock pre-combat yellow label) for `ВНЕ РАДИУСА`.
 const OUT_OF_RANGE_COLOR: u32 = 0xffe9_d329;
-/// `СЛИШКОМ БЫСТРО` in CP1251, rendered inside the target card's `EST.HIT` line.
-const SPEED_WARNING_TEXT: &[u8] = b"\xD1\xCB\xC8\xD8\xCA\xCE\xCC\x20\xC1\xDB\xD1\xD2\xD0\xCE";
-/// `ВНЕ РАДИУСА` ("out of range") in CP1251, rendered instead of the estimate when the target
-/// is beyond the 100 km envelope.
-const OUT_OF_RANGE_TEXT: &[u8] = b"\xC2\xCD\xC5\x20\xD0\xC0\xC4\xC8\xD3\xD1\xC0";
-/// `ОБСТРЕЛ ПРЕРВАН` ("shelling interrupted") in CP1251 with NUL terminator.
-const INTERRUPTED_WARNING_TEXT: &[u8] =
+/// Native `coreLanguage` global (`0x1403c0e1c`): 1 = Russian, 2 = English (read by
+/// `Localization_FindEntry` and written by the options language button in `GUI_ClickFunc` at
+/// `0x140131b0b`, matching the `native_sound` radio helper). Read live on each draw so an options
+/// language switch applies without restart; Russian is selected only for `1`, with English as
+/// the safe fallback for every other value.
+const CORE_LANGUAGE: usize = 0x1_403c_0e1c;
+const LANGUAGE_RUSSIAN: i32 = 1;
+
+/// Warning strings replacing the estimate on the target card's hit line. Cyrillic uses single-byte
+/// CP1251 glyph codes (`0xC0..0xFF`), never UTF-8: VCR bitmap fonts index glyphs by CP1251 byte and
+/// `Text_DrawRotatedLabel` (`0x14016eb40`) draws byte per byte. `render_text` NUL-terminates into
+/// its own stack buffer.
+const TOO_FAST_TEXT_EN: &[u8] = b"TOO FAST";
+/// `СЛИШКОМ БЫСТРО` in CP1251.
+const TOO_FAST_TEXT_RU: &[u8] = b"\xD1\xCB\xC8\xD8\xCA\xCE\xCC\x20\xC1\xDB\xD1\xD2\xD0\xCE";
+const OUT_OF_RANGE_TEXT_EN: &[u8] = b"OUT OF RANGE";
+/// `ВНЕ РАДИУСА` in CP1251.
+const OUT_OF_RANGE_TEXT_RU: &[u8] = b"\xC2\xCD\xC5\x20\xD0\xC0\xC4\xC8\xD3\xD1\xC0";
+/// Barrage-interrupted banner passed directly to `Text_DrawRotatedLabel`, so each variant is a
+/// static NUL-terminated byte slice (CP1251 `ОБСТРЕЛ ПРЕРВАН` / ASCII `BARRAGE INTERRUPTED`).
+const INTERRUPTED_WARNING_TEXT_EN: &[u8] = b"BARRAGE INTERRUPTED\0";
+const INTERRUPTED_WARNING_TEXT_RU: &[u8] =
     b"\xCE\xC1\xD1\xD2\xD0\xC5\xCB\x20\xCF\xD0\xC5\xD0\xC2\xC0\xCD\x00";
 /// Gap between the target card's top border and the centered vcr_16 warning above it.
 const SPEED_WARNING_GAP: f32 = 6.0;
@@ -174,11 +189,15 @@ const TARGET_CARD_PADDING_X: f32 = 10.0;
 const TARGET_CARD_PADDING_Y: f32 = 13.0;
 const TARGET_CARD_LINE_HEIGHT: f32 = 20.0;
 const TARGET_CARD_COLOR: u32 = 0xffff_ffff;
-/// `Media/Fnt/fonts.res` VCR face: the terminal/CRT look for the target card. ASCII glyphs
-/// cover both lines; render with left alignment at whole-pixel coordinates.
+/// `Media/Fnt/fonts.res` VCR face: the terminal/CRT look for the target card. Full-layout CP1251
+/// font (ASCII plus Cyrillic `0xC0..0xFF`); render with left alignment at whole-pixel coordinates.
 const TARGET_CARD_FONT: &CStr = c"vcr_14";
-const TARGET_CARD_HIT_PREFIX: &[u8] = b"EST.HIT:";
-const TARGET_CARD_CIV_PREFIX: &[u8] = b"CIV.DMG: ";
+const TARGET_CARD_HIT_PREFIX_EN: &[u8] = b"EST.HIT:";
+/// `В ЦЕЛЬ:` in CP1251.
+const TARGET_CARD_HIT_PREFIX_RU: &[u8] = b"\xC2\x20\xD6\xC5\xCB\xDC\x3A";
+const TARGET_CARD_CIV_LABEL_EN: &[u8] = b"CIV.DMG:";
+/// `УЩЕРБ:` in CP1251.
+const TARGET_CARD_CIV_LABEL_RU: &[u8] = b"\xD3\xD9\xC5\xD0\xC1\x3A";
 /// The sad-face animation from `Media/Tex/Midground2.res` (rect 4056,2545, 28x28,
 /// hotspot 14,14); `sign_angry` is the white terminal-style face shown as the damage icon.
 const TARGET_CARD_FACE: &CStr = c"sign_angry";
@@ -1171,12 +1190,17 @@ unsafe fn draw_interrupted_warning_text(center_x: f32, box_top: f32, elapsed: f3
     let y = (box_top - SPEED_WARNING_LINE_HEIGHT - SPEED_WARNING_GAP)
         .clamp(0.0, SCREEN_HEIGHT - SPEED_WARNING_LINE_HEIGHT)
         .round();
+    let interrupted_text = if is_russian_language() {
+        INTERRUPTED_WARNING_TEXT_RU
+    } else {
+        INTERRUPTED_WARNING_TEXT_EN
+    };
     render(
         font,
         x,
         y,
         2,
-        INTERRUPTED_WARNING_TEXT.as_ptr().cast(),
+        interrupted_text.as_ptr().cast(),
         std::ptr::null_mut(),
         std::ptr::null_mut(),
         0.0,
@@ -1439,6 +1463,38 @@ fn expected_hits_digits(tenths: u32, buffer: &mut [u8; 8]) -> &[u8] {
     &buffer[start..]
 }
 
+/// True when the active game language is Russian (`coreLanguage == 1`); English is the fallback.
+unsafe fn is_russian_language() -> bool {
+    read::<i32>(CORE_LANGUAGE) == LANGUAGE_RUSSIAN
+}
+
+fn target_card_hit_prefix(russian: bool) -> &'static [u8] {
+    if russian {
+        TARGET_CARD_HIT_PREFIX_RU
+    } else {
+        TARGET_CARD_HIT_PREFIX_EN
+    }
+}
+
+fn target_card_civ_label(russian: bool) -> &'static [u8] {
+    if russian {
+        TARGET_CARD_CIV_LABEL_RU
+    } else {
+        TARGET_CARD_CIV_LABEL_EN
+    }
+}
+
+/// Builds the full line-2 reveal prefix (the exact `CIV.DMG:` / `УЩЕРБ:` label plus one trailing
+/// space) in caller scratch space so the face row keeps its original space slot, pixel offset and
+/// typewriter/erase timing.
+fn target_card_civ_prefix(russian: bool, scratch: &mut [u8; 16]) -> &[u8] {
+    let label = target_card_civ_label(russian);
+    let len = label.len();
+    scratch[..len].copy_from_slice(label);
+    scratch[len] = b' ';
+    &scratch[..len + 1]
+}
+
 /// One random decode/erase glyph from the shared glyph alphabet for a slot and clock tick.
 fn decode_glyph(decode_slot: u64, index: usize) -> u8 {
     let mut mixed = decode_slot ^ (index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
@@ -1454,7 +1510,8 @@ fn decode_glyph(decode_slot: u64, index: usize) -> u8 {
 ///
 /// The card is only shown on the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` 1 and
 /// 2). It has no border box: text starts typing one cell at a time immediately, beginning with
-/// `EST.HIT:<decimal>`. The `CIV.DMG:` line and its every-full-1000-shells `Midground2`
+/// `EST.HIT:<decimal>` (or `В ЦЕЛЬ:<decimal>` in Russian). The `CIV.DMG:` (`УЩЕРБ:` in Russian)
+/// line and its every-full-1000-shells `Midground2`
 /// `sign_angry` upset faces (0-999 none, 1000-1999 one, ...) are rendered only while `faces` is
 /// `Some` (target in firing range and at least 1000 planned shells); their typewriter/decode
 /// animation starts when that condition first becomes true. Faces wrap five
@@ -1483,6 +1540,7 @@ fn advance_target_card_clock(
     now: Instant,
     selected_at: Instant,
     line1_len: usize,
+    civ_prefix_len: usize,
     show_civ_damage: bool,
     face_count: usize,
 ) -> Option<TargetCardFrame> {
@@ -1514,7 +1572,7 @@ fn advance_target_card_clock(
         let visible_chars = clock.civ_started_at.map_or(0, |start| {
             if clock.elapsed >= start {
                 (((clock.elapsed - start) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
-                    .min(TARGET_CARD_CIV_PREFIX.len())
+                    .min(civ_prefix_len)
             } else {
                 0
             }
@@ -1564,7 +1622,7 @@ fn advance_target_card_clock(
         }
     });
     let label_reveal_end = match civ_started_at {
-        Some(start) => start + TARGET_CARD_CIV_PREFIX.len() as f32 * TARGET_CARD_TYPE_INTERVAL,
+        Some(start) => start + civ_prefix_len as f32 * TARGET_CARD_TYPE_INTERVAL,
         None => erase_end.map_or(line1_end, |end| line1_end.max(end)),
     };
     let old_faces = clock.faces;
@@ -1708,6 +1766,7 @@ unsafe fn draw_target_card_line1(
     warning_visible: bool,
     reveal: usize,
     line1_len: usize,
+    hit_prefix: &[u8],
     digits: &[u8],
     estimate_retyped_at: Option<Instant>,
     style: StyleFontFn,
@@ -1728,24 +1787,12 @@ unsafe fn draw_target_card_line1(
         return;
     }
     let shown = reveal.min(line1_len);
-    if shown < TARGET_CARD_HIT_PREFIX.len() {
-        render_ascii(
-            font,
-            text_x,
-            line1_y,
-            &TARGET_CARD_HIT_PREFIX[..shown],
-            None,
-        );
+    if shown < hit_prefix.len() {
+        render_ascii(font, text_x, line1_y, &hit_prefix[..shown], None);
         return;
     }
     let mut prefix_width = 0.0f32;
-    render_ascii(
-        font,
-        text_x,
-        line1_y,
-        TARGET_CARD_HIT_PREFIX,
-        Some(&mut prefix_width),
-    );
+    render_ascii(font, text_x, line1_y, hit_prefix, Some(&mut prefix_width));
     let line1_complete = reveal >= line1_len;
     let digits_shown = if line1_complete {
         match estimate_retyped_at {
@@ -1762,7 +1809,7 @@ unsafe fn draw_target_card_line1(
             None => digits.len(),
         }
     } else {
-        (shown - TARGET_CARD_HIT_PREFIX.len()).min(digits.len())
+        (shown - hit_prefix.len()).min(digits.len())
     };
     if digits_shown > 0 {
         render_ascii(
@@ -1786,6 +1833,7 @@ unsafe fn draw_target_card_civ_damage(
     line1_y: f32,
     elapsed: f32,
     civ_started_at: f32,
+    civ_prefix: &[u8],
     face_starts: &[f32; TARGET_CARD_MAX_FACES],
     face_count: usize,
     face_rows: usize,
@@ -1795,29 +1843,17 @@ unsafe fn draw_target_card_civ_damage(
         return;
     }
     let reveal = (((elapsed - civ_started_at) / TARGET_CARD_TYPE_INTERVAL).floor() as usize + 1)
-        .min(TARGET_CARD_CIV_PREFIX.len());
+        .min(civ_prefix.len());
     if reveal == 0 {
         return;
     }
     let line2_y = line1_y + TARGET_CARD_LINE_HEIGHT;
-    if reveal < TARGET_CARD_CIV_PREFIX.len() {
-        render_ascii(
-            font,
-            text_x,
-            line2_y,
-            &TARGET_CARD_CIV_PREFIX[..reveal],
-            None,
-        );
+    if reveal < civ_prefix.len() {
+        render_ascii(font, text_x, line2_y, &civ_prefix[..reveal], None);
         return;
     }
     let mut prefix_width = 0.0f32;
-    render_ascii(
-        font,
-        text_x,
-        line2_y,
-        TARGET_CARD_CIV_PREFIX,
-        Some(&mut prefix_width),
-    );
+    render_ascii(font, text_x, line2_y, civ_prefix, Some(&mut prefix_width));
     let face_start_x = text_x + prefix_width;
     let face_start_y = line2_y + TARGET_CARD_FACE_CENTER_Y;
     for row in 0..face_rows {
@@ -1867,6 +1903,7 @@ unsafe fn draw_target_card_civ_erase(
     erase_started_at: f32,
     erasing_chars: usize,
     erasing_faces: usize,
+    civ_prefix: &[u8],
     face_rows: usize,
     decode_slot: u64,
 ) {
@@ -1874,7 +1911,7 @@ unsafe fn draw_target_card_civ_erase(
     if erase_elapsed < 0.0 {
         return;
     }
-    let characters = erasing_chars.min(TARGET_CARD_CIV_PREFIX.len());
+    let characters = erasing_chars.min(civ_prefix.len());
     let faces = erasing_faces.min(TARGET_CARD_MAX_FACES);
     let slots = characters + faces;
     if slots == 0 {
@@ -1884,7 +1921,7 @@ unsafe fn draw_target_card_civ_erase(
     let mut prefix_buffer = [0u8; 32];
     let mut prefix_shown = 0usize;
     let mut prefix_gone = false;
-    for (index, &byte) in TARGET_CARD_CIV_PREFIX.iter().enumerate().take(characters) {
+    for (index, &byte) in civ_prefix.iter().enumerate().take(characters) {
         let start = (slots - 1 - index) as f32 * TARGET_CARD_CIV_ERASE_STAGGER_SECONDS;
         let elapsed_for_slot = erase_elapsed - start;
         if elapsed_for_slot < 0.0 {
@@ -1971,16 +2008,26 @@ pub(super) unsafe fn draw_target_card(
         reset_warnings();
         return;
     }
+    let russian = is_russian_language();
+    let hit_prefix = target_card_hit_prefix(russian);
+    let mut civ_prefix_scratch = [0u8; 16];
+    let civ_prefix = target_card_civ_prefix(russian, &mut civ_prefix_scratch);
     let mut digits_buffer = [0u8; 8];
     let digits = expected_hits_digits(estimated_hits_tenths, &mut digits_buffer);
     let warning_text = match warning {
         CardWarning::None => None,
-        CardWarning::TooFast => Some(SPEED_WARNING_TEXT),
-        CardWarning::OutOfRange => Some(OUT_OF_RANGE_TEXT),
+        CardWarning::TooFast => Some(if russian {
+            TOO_FAST_TEXT_RU
+        } else {
+            TOO_FAST_TEXT_EN
+        }),
+        CardWarning::OutOfRange => Some(if russian {
+            OUT_OF_RANGE_TEXT_RU
+        } else {
+            OUT_OF_RANGE_TEXT_EN
+        }),
     };
-    let line1_len = warning_text.map_or(TARGET_CARD_HIT_PREFIX.len() + digits.len(), |bytes| {
-        bytes.len()
-    });
+    let line1_len = warning_text.map_or(hit_prefix.len() + digits.len(), |bytes| bytes.len());
     let (show_civ_damage, face_count) = match faces {
         Some(faces) => (
             true,
@@ -1991,9 +2038,14 @@ pub(super) unsafe fn draw_target_card(
         None => (false, 0),
     };
     let now = Instant::now();
-    let Some(frame) =
-        advance_target_card_clock(now, selected_at, line1_len, show_civ_damage, face_count)
-    else {
+    let Some(frame) = advance_target_card_clock(
+        now,
+        selected_at,
+        line1_len,
+        civ_prefix.len(),
+        show_civ_damage,
+        face_count,
+    ) else {
         return;
     };
     if !frame.elapsed.is_finite() || frame.elapsed < 0.0 {
@@ -2046,6 +2098,7 @@ pub(super) unsafe fn draw_target_card(
         warning_visible,
         layout.reveal,
         line1_len,
+        hit_prefix,
         digits,
         estimate_retyped_at,
         style,
@@ -2058,6 +2111,7 @@ pub(super) unsafe fn draw_target_card(
             line1_y,
             frame.elapsed,
             civ_started_at,
+            civ_prefix,
             &frame.face_starts,
             face_count,
             layout.face_rows,
@@ -2074,6 +2128,7 @@ pub(super) unsafe fn draw_target_card(
             erase_started_at,
             frame.civ_erasing_chars,
             frame.civ_erasing_faces,
+            civ_prefix,
             layout.face_rows,
             decode_slot,
         );

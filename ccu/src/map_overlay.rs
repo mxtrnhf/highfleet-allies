@@ -295,6 +295,17 @@ pub(crate) unsafe fn install(session: &mut PatchSession) -> Result<(), String> {
 
 /// The return-hook callback. Failures are logged once and never unwind into the game.
 unsafe extern "C" fn build_native_controls() {
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        build_native_controls_inner()
+    }))
+    .is_err()
+        && !BUILD_LOGGED.swap(true, Relaxed)
+    {
+        log::warn!("CCU: panic caught while building native map controls");
+    }
+}
+
+unsafe fn build_native_controls_inner() {
     match build_controls() {
         Ok(()) => {
             if !BUILD_LOGGED.swap(true, Relaxed) {
@@ -668,7 +679,14 @@ fn wrap_angle(angle: f32) -> f32 {
 /// # Safety
 /// Called by the trampoline on the input/game thread with the wheeled element in RDX and the wheel
 /// delta in XMM2. It must not unwind into the game.
-unsafe extern "C" fn on_wheel(_context: usize, element: usize, delta: f32) -> u64 {
+unsafe extern "C" fn on_wheel(context: usize, element: usize, delta: f32) -> u64 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_wheel_inner(context, element, delta)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe fn on_wheel_inner(_context: usize, element: usize, delta: f32) -> u64 {
     if element == 0 || !delta.is_finite() || delta == 0.0 {
         return 0;
     }
@@ -922,14 +940,17 @@ static NATIVE_FLEET_PANEL_SHAKE: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32:
 /// User-selected strength multiplier for the lanyard shockwave.
 static SHAKE_SCALE_BITS: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
-/// Sets the lanyard shockwave strength from the `shake` config choice. Returns `false` for an
-/// unknown value and leaves the current strength unchanged.
+/// Sets the lanyard shockwave strength from the `shake` config choice: `off` (0x), `low` (1x),
+/// `high` (3x) or `on` (10x). Backward-compatible config aliases map onto those choices:
+/// `noshake`/`no shake` -> `off`, `standard` -> `low`, `strong` -> `high` (3x), and the legacy
+/// 10x label -> `on`. Returns `false` for an unknown value and leaves the current strength
+/// unchanged.
 pub(crate) fn set_shake_mode(mode: &str) -> bool {
     let scale: f32 = match mode.trim().to_ascii_lowercase().as_str() {
-        "noshake" | "no shake" => 0.0,
-        "standard" => 1.0,
-        "strong" => 2.0,
-        "smack my bitch up" | "smack_my_bitch_up" => 10.0,
+        "off" | "noshake" | "no shake" => 0.0,
+        "low" | "standard" => 1.0,
+        "high" | "strong" => 3.0,
+        "on" | "smack my bitch up" | "smack_my_bitch_up" => 10.0,
         _ => return false,
     };
     SHAKE_SCALE_BITS.store(scale.to_bits(), Relaxed);
@@ -1253,9 +1274,13 @@ pub(crate) unsafe fn apply_panel_shake_at_render() {
     log_panel_diag("render");
 }
 
-/// Logs the live `MAPMODE_FLEET` panel and `CCU_BTN` transforms plus the shake inputs when any
-/// tracked value changes (throttled to ~60 Hz, with a 500 ms keepalive when idle).
+/// Debug-build diagnostic for the live `MAPMODE_FLEET` panel and `CCU_BTN` transforms plus shake
+/// inputs. Short-circuits before any memory reads or GUI scans in release builds, and logs at
+/// `debug` level when enabled in debug builds (throttled to ~60 Hz, 500 ms keepalive).
 unsafe fn log_panel_diag(context: &str) {
+    if !cfg!(debug_assertions) {
+        return;
+    }
     if rd::<u8>(CAMPAIGN_MAP).unwrap_or(0) == 0 {
         return;
     }
@@ -1407,7 +1432,7 @@ unsafe fn log_panel_diag(context: &str) {
     *last = Some((now, key));
     drop(last);
     let v = values;
-    log::info!(
+    log::debug!(
         "CCU diag {context}: target=({:.2},{:.2}) zoom={:.4} fast=({:.3},{:.3}) slow=({:.3},{:.3}) native_cached=({:.2},{:.2}) fleet_off=({:.2},{:.2}) inst_shake=({:.2},{:.2}) panel pos=({:.2},{:.2}) base=({:.2},{:.2}) screen=({:.2},{:.2}) world=({:.2},{:.2}) btn pos=({:.2},{:.2}) screen=({:.2},{:.2}) world=({:.2},{:.2}) flags panel[shake={} gui={} scal={}] btn[shake={} gui={} scal={}]",
         v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[23], v[24], v[25], v[26],
         v[9], v[10], v[11], v[12], v[13], v[14], v[15], v[16], v[17], v[18], v[19], v[20], v[21],

@@ -774,7 +774,6 @@ pub(super) unsafe fn airburst(point: Point, intensity: f32, cue: u32, depth: Dep
 }
 
 /// Reduce the opacity and brightness of the stock explosion particles created by one shelling
-/// impact. `opacity` is the per-impact scale in/// Reduce the opacity and brightness of the stock explosion particles created by one shelling
 /// impact. `opacity` is the per-impact scale in
 /// `SHELLING_FX_OPACITY_MIN..=SHELLING_FX_OPACITY_MAX`. The flash body's light power stays stock
 /// so the explosion does not dim the scene-wide light grid.
@@ -1047,24 +1046,40 @@ impl SkyEntry {
         }
     }
 
-    /// Draw a descending shell along the barrage's original straight-line approach.
+    /// Entry origin above the live viewport along the barrage's approach line, used for flights
+    /// that do not store their own scheduled origin.
+    pub(super) fn approach_origin(&self, target: Point, direction: f32) -> Point {
+        let [dx, dy] = approach_offset(direction);
+        let rise = (target[1] - self.above_top).max(-dy);
+        [target[0] + dx * (rise / -dy), target[1] - rise]
+    }
+
+    /// Draw a descending shell from `origin` to `target` along the barrage's approach line.
     ///
     /// # Safety
     /// The battle renderer still owns the projection captured by [`Self::capture`].
-    pub(super) unsafe fn tracer(&self, target: Point, direction: f32, fraction: f32, depth: Depth) {
+    pub(super) unsafe fn tracer(&self, origin: Point, target: Point, fraction: f32, depth: Depth) {
         let f = fraction.clamp(0.0, 1.0);
-        // Gentle ease-in so shells visibly accelerate into terminal impact.
-        let left = 1.0 - f * (0.75 + 0.25 * f);
-        let [dx, dy] = approach_offset(direction);
-        let rise = (target[1] - self.above_top).max(-dy);
-        let drift = dx * (rise / -dy);
-        let head = [target[0] + drift * left, target[1] - rise * left];
-        let length = drift.hypot(rise).max(1.0);
+        // Gentle ease-in so shells visibly accelerate into terminal impact. Keep this exact
+        // interpolation identical to `barrage_tick`'s CIWS aim point along origin -> target.
+        let progress = f * (0.75 + 0.25 * f);
+        let span = [target[0] - origin[0], target[1] - origin[1]];
+        if !span[0].is_finite() || !span[1].is_finite() || span[1] <= 0.0 {
+            return;
+        }
+        let head = [
+            origin[0] + span[0] * progress,
+            origin[1] + span[1] * progress,
+        ];
+        let length = span[0].hypot(span[1]).max(1.0);
         // Keep the glow a constant screen length; the projection shrinks world
         // lines with the zoom. Depth still stretches it a little.
         let world_length = TRACER_LENGTH_PX * depth.tracer_length() / self.zoom;
         let tail_scale = world_length / length;
-        let tail = [head[0] + drift * tail_scale, head[1] - rise * tail_scale];
+        let tail = [
+            head[0] - span[0] * tail_scale,
+            head[1] - span[1] * tail_scale,
+        ];
         let width = depth.tracer_width();
         let alpha = depth.tracer_alpha();
 

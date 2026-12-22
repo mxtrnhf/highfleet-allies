@@ -12,8 +12,19 @@ SETTINGS page.
 In any city supplies room, hover the painted BASE BLEED crate (Ammo Extended places
 the shelf panel there) and click it, choose the number of shells with the
 slider, then click **BUY**. Each shell costs **10 gold**. The first visit to a
-city stocks 12,500 shells; the city keeps the remainder across visits and saves,
-and the owned shells live in the profile item list. BASE BLEED carries calibre 250, so
+previously unstocked city stocks a uniformly random integer number of shells in
+the inclusive `shells_in_shop` range (default `100..=300` shells; both endpoints
+are possible), drawn once when the city is initially stocked. Change the
+top-level `"shells_in_shop": [min, max]` value in `ccu.json` to set that range
+(default `[100, 300]`; JSON-only, not on the MOD SETTINGS page). Valid values are
+two integers with `0 <= min <= max <= 2147483647` (`i32::MAX`, the native item
+count limit). A missing `shells_in_shop` uses `[100, 300]`; an invalid value (not
+a two-element integer array, negative, non-integer, `min > max`, or above
+`2147483647`) logs a warning and falls back to `[100, 300]`. The city keeps the
+remainder across visits and saves, a per-city name-keyed profile trigger marker
+prevents restocking after sell-out (cities already holding shells on an existing
+save keep their stock and get the marker), and the owned shells live in the
+profile item list. BASE BLEED carries calibre 250, so
 it never appears in tactical ammunition selectors or gun reserves.
 
 With ACES also installed, standalone Shipworks exposes **A.C.E. → SHELLING**.
@@ -43,9 +54,9 @@ fleet's map speed is at or above **100 km/h**, or no valid round plan exists,
 pulling does nothing at all—no firing, notice or retract—and releasing returns the handle normally. The rope's joints are drawn as short alternating segments and the chain reels
 back up under the panel when the selection is cancelled or the barrage starts. While the
 previewed fleet is at or above the limit while the selected target is within
-100 km, the target card's `EST.HIT` line turns into a blinking red
-`СЛИШКОМ БЫСТРО` in the card's `vcr_14` CP1251 font, even before firing. When
-the selected target is outside 100 km the card shows a steady yellow `ВНЕ РАДИУСА`
+100 km, the target card's hit-estimate line turns into a blinking red
+`TOO FAST` (English) or `СЛИШКОМ БЫСТРО` (Russian) in the card's `vcr_14` font, even before firing. When
+the selected target is outside 100 km the card shows a steady yellow `OUT OF RANGE` / `ВНЕ РАДИУСА`
 (`0xFFE9D329`) instead and the speed warning is not armed. Target and round selection still
 work while moving. The lanyard press and release are swallowed at `Input_PushEvent`
 (`0x140173910`) so they never start a map click or drag underneath. Pulling the
@@ -58,8 +69,11 @@ target city toward the view centre), native slow decay `source *= 0.95`,
 decaying random rumble burst at 18% scale. Panels receive the native smoothed
 `FAST_SHAKE` panel offset plus the directional slow shove (scaled by the
 per-panel native factor). The `shake` config key / `LANYARD SHAKE` MOD SETTING
-scales the lanyard fast-shake strength: `noshake` (0x), `standard` (1x), `strong`
-(2x), or `Smack my bitch up` (10x); the slow directional shove keeps its normal decay. Clicking the artillery button again leaves the
+scales the lanyard fast-shake strength: `off` (0x), `low` (1x, default), `high` (3x),
+or `on` (10x). Legacy values are still accepted from JSON: `noshake`/`no shake` map
+to `off`, `standard` to `low`, `strong` to `high` (3x), and the legacy 10x label to `on`;
+unknown values log a warning and fall back to `low` (1x). The slow directional shove
+keeps its normal decay. Clicking the artillery button again leaves the
 preview; during a barrage it interrupts shelling and leaves unlaunched rounds in stock.
 
 The working mounts determine the firing time using their rates, magazine
@@ -164,9 +178,12 @@ P_{\text{int}}(N_{\text{eff}}, B) = 0.40 \left(1 - e^{-N_{\text{eff}} / (3.0 + 0
 Each ballistic hit then takes an independent deterministic second-stage roll. Staged raids use
 the staged defenders' 37 mm counts; the post-raid whole-garrison calculated damage roll uses the
 whole garrison's counts so untargeted ships share the same umbrella math. Mounts are counted from
-both native gun groups, requiring a working body, 37 mm caliber (`PartStats.caliber == 5`, stock
-OID `MDL_CANNON_30_6`) and a clear vertical corridor above the mount (rejecting belly turrets under
-the hull). Intercepted rounds are purely visual in the tactical raid: a descending cosmetic tracer
+the live part list, requiring a working body and 37 mm caliber (`PartStats.caliber == 5`, or stock
+OID `MDL_CANNON_30_6`). Staged defenders also require a clear vertical corridor above the mount
+(rejecting belly turrets under the hull) and are loaded with 37 mm ammo only after passing that
+filter; unstaged campaign garrison ships (which keep map heading and lack verified scene bounds)
+are counted by working 37 mm mounts without world-space blocker rejection. Intercepted rounds are
+purely visual in the tactical raid: a descending cosmetic tracer
 ends at an airburst point `ship.y - half_height - 120..260 m` above the hull, 1-2 upward mounts fire
 short rapid CIWS tracer bursts toward it, and a small mid-air flak airburst plays with audio and no
 hull damage. Visual interceptions are capped at 48 proportionally; no live 37 mm projectiles are
@@ -402,8 +419,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   escadra's active barrage is held at **20 km** with its map speed forced to 0; the first
   hold in an approach triggers Pyotr's `city_under_bombardment` notice through `hf_events`
   (`Мы не можем отправить флот в город под обстрелом.`). Right-clicking a destination away
-  from the city releases the hold so the fleet spins up and leaves; selecting the shelled
-  city again re-arms it. When every barrage on that city ends, the held fleet's natural
+  from the city — or on a tangential fly-by segment outside the hold zone whose closest approach
+  never gets more than 0.5 km closer to the city than the fleet currently is — releases the hold so
+  the fleet spins up and leaves; ordering into the 20 km zone (or selecting the shelled city) keeps
+  or re-arms it. When every barrage on that city ends, the held fleet's natural
   map speed is restored so its existing move order resumes. An escadra that is itself
   shelling that city keeps its own 2 km close-range handoff.
 - When a barrage has launched **1000** rounds, CCU arms the `shelling_retaliation`
@@ -452,7 +471,7 @@ part counts and HP; a template can lose parts and still show 100% HP.
   Bursts of two to five big-far cannon reports with stock clipped transients
   follow every 6.8–7.8 seconds while the firing fleet is selected. CCU uses its
   own stock sound cues independently of the Allies `ally_sounds` setting.
-- The target tooltip card stays visible through an active barrage and through an interrupted barrage's landing tail. While interrupted, the red flashing `ОБСТРЕЛ ПРЕРВАН` warning is centered above that card in `vcr_16`. The `EST.HIT` line itself shows `СЛИШКОМ БЫСТРО` (blinking red, in `vcr_14`) when too fast in range, or `ВНЕ РАДИУСА` (steady yellow `0xFFE9D329`) outside 100 km; both replace the estimate and follow the card's normal type sequence. Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
+- The target tooltip card stays visible through an active barrage and through an interrupted barrage's landing tail. Card labels follow the live native `coreLanguage` global (`0x1403c0e1c`, read per frame: `1` = Russian, every other value falls back to English, so an options language switch applies immediately). Cyrillic strings are passed to the VCR fonts as single-byte CP1251 glyph codes (`0xC0..0xFF`), never UTF-8. While interrupted, the red flashing `BARRAGE INTERRUPTED` / `ОБСТРЕЛ ПРЕРВАН` warning (English / Russian) is centered above that card in `vcr_16` (static NUL-terminated ASCII / CP1251 slices) at the same anchor, blink cadence and linger timing. The hit-estimate line itself shows `TOO FAST` / `СЛИШКОМ БЫСТРО` (blinking red, in `vcr_14`) when too fast in range, or `OUT OF RANGE` / `ВНЕ РАДИУСА` (steady yellow `0xFFE9D329`) outside 100 km; both replace the estimate and follow the card's normal type sequence. Map visualization uses the native `Gfx_DrawWorldLine` primitive at the map
   renderer's stage-`0x3d` flush (`0x14030d620`), submitting into the pre-fisheye
   render target before the original flush. The `ShaderMapPostProcessing`
   `ps_fisheye` pass (`0x14030d68d`) then warps the range ring, targeting arrow,
@@ -480,7 +499,10 @@ part counts and HP; a template can lose parts and still show 100% HP.
   visible only at the two closest strategic-map zoom levels (`MAP_ZOOM_MODE` `1` and `2`). It
   has no border box: the text starts typing immediately on the first visible frame, one
   character cell every 55 ms in `vcr_14`, beginning with
-  `EST.HIT:<decimal>` (or the `СЛИШКОМ БЫСТРО` / `ВНЕ РАДИУСА` warning). The `CIV.DMG:` line
+  `EST.HIT:<decimal>` in English (exact prefix `EST.HIT:`) or `В ЦЕЛЬ:<decimal>` in Russian (exact
+  prefix `В ЦЕЛЬ:`), with digits right after the measured prefix width (or the
+  `TOO FAST`/`OUT OF RANGE` or `СЛИШКОМ БЫСТРО`/`ВНЕ РАДИУСА` warning). The `CIV.DMG:` (English)
+  / `УЩЕРБ:` (Russian) line
   and its upset faces stay hidden until the selected target is inside the 100 km firing range
   and at least 1000 shells are selected; once both are true, `CIV.DMG:` types in and the
   faces begin decoding. Every full 1000 planned shells adds one `Midground2` `sign_angry` upset
@@ -782,7 +804,7 @@ cities alone.
   and check that it appears.
 - Buy several shells with the slider. Check that each shell costs 10 gold, adds
   to the owned BASE BLEED count, and removes the same amount from the city's initial
-  12,500. Cancel should make no changes. After a save and reload, check both
+  stock (100-300 shells by default, per `shells_in_shop`). Cancel should make no changes. After a save and reload, check both
   counts and confirm BASE BLEED stays out of tactical selectors.
 - Left-click a city in preview mode and adjust the round count. The target card
   must have no border box and must start typing immediately on the first visible frame.
@@ -797,8 +819,11 @@ cities alone.
   further 1000 adds one, wrapping five per row. Reduce from 1000 to 990 and verify the
   `CIV.DMG:` row and face are replaced right-to-left by random decode glyphs before
   disappearing; raising back to 1000 cancels the erase and retypes the row. At 100+ km/h in
-  range the first line reads `СЛИШКОМ БЫСТРО`; at 100+ km the first line reads yellow
-  `ВНЕ РАДИУСА` with no speed warning.
+  range the first line reads `TOO FAST` (English) / `СЛИШКОМ БЫСТРО` (Russian); at 100+ km the first
+  line reads yellow `OUT OF RANGE` / `ВНЕ РАДИУСА` with no speed warning. With `coreLanguage` other
+  than `1`, English labels apply (`TOO FAST`, `OUT OF RANGE`, `EST.HIT:`, `CIV.DMG:`, and
+  `BARRAGE INTERRUPTED` when interrupted); with `coreLanguage == 1`, Russian labels apply
+  (`СЛИШКОМ БЫСТРО`, `ВНЕ РАДИУСА`, `В ЦЕЛЬ:`, `УЩЕРБ:`, and `ОБСТРЕЛ ПРЕРВАН`).
 - With an FCR fleet, turn the radar on, set ground mode, and pick a city inside
   the tracking range: the preview should show `| FCR` and roughly 50% more
   expected hits at 50 km (about 13.2 vs 8.7 per 100 rounds). Turn ground mode off

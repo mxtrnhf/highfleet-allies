@@ -1,5 +1,7 @@
 //! Tactical combat HUD additions drawn with the game's native text renderer.
 //!
+//! Gated as a whole by `tactical_battle_adjustments` in `ccu.json` (default true).
+//!
 //! Two features share the per-frame battle HUD seam already owned by CCU (the
 //! `combatEvents` call wrapper in `shelling/encounter.rs`, site `0x1403093fa`):
 //!
@@ -25,7 +27,10 @@ use std::{
     ffi::{c_char, CStr},
     fmt::Write as _,
     mem::{offset_of, size_of},
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering::Relaxed},
+        Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -1391,6 +1396,13 @@ unsafe fn draw_motion_icon(center: [f32; 2], direction: [f32; 2], color: u32) {
     );
 }
 
+static TACTICAL_BATTLE_ADJUSTMENTS: AtomicBool = AtomicBool::new(true);
+
+/// Sets whether CCU's tactical-battle HUD additions (`tactical_battle_adjustments`) draw.
+pub(crate) fn set_tactical_battle_adjustments(enabled: bool) {
+    TACTICAL_BATTLE_ADJUSTMENTS.store(enabled, Relaxed);
+}
+
 /// Draw per-frame tactical HUD additions. Call after native `combatEvents` on the
 /// battle render seam (the shared CCU callback at `0x1403093fa`).
 ///
@@ -1398,6 +1410,9 @@ unsafe fn draw_motion_icon(center: [f32; 2], direction: [f32; 2], color: u32) {
 /// Game thread, inside the native battle render pass. Reads live borrowed creature
 /// and part records through bounded walks and restores the shared HUD fonts.
 pub(crate) unsafe fn draw() {
+    if !TACTICAL_BATTLE_ADJUSTMENTS.load(Relaxed) {
+        return;
+    }
     if read::<u8>(IN_COMBAT) == 0
         || read::<u8>(HUD_ENABLED) == 0
         || read::<u8>(IN_CITY) != 0

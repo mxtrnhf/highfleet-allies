@@ -13,7 +13,7 @@ use hf_mod_support::settings::HfSettingsManifest;
 struct CcuSettings {
     #[setting(toggle, key = "easy_lanyard", label = "EASY LANYARD", default = false, probe = easy_lanyard, apply = apply_easy_lanyard)]
     easy_lanyard: (),
-    #[setting(choice, key = "shake", label = "LANYARD SHAKE", choices = "noshake;standard;strong;Smack my bitch up", default = "standard", probe = shake, apply = apply_shake)]
+    #[setting(choice, key = "shake", label = "LANYARD SHAKE", choices = "off;low;high;on", default = "low", probe = shake, apply = apply_shake)]
     shake: (),
 }
 

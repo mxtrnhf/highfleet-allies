@@ -344,7 +344,14 @@ fn handle_contains_stored(point: [f32; 2]) -> bool {
 
 /// `Input_PushEvent` detour. Swallows the left press that starts on the lanyard handle and its
 /// matching release, so the strategic map underneath never starts a drag or click.
-unsafe extern "C" fn on_push_event(_hge: usize, event_type: u32, key: u32, _flags: u32) -> u64 {
+unsafe extern "C" fn on_push_event(hge: usize, event_type: u32, key: u32, flags: u32) -> u64 {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_push_event_inner(hge, event_type, key, flags)
+    }))
+    .unwrap_or(0)
+}
+
+unsafe fn on_push_event_inner(_hge: usize, event_type: u32, key: u32, _flags: u32) -> u64 {
     if event_type == EVENT_BUTTON_UP && LEFT_BUTTON_KEYS.contains(&key) {
         if PRESS_OWNED.swap(false, Relaxed) {
             return 1;
