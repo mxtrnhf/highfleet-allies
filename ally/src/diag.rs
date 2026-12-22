@@ -341,43 +341,55 @@ unsafe fn report(kind: &str, info: *const EXCEPTION_POINTERS) {
     emit(&s, true);
 }
 
-const FATAL: [u32; 9] = [
+// Stack overflow (0xC000_00FD) and heap corruption (0xC000_0374) are deliberately excluded from
+// the first-chance VEH: report() allocates Strings and touches the log, which can deadlock on a
+// damaged heap or double-fault on an exhausted stack. They are left to `unhandled_filter`.
+const FATAL: [u32; 7] = [
     0xC000_0005, // access violation
     0xC000_0006, // in-page error
     0xC000_001D, // illegal instruction
     0xC000_0094, // integer divide by zero
     0xC000_0096, // privileged instruction
-    0xC000_00FD, // stack overflow
-    0xC000_0374, // heap corruption
     0xC000_0409, // fast fail
     0xC000_008C, // array bounds
 ];
 static VEH_SEEN: AtomicU32 = AtomicU32::new(0);
+/// Re-entrancy guard for the allocating first-chance VEH only; kept separate from `BUSY` so an
+/// in-flight (or faulting) VEH report never suppresses `unhandled_filter`'s crash dump.
+static VEH_BUSY: AtomicBool = AtomicBool::new(false);
 static BUSY: AtomicBool = AtomicBool::new(false);
 static PREVIOUS_FILTER: AtomicUsize = AtomicUsize::new(0);
 
 /// Sees every exception first. Reports the fatal kinds (the first few only: the game may catch some itself) and
 /// always lets the search go on (0 = EXCEPTION_CONTINUE_SEARCH).
 unsafe extern "system" fn vectored_handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+    if info.is_null() || (*info).ExceptionRecord.is_null() {
+        return 0;
+    }
     let code = (*(*info).ExceptionRecord).ExceptionCode as u32;
     if !FATAL.contains(&code)
         || VEH_SEEN.fetch_add(1, Ordering::Relaxed) >= 6
-        || BUSY.swap(true, Ordering::Relaxed)
+        || VEH_BUSY.swap(true, Ordering::Relaxed)
     {
         return 0;
     }
-    report("first chance, the game may still handle it", info);
-    BUSY.store(false, Ordering::Relaxed);
+    let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+        report("first chance, the game may still handle it", info)
+    }));
+    VEH_BUSY.store(false, Ordering::Relaxed);
     0
 }
 
 /// Nobody handled it: the process is going down. Report, dump (debug mode), then pass it on.
 unsafe extern "system" fn unhandled_filter(info: *const EXCEPTION_POINTERS) -> i32 {
-    if !BUSY.swap(true, Ordering::Relaxed) {
-        report("UNHANDLED, the game is dying", info);
-        if debug() {
-            write_dump(info);
-        }
+    if !info.is_null() && !(*info).ExceptionRecord.is_null() && !BUSY.swap(true, Ordering::Relaxed)
+    {
+        let _ = panic::catch_unwind(panic::AssertUnwindSafe(|| {
+            report("UNHANDLED, the game is dying", info);
+            if debug() {
+                write_dump(info);
+            }
+        }));
     }
     let previous = PREVIOUS_FILTER.load(Ordering::Relaxed);
     if previous != 0 {

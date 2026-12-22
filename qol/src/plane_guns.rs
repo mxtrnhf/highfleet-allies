@@ -145,6 +145,14 @@ unsafe extern "C" fn configure_plane_gun_and_override(
     let configure_plane_gun: ConfigurePlaneGunFn = std::mem::transmute(CONFIGURE_PLANE_GUN_ADDRESS);
     configure_plane_gun(aircraft_logic, ammo_name);
 
+    // Native gun configuration already ran; contain any override panic to this hook so a bad
+    // string or ammo table entry cannot unwind into the game's launch path.
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply_plane_gun_override(aircraft_logic, aircraft)
+    }));
+}
+
+unsafe fn apply_plane_gun_override(aircraft_logic: *mut AircraftLogic, aircraft: *const u8) {
     if aircraft_logic.is_null() || aircraft.is_null() {
         return;
     }

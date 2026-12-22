@@ -16,7 +16,12 @@
 //! `shell_in` is not handled here: the game already reads it when a round is
 //! loaded into a magazine, and rockets use that same path.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::{
+    ffi::c_void,
+    mem::{align_of, size_of},
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use highfleet::general::EscadraString;
 use patchy::{
@@ -74,10 +79,115 @@ const SOUND_ARGUMENT_SETUP: [u8; 4] = [0x41, 0x0f, 0xb6, 0xd4];
 static BUILD_NAME: AtomicUsize = AtomicUsize::new(0);
 /// Runtime address of the zoom-level global, resolved during installation.
 static ZOOM_LEVEL: AtomicUsize = AtomicUsize::new(0);
-/// `Ammo*` selected by the current `FireShell` rocket case.
+/// `Ammo*` selected by the current `FireShell` rocket case; consumed (cleared) by the next
+/// sound hook call so a later shot can never reuse a stale record from an earlier `CVec` layout.
 static CURRENT_AMMO: AtomicUsize = AtomicUsize::new(0);
 
 type BuildName = unsafe extern "C" fn(*const u8, u32, u32, *const u8) -> *mut u8;
+
+// Minimal kernel32 VirtualQuery declaration so page readability checks need no extra Cargo dep.
+#[repr(C)]
+struct MemoryBasicInformation {
+    base_address: *mut c_void,
+    allocation_base: *mut c_void,
+    allocation_protect: u32,
+    region_size: usize,
+    state: u32,
+    protect: u32,
+    kind: u32,
+}
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn VirtualQuery(
+        address: *const c_void,
+        buffer: *mut MemoryBasicInformation,
+        length: usize,
+    ) -> usize;
+}
+
+const _: () = {
+    assert!(size_of::<MemoryBasicInformation>() == 48);
+    assert!(std::mem::offset_of!(MemoryBasicInformation, region_size) == 0x18);
+    assert!(std::mem::offset_of!(MemoryBasicInformation, state) == 0x20);
+    assert!(std::mem::offset_of!(MemoryBasicInformation, protect) == 0x24);
+    assert!(size_of::<EscadraString>() == 0x20);
+};
+
+const MEM_COMMIT: u32 = 0x1000;
+const PAGE_NOACCESS: u32 = 0x01;
+const PAGE_GUARD: u32 = 0x100;
+const MAX_SOUND_NAME_LEN: usize = 128;
+
+fn readable_page(address: usize) -> bool {
+    if address < 0x1_0000 {
+        return false;
+    }
+    let mut info = MemoryBasicInformation {
+        base_address: std::ptr::null_mut(),
+        allocation_base: std::ptr::null_mut(),
+        allocation_protect: 0,
+        region_size: 0,
+        state: 0,
+        protect: 0,
+        kind: 0,
+    };
+    // SAFETY: `info` is a valid 48-byte stack buffer matching Win64 MEMORY_BASIC_INFORMATION.
+    let queried = unsafe {
+        VirtualQuery(
+            address as *const c_void,
+            &mut info,
+            size_of::<MemoryBasicInformation>(),
+        )
+    };
+    queried != 0
+        && info.state == MEM_COMMIT
+        && info.protect != 0
+        && info.protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+}
+
+fn readable_span(address: usize, bytes: usize) -> bool {
+    let Some(end) = address.checked_add(bytes) else {
+        return false;
+    };
+    let mut cursor = address;
+    while cursor < end {
+        if !readable_page(cursor) {
+            return false;
+        }
+        let next_page = (cursor / 4096 + 1) * 4096;
+        cursor = next_page;
+    }
+    true
+}
+
+/// Borrows the NUL-terminated `char*` of a borrowed `EscadraString` after checking its scalar
+/// header and backing byte span. Never forms a `&str` or copies/drops game-owned storage.
+///
+/// # Safety
+/// `field` must point to readable `EscadraString` header bytes belonging to a live object; the
+/// returned pointer is only valid for the current synchronous callback.
+unsafe fn sound_field_cstr(field: &EscadraString) -> Option<*const u8> {
+    let base = field as *const EscadraString as usize;
+    // MSVC std::string / highfleet-rs EscadraString layout: 16-byte union, u64 length, u64 capacity.
+    let length = usize::try_from(((base + 0x10) as *const u64).read()).ok()?;
+    let capacity = usize::try_from(((base + 0x18) as *const u64).read()).ok()?;
+    if length > capacity || length > MAX_SOUND_NAME_LEN {
+        return None;
+    }
+    let data = if capacity <= 15 {
+        base as *const u8
+    } else {
+        (base as *const *const u8).read()
+    };
+    if data.is_null() || !readable_span(data as usize, length + 1) {
+        return None;
+    }
+    if data.add(length).read() != 0 {
+        return None;
+    }
+    Some(data)
+}
 
 /// Picks the sound set for a rocket shot using the same split as cannon
 /// shells: player close, distant and enemy.
@@ -105,28 +215,56 @@ unsafe extern "C" fn record_ammo(ammo: *const u8) {
 
 /// Called in place of `Sound_BuildName` at the two rocket sound blocks.
 ///
+/// Consumes `CURRENT_AMMO` once and checks pointer alignment, `Ammo` span readability and
+/// string storage before borrowing; any panic falls back to the vanilla rocket sound set.
+///
 /// # Safety
 ///
-/// `base`/`infix` must be NUL-terminated strings and `CURRENT_AMMO` must refer
-/// to a live ammo record. `BUILD_NAME`/`ZOOM_LEVEL` must have been resolved by
-/// [`patch`].
+/// `base`/`infix` must be NUL-terminated strings and `BUILD_NAME`/`ZOOM_LEVEL` must have been
+/// resolved by [`patch`].
 unsafe extern "C" fn build_rocket_sound(
     base: *const u8,
     player: u32,
     _unused: u32,
     infix: *const u8,
 ) -> *mut u8 {
-    let build: BuildName = std::mem::transmute(BUILD_NAME.load(Ordering::Relaxed));
-
-    let ammo = CURRENT_AMMO.load(Ordering::Relaxed);
-    if ammo == 0 || base.is_null() || infix.is_null() {
-        return build(base, 1, VANILLA_ROCKET_VARIANTS, infix);
+    let build_addr = BUILD_NAME.load(Ordering::Relaxed);
+    if build_addr == 0 {
+        return std::ptr::null_mut();
     }
+    let build: BuildName = std::mem::transmute(build_addr);
 
-    let far = *(ZOOM_LEVEL.load(Ordering::Relaxed) as *const i32) > 3;
-    let ammo = &*(ammo as *const Ammo);
-    let (field, variants) = select(ammo, player != 0, far);
-    build(field.get_string().as_ptr(), 1, variants, infix)
+    // Consume once: a subsequent block without a fresh record_ammo gets the vanilla sound.
+    let ammo_addr = CURRENT_AMMO.swap(0, Ordering::Relaxed);
+
+    let selected = catch_unwind(AssertUnwindSafe(|| -> Option<(*const u8, u32)> {
+        if ammo_addr == 0
+            || base.is_null()
+            || infix.is_null()
+            || !ammo_addr.is_multiple_of(align_of::<Ammo>())
+            || !readable_span(ammo_addr, size_of::<Ammo>())
+        {
+            return None;
+        }
+
+        let zoom_addr = ZOOM_LEVEL.load(Ordering::Relaxed);
+        let far = zoom_addr != 0
+            && readable_span(zoom_addr, size_of::<i32>())
+            && (zoom_addr as *const i32).read_unaligned() > 3;
+
+        // SAFETY: alignment and readable Ammo span verified above; borrowed only inside this
+        // game-thread callback and never copied, retained or dropped.
+        let ammo = &*(ammo_addr as *const Ammo);
+        let (field, variants) = select(ammo, player != 0, far);
+        sound_field_cstr(field).map(|name| (name, variants))
+    }))
+    .ok()
+    .flatten();
+
+    match selected {
+        Some((name, variants)) => build(name, 1, variants, infix),
+        None => build(base, 1, VANILLA_ROCKET_VARIANTS, infix),
+    }
 }
 
 /// Records the ammo, then runs the displaced `MOVSS` before resuming.

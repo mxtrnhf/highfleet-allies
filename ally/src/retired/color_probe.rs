@@ -80,7 +80,9 @@ pub unsafe fn scan_names() {
             map.len()
         );
     }
-    *NAMES.lock().unwrap() = Some(map);
+    *NAMES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(map);
 }
 
 fn name_of(handle: usize) -> String {

@@ -75,18 +75,39 @@ pub(crate) unsafe fn discover_providers() -> Vec<ProviderInfo> {
         if pointer.is_null() {
             continue;
         }
-        let provider = &*pointer;
-        if provider.abi_version != ABI_VERSION
-            || provider.struct_size < std::mem::size_of::<ProviderV5>() as u32
-        {
-            log::warn!("MOD SETTINGS: incompatible provider at {address:#x}");
+        let base = pointer as usize;
+        let header_bytes = 2 * std::mem::size_of::<u32>();
+        // SAFETY: `pointer` comes from the provider's export. Read header scalars through raw
+        // unaligned reads only after checking the header span; never form `&ProviderV5` before
+        // `abi_version` and `struct_size` are validated.
+        if !hf_mod_support::memory::readable_span(base, header_bytes) {
+            log::warn!("MOD SETTINGS: provider header at {address:#x} is unreadable");
             continue;
         }
+        let abi_version = std::ptr::read_unaligned(base as *const u32);
+        let struct_size = std::ptr::read_unaligned((base + 4) as *const u32);
+        if abi_version != ABI_VERSION || struct_size < std::mem::size_of::<ProviderV5>() as u32 {
+            log::warn!(
+                "MOD SETTINGS: incompatible provider at {address:#x} (abi_version={abi_version}, struct_size={struct_size})"
+            );
+            continue;
+        }
+        if !hf_mod_support::memory::readable_span(base, std::mem::size_of::<ProviderV5>()) {
+            log::warn!("MOD SETTINGS: provider table at {address:#x} is not fully readable");
+            continue;
+        }
+        // SAFETY: full `ProviderV5` span is readable and layout-compatible for this ABI.
+        let provider = &*pointer;
         if provider.id.is_null() || provider.name.is_null() || provider.config_path.is_null() {
             continue;
         }
         if provider.entry_count > MAX_CONTROLS_PER_PROVIDER
-            || (provider.entry_count != 0 && provider.entries.is_null())
+            || (provider.entry_count != 0
+                && (provider.entries.is_null()
+                    || !hf_mod_support::memory::readable_span(
+                        provider.entries as usize,
+                        provider.entry_count * std::mem::size_of::<EntryV4>(),
+                    )))
         {
             log::warn!(
                 "MOD SETTINGS: provider at {address:#x} has invalid entry table ({} entries)",

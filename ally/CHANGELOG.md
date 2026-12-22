@@ -1,3 +1,9 @@
+## v1.7.2
+
+- Stop first-chance VEH logging on stack overflow (`0xC000_00FD`) and heap corruption (`0xC000_0374`), where allocating `String`s/logging can deadlock on the heap lock or double-fault; leave those codes to `unhandled_filter` and give VEH its own re-entrancy guard (`VEH_BUSY`) decoupled from `unhandled_filter`'s dump guard (`BUSY`). Add null checks on exception info pointers and `catch_unwind` boundaries around both handlers so neither can unwind or suppress crash dumps.
+- Wrap pre-combat GUI callbacks (`on_input_frame`, `on_click_pre`, `replace_selected_mask`) in `catch_unwind` and rebuild against the hardened `shared/gui_hooks.rs` dispatcher (`catch_unwind` in `on_input_frame`/`on_click`/`swap_mask` and null `previous` guard).
+- Replace the retired `color_probe` mutex `.lock().unwrap()` with poison-recovering `unwrap_or_else(PoisonError::into_inner)`.
+
 ## v1.7.1
 
 - Reuse the generated `SETTINGS_CONFIG_PATH`; rebuild against the hardened

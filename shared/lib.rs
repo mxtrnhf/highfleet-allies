@@ -11,6 +11,7 @@ pub mod panel_image;
 #[path = "patch_compat.rs"]
 pub mod patchy;
 pub mod settings;
+pub mod shelling;
 pub mod ship_health;
 pub mod standalone;
 pub mod time;

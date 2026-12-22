@@ -6,7 +6,8 @@ use std::{
     mem::size_of,
 };
 use windows_sys::Win32::System::Memory::{
-    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_GUARD, PAGE_NOACCESS,
+    VirtualQuery, MEMORY_BASIC_INFORMATION, MEM_COMMIT, PAGE_EXECUTE_READWRITE,
+    PAGE_EXECUTE_WRITECOPY, PAGE_GUARD, PAGE_NOACCESS, PAGE_READWRITE, PAGE_WRITECOPY,
 };
 
 pub const PAGE_SIZE: usize = 4096;
@@ -33,7 +34,8 @@ pub unsafe fn readable(addr: usize) -> bool {
 /// establish that the bytes belong to the expected live object, are valid for `T`, and are not
 /// written concurrently. A page query does not prove those conditions or hold the mapping open.
 pub unsafe fn rd<T: Copy>(addr: usize) -> Option<T> {
-    let end = addr.checked_add(std::mem::size_of::<T>())?;
+    const { assert!(size_of::<T>() > 0 && size_of::<T>() <= PAGE_SIZE) };
+    let end = addr.checked_add(size_of::<T>())?;
     let last = end - 1;
     if addr < 0x1_0000 || !readable(addr) {
         return None;
@@ -62,6 +64,52 @@ pub unsafe fn readable_span(address: usize, bytes: usize) -> bool {
     let mut cursor = address;
     while cursor < end {
         if !readable(cursor) {
+            return false;
+        }
+        let Some(next_page) = (cursor / PAGE_SIZE + 1).checked_mul(PAGE_SIZE) else {
+            return false;
+        };
+        cursor = next_page;
+    }
+    true
+}
+
+/// Whether one page is committed and writable (not execute/read-only, guarded, or `PAGE_NOACCESS`).
+///
+/// # Safety
+/// Same page-mapping caveat as [`readable`]: the query does not keep the mapping alive or prove
+/// object ownership.
+pub unsafe fn writable(addr: usize) -> bool {
+    let mut info: MEMORY_BASIC_INFORMATION = std::mem::zeroed();
+    if VirtualQuery(
+        addr as *const c_void,
+        &mut info,
+        std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+    ) == 0
+    {
+        return false;
+    }
+    const WRITABLE: u32 =
+        PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    info.State == MEM_COMMIT
+        && info.Protect & (PAGE_NOACCESS | PAGE_GUARD) == 0
+        && info.Protect & WRITABLE != 0
+}
+
+/// Check page writability of every page of a bounded native span.
+///
+/// # Safety
+/// Same lifetime/ownership contract as [`readable_span`]. Recheck immediately before writing.
+pub unsafe fn writable_span(address: usize, bytes: usize) -> bool {
+    if address < 0x1_0000 {
+        return false;
+    }
+    let Some(end) = address.checked_add(bytes) else {
+        return false;
+    };
+    let mut cursor = address;
+    while cursor < end {
+        if !writable(cursor) {
             return false;
         }
         let Some(next_page) = (cursor / PAGE_SIZE + 1).checked_mul(PAGE_SIZE) else {

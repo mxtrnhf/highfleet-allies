@@ -31,6 +31,11 @@ const _: () = {
 /// FireGun passes a live, aligned Body on the game thread; its links and
 /// sector storage remain stable for the duration of the callback.
 pub(super) unsafe extern "C" fn is_gun_blocked(gun: *const Body) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| is_gun_blocked_inner(gun)))
+        .unwrap_or(false)
+}
+
+unsafe fn is_gun_blocked_inner(gun: *const Body) -> bool {
     if gun.is_null() {
         return false;
     }

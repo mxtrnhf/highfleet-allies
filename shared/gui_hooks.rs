@@ -4,6 +4,7 @@
 
 use std::{
     mem::{size_of, size_of_val},
+    panic::{catch_unwind, AssertUnwindSafe},
     sync::{
         atomic::{AtomicBool, Ordering},
         OnceLock,
@@ -84,22 +85,35 @@ extern "C" fn available(role: usize) -> bool {
 }
 
 unsafe extern "C" fn register(role: usize, callbacks: *const Callbacks) -> bool {
-    // SAFETY: A v1 participant passes its initialized C table for this call.
-    CALLBACKS
-        .get(role)
-        .is_some_and(|slot| !callbacks.is_null() && slot.set(callbacks.read()).is_ok())
+    catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: A v1 participant passes its initialized C table for this call.
+        CALLBACKS
+            .get(role)
+            .is_some_and(|slot| !callbacks.is_null() && slot.set(callbacks.read()).is_ok())
+    }))
+    .unwrap_or(false)
 }
 
 unsafe extern "C" fn swap_mask(mask: u32, previous: *mut u32) -> bool {
-    let Some(swap) = CALLBACKS[ALLY]
-        .get()
-        .and_then(|callbacks| callbacks.swap_mask)
-    else {
-        return false;
-    };
-    // SAFETY: A v1 participant passes a writable u32 on its own stack.
-    previous.write(swap(mask));
-    true
+    catch_unwind(AssertUnwindSafe(|| {
+        if previous.is_null() {
+            return false;
+        }
+        let Some(swap) = CALLBACKS[ALLY]
+            .get()
+            .and_then(|callbacks| callbacks.swap_mask)
+        else {
+            return false;
+        };
+        let value = match catch_unwind(AssertUnwindSafe(|| swap(mask))) {
+            Ok(value) => value,
+            Err(_) => return false,
+        };
+        // SAFETY: `previous` is non-null; a v1 participant passes a writable u32 on its own stack.
+        previous.write(value);
+        true
+    }))
+    .unwrap_or(false)
 }
 
 pub fn replace_ally_mask(mask: u32) -> Option<u32> {
@@ -185,17 +199,30 @@ pub unsafe fn commit(
 }
 
 unsafe extern "C" fn on_input_frame() {
-    for callbacks in CALLBACKS.iter().filter_map(OnceLock::get) {
-        (callbacks.tick)();
-    }
+    // Participants' extern "C" callbacks also guard their own bodies so a panic cannot cross
+    // their ABI boundary before reaching this catch_unwind.
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        for callbacks in CALLBACKS.iter().filter_map(OnceLock::get) {
+            let _ = catch_unwind(AssertUnwindSafe(|| (callbacks.tick)()));
+        }
+    }));
 }
 
 unsafe extern "C" fn on_click(ctx: usize, gui: usize, button: usize, id: usize) -> bool {
-    gui != 0
-        && CALLBACKS
-            .iter()
-            .filter_map(OnceLock::get)
-            .any(|callbacks| (callbacks.click)(ctx, gui, button, id))
+    if gui == 0 {
+        return false;
+    }
+    catch_unwind(AssertUnwindSafe(|| {
+        for callbacks in CALLBACKS.iter().filter_map(OnceLock::get) {
+            if catch_unwind(AssertUnwindSafe(|| (callbacks.click)(ctx, gui, button, id)))
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+        false
+    }))
+    .unwrap_or(false)
 }
 
 unsafe fn install(session: &mut PatchSession) -> Result<(), String> {

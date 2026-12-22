@@ -31,10 +31,11 @@ static CURVE: OnceLock<SpeedCurve> = OnceLock::new();
 
 /// Called instead of `powf(TWR - 1, 0.5)`; both arguments arrive in `xmm0`/`xmm1`.
 unsafe extern "C" fn speed_curve(twr_minus_one: f32, _exponent: f32) -> f32 {
-    match CURVE.get() {
+    std::panic::catch_unwind(|| match CURVE.get() {
         Some(curve) => curve.speed_mps(twr_minus_one + 1.0) / 50.0,
         None => twr_minus_one.powf(0.5),
-    }
+    })
+    .unwrap_or_else(|_| twr_minus_one.powf(0.5))
 }
 
 /// Checks that the call site and the `50.0` constant are still what was analysed.

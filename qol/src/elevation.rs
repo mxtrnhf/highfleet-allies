@@ -242,18 +242,20 @@ pub unsafe fn start() {
 /// Runs once per editor frame, right after the game drew its own editor labels and before it
 /// flushes them. Handles the keys, then draws the readout into the same target.
 unsafe extern "C" fn native_tick() {
-    let Some(settings) = SETTINGS.get() else {
-        return;
-    };
-    let Some(state) = NATIVE_STATE.get() else {
-        return;
-    };
-    if let Ok(mut state) = state.lock() {
-        poll_keys(settings, &mut state);
-    }
-    if settings.hint == ElevationHint::Native {
-        draw_hint(settings);
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(settings) = SETTINGS.get() else {
+            return;
+        };
+        let Some(state) = NATIVE_STATE.get() else {
+            return;
+        };
+        if let Ok(mut state) = state.lock() {
+            poll_keys(settings, &mut state);
+        }
+        if settings.hint == ElevationHint::Native {
+            draw_hint(settings);
+        }
+    }));
 }
 
 /// Draws the readout with the game's own text code. Fonts are shared objects that every caller
@@ -579,6 +581,18 @@ unsafe fn draw_text(dc: HDC, text: &mut [u8], rect: &mut RECT, flags: u32) {
 }
 
 unsafe extern "system" fn overlay_proc(
+    window: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        overlay_proc_inner(window, message, wparam, lparam)
+    }))
+    .unwrap_or_else(|_| unsafe { DefWindowProcA(window, message, wparam, lparam) })
+}
+
+unsafe fn overlay_proc_inner(
     window: HWND,
     message: u32,
     wparam: WPARAM,

@@ -23,6 +23,33 @@ pub const NODE_CODE: usize =
 /// Owner node of a part (`Node::owner` target).
 pub const NODE_OWNER: usize = offset_of!(Node, owner) + offset_of!(Link, target);
 
+/// Mesh bounding-box width on `Body` (`Body_ComputeMeshBounds` `0x140054720` stores the part-local
+/// AABB centre at `+0x210/+0x214` and full width/height at `+0x218/+0x21c`; unrotated local extents).
+/// See `hf_notes/docs/findings/physics/ship-bodies-fixtures-and-breakup.md` (Part A §5) and
+/// `hf_notes/docs/findings/ai/ai-steering-and-avoidance.md` (Body `+0x20c` bounds note).
+pub const BODY_WIDTH: usize = 0x218;
+/// Mesh bounding-box height on `Body` (companion to [`BODY_WIDTH`], `Body_ComputeMeshBounds`
+/// `0x140054720`).
+pub const BODY_HEIGHT: usize = 0x21c;
+/// Part power fraction on `Body` (`FireGuns` `0x1400559e0` and `FireGun` `0x140032e60` require it
+/// nonzero; `hf_notes/docs/findings/combat/guns-aim-reload-fire.md` §fire gate).
+pub const BODY_WEAPON_POWER: usize = 0x818;
+/// Runtime loaded rounds on `Body` (`FireGun` `0x140032e60` requires `>= 1.0` and decrements it).
+pub const BODY_WEAPON_LOADED: usize = offset_of!(Body, weapon_ammo_loaded);
+/// Shot-rate cooldown seconds at `+0x86c` (`Part_Tick` counts down to 0; `FireGun` refuses while
+/// nonzero). Highfleet-rs models only the surrounding reload fields; see
+/// `hf_notes/docs/findings/combat/guns-aim-reload-fire.md` and `weapons-index.md`.
+pub const BODY_WEAPON_TIMER: usize = 0x86c;
+/// Non-player AI burst block timer at `+0x870` (`FireGun` refuses while `> 0.0`; `Part_Tick` runs
+/// the 3 s fire / 1.5 s pause cycle). See `hf_notes/docs/findings/combat/weapons-index.md`.
+pub const BODY_WEAPON_BLOCK: usize = 0x870;
+/// Burst/fire latch bytes at `+0x874` (`FireGun`/`Part_Tick`) and `+0x875` (AI group loop; cleared
+/// when `loaded` reaches 0). Two adjacent `u8` flags.
+pub const BODY_WEAPON_LATCH: usize = 0x874;
+/// `Escadra::m_target_pos` (`targetPos`) on a strategic-map fleet, in the same km map coordinates as
+/// `Escadra` position `+0x150` (`Escadra_ClearMapModeFields` `0x1400f9170` sets `targetPos = position`).
+pub const MAP_TARGET_POSITION: usize = 0x2d0;
+
 // Fail at compile time if an upstream layout changes our 1.163 contract.
 const _: () = {
     assert!(size_of::<Ammo>() == 0x188);
@@ -69,6 +96,18 @@ const _: () = {
     assert!(offset_of!(Body, velocity_x) == 0x130);
     assert!(offset_of!(Body, velocity_y) == 0x134);
     assert!(offset_of!(Body, weapon_ammo) == 0x850);
+    assert!(offset_of!(Body, weapon_ammo_amount) == 0x858);
+    assert!(BODY_WEAPON_LOADED == 0x860);
+    assert!(offset_of!(Body, weapon_reload_step_timer) == 0x864);
+    assert!(offset_of!(Body, weapon_reload_step_rounds) == 0x868);
+    assert!(BODY_WEAPON_TIMER == offset_of!(Body, weapon_reload_step_rounds) + size_of::<i32>());
+    assert!(BODY_WEAPON_BLOCK == BODY_WEAPON_TIMER + size_of::<f32>());
+    assert!(BODY_WEAPON_LATCH == BODY_WEAPON_BLOCK + size_of::<f32>());
+    assert!(BODY_WEAPON_LATCH + 2 <= size_of::<Body>());
+    assert!(BODY_WEAPON_POWER + size_of::<f32>() <= size_of::<Body>());
+    assert!(BODY_HEIGHT + size_of::<f32>() <= BODY_WEAPON_POWER);
+    assert!(offset_of!(PartStats, caliber) == 0x144);
+    assert!(offset_of!(PartStats, magazine_capacity) == 0x148);
     assert!(offset_of!(Ammo, fire_delay) == 0x17c);
     assert!(offset_of!(Ammo, salvo_size) == 0x180);
     assert!(offset_of!(Munition, name) == 0);

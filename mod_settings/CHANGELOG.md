@@ -1,3 +1,8 @@
+# 0.8.3
+
+- Validate provider manifests via raw `abi_version`/`struct_size` pointer reads before forming `&ProviderV5`: check header and full struct page readability (`readable_span`) and bounds-check the `entries` table span before borrowing entries.
+- Wrap MOD SETTINGS GUI callbacks (`tick`/`click`) in `catch_unwind` and rebuild against the hardened `shared/gui_hooks.rs` dispatcher (`catch_unwind` on `on_input_frame`/`on_click`/`swap_mask` and null `previous` guard).
+
 # 0.8.2
 
 - Word-wrap item-button text onto multiple lines (18-character budget per line) so long labels and enum choices stay inside the button instead of overflowing.

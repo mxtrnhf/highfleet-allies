@@ -45,24 +45,26 @@ fn check_key_pressed() -> bool {
 }
 
 unsafe extern "C" fn skip_title_on_input() {
-    // SAFETY: The verified 1.163 title block addresses this global; the hook runs
-    // on the same title thread as the original state clamp.
-    let state = unsafe { ptr::read_volatile(SCENE_STATE as *const i32) };
-    if state >= MENU_STATE {
-        return;
-    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: The verified 1.163 title block addresses this global; the hook runs
+        // on the same title thread as the original state clamp.
+        let state = unsafe { ptr::read_volatile(SCENE_STATE as *const i32) };
+        if state >= MENU_STATE {
+            return;
+        }
 
-    let started = *INTRO_STARTED.get_or_init(Instant::now);
-    let pressed = check_key_pressed();
+        let started = *INTRO_STARTED.get_or_init(Instant::now);
+        let pressed = check_key_pressed();
 
-    if started.elapsed() < SKIP_GRACE || !pressed {
-        return;
-    }
+        if started.elapsed() < SKIP_GRACE || !pressed {
+            return;
+        }
 
-    // SAFETY: This is the same title-thread global and value used by the
-    // verified native clamp.
-    unsafe { ptr::write_volatile(SCENE_STATE as *mut i32, MENU_STATE) };
-    log::info!("Intro skip pressed");
+        // SAFETY: This is the same title-thread global and value used by the
+        // verified native clamp.
+        unsafe { ptr::write_volatile(SCENE_STATE as *mut i32, MENU_STATE) };
+        log::info!("Intro skip pressed");
+    }));
 }
 
 pub unsafe fn prepare(session: &mut PatchSession) -> Result {

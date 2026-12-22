@@ -13,12 +13,16 @@
 //! We replace it with our own logic that multiplies the price by the configured
 //! multiplier before adding it to the player's cash.
 
-use std::arch::naked_asm;
+use std::{
+    arch::naked_asm,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use patchy::{PatchSession, Result, ReturnType};
 
-/// The sell price multiplier, written once at init before any patch callback fires.
-static mut SELL_MULTIPLIER: f32 = 1.0;
+/// The sell price multiplier bits, written once at init before any patch callback fires.
+static SELL_MULTIPLIER: AtomicU32 = AtomicU32::new(1.0f32.to_bits());
 
 /// The byte offset of `cash` within the Profile struct (version-dependent).
 #[cfg(feature = "1_151")]
@@ -49,7 +53,7 @@ pub unsafe fn patch_sell_multiplier(session: &mut PatchSession, multiplier: f32)
         return Ok(());
     }
 
-    SELL_MULTIPLIER = multiplier;
+    SELL_MULTIPLIER.store(multiplier.to_bits(), Ordering::Relaxed);
 
     session.patch_call(
         PATCH_ADDRESS,
@@ -104,8 +108,16 @@ unsafe extern "C" fn trampoline() {
 /// Receives the profile pointer and price directly as function arguments
 /// (forwarded from the trampoline via RCX and EDX).
 unsafe extern "C" fn apply_sell_multiplier(profile_ptr: *mut u8, price: i32) {
-    let cash_ptr = profile_ptr.add(CASH_OFFSET) as *mut i32;
-    let adjusted_price = (price as f32 * SELL_MULTIPLIER) as i32;
-    let new_cash = cash_ptr.read() + adjusted_price;
-    cash_ptr.write(new_cash);
+    if profile_ptr.is_null() {
+        return;
+    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let multiplier = f32::from_bits(SELL_MULTIPLIER.load(Ordering::Relaxed));
+        let adjusted_price = (price as f32 * multiplier) as i32;
+        // SAFETY: trampoline forwards the live Profile pointer from Get_Profile(); cash is a
+        // native i32 at CASH_OFFSET. wrapping_add matches the native 32-bit ADD semantics.
+        let cash_ptr = profile_ptr.add(CASH_OFFSET) as *mut i32;
+        let new_cash = cash_ptr.read_unaligned().wrapping_add(adjusted_price);
+        cash_ptr.write_unaligned(new_cash);
+    }));
 }

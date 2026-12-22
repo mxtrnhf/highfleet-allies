@@ -118,18 +118,27 @@ fn covered_patch() -> [u8; 17] {
 }
 
 unsafe extern "C" fn note_shooter(shooter: usize) {
-    // SAFETY: byte-validated entry site supplies the live native shooter on the
-    // game thread. GetStats borrows the definition indexed by the scalar field;
-    // it range-checks the index and returns null when no definition exists.
-    let is_kaz = read::<i32>(shooter + BODY_PART_INDEX).is_some_and(|index| {
-        let get_stats: unsafe extern "C" fn(i32) -> usize = std::mem::transmute(GET_STATS);
-        let stats = get_stats(index);
-        stats != 0 && read::<u32>(stats + STATS_CATEGORY) == Some(KAZ_CATEGORY)
-    });
-    SHOOTER_IS_KAZ.store(is_kaz, Ordering::Relaxed);
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // SAFETY: byte-validated entry site supplies the live native shooter on the
+        // game thread. GetStats borrows the definition indexed by the scalar field;
+        // it range-checks the index and returns null when no definition exists.
+        let is_kaz = read::<i32>(shooter + BODY_PART_INDEX).is_some_and(|index| {
+            let get_stats: unsafe extern "C" fn(i32) -> usize = std::mem::transmute(GET_STATS);
+            let stats = get_stats(index);
+            stats != 0 && read::<u32>(stats + STATS_CATEGORY) == Some(KAZ_CATEGORY)
+        });
+        SHOOTER_IS_KAZ.store(is_kaz, Ordering::Relaxed);
+    }));
 }
 
 unsafe extern "C" fn skip_candidate(candidate: usize) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        skip_candidate_inner(candidate)
+    }))
+    .unwrap_or(false)
+}
+
+unsafe fn skip_candidate_inner(candidate: usize) -> bool {
     if !SHOOTER_IS_KAZ.load(Ordering::Relaxed) {
         return false;
     }

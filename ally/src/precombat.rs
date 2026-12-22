@@ -165,7 +165,10 @@ pub(super) fn selected_mask() -> u32 {
 
 /// Exchange the campaign choice mask for an ACES test battle.
 pub(crate) extern "C" fn replace_selected_mask(mask: u32) -> u32 {
-    SLOT_MASK.swap(mask, Ordering::Relaxed)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        SLOT_MASK.swap(mask, Ordering::Relaxed)
+    }))
+    .unwrap_or(0)
 }
 
 /// Consumes the "entered through the pre-combat screen" flag for the next battle.
@@ -1627,8 +1630,14 @@ const MARKER_COLOR: u32 = 0xffe0_e0db;
 const LABEL_COLOR: u32 = 0xffe9_d329;
 
 pub(crate) unsafe extern "C" fn on_input_frame() {
-    let _hook = diag::scope("on_input_frame");
-    tick(0);
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _hook = diag::scope("on_input_frame");
+        tick(0);
+    }))
+    .is_err()
+    {
+        log::error!("hf_ally: panic caught in pre-combat input frame hook");
+    }
 }
 
 /// Switches off every listed `PLANE_ARM_n` element whose number is not in `keep` (a stale one from an earlier card order).
@@ -1746,11 +1755,18 @@ fn accept_click(last_click_ms: &AtomicU64, now: u64) -> bool {
 
 /// Called at the entry of ClickFunc (RCX ctx, RDX gui, R8 button, R9 id); true = the click was ours, skip the game.
 pub(crate) unsafe extern "C" fn on_click_pre(
-    _ctx: usize,
+    ctx: usize,
     gui: usize,
     button: usize,
-    _id: usize,
+    id: usize,
 ) -> bool {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        on_click_pre_inner(ctx, gui, button, id)
+    }))
+    .unwrap_or(false)
+}
+
+unsafe fn on_click_pre_inner(_ctx: usize, gui: usize, button: usize, _id: usize) -> bool {
     let _hook = diag::scope("on_click_pre");
     if gui == 0 {
         return false;

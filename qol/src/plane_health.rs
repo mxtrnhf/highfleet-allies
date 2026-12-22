@@ -97,6 +97,12 @@ unsafe extern "C" fn apply_plane_health_bridge() {
 }
 
 unsafe extern "C" fn apply_plane_health(aircraft: *mut Body) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        apply_plane_health_inner(aircraft)
+    }));
+}
+
+unsafe fn apply_plane_health_inner(aircraft: *mut Body) {
     if aircraft.is_null() {
         return;
     }

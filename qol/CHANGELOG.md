@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.5
+
+- Arcade zoom hook: fix off-by-one out-of-bounds panic when the zoom index equals `ZOOM_LEVELS.len()` (now bounds-checked `.get()` with `1.0` fallback), read the arcade flag byte as `u8 != 0` instead of dereferencing a Rust `bool` (UB on non-0/1 bytes), wrap both zoom callbacks in `catch_unwind`, and replace `static mut` zoom globals with `AtomicU32` / `OnceLock`.
+- Replace `static mut` globals in `parts` (`CUSTOM_PARTS` -> `OnceLock<Vec<CustomPart>>`) and `sell_multiplier` (`SELL_MULTIPLIER` -> `AtomicU32` bits) to remove static-mut aliasing hazards.
+- Add `catch_unwind` panic boundaries (with safe native-equivalent fallbacks and null guards on pointer helpers) to QoL's Rust hook callbacks: zoom, custom shop part injection, sell multiplier, refuel rate, speed curve, sector blocking, intro skip, elevation native tick and overlay window proc, KAZ/truss elevation rules, plane health and plane gun overrides (native gun configuration always runs first).
+
 ## 0.2.4
 
 - Use patchy's built-in source validation and `ProcessModule` for the pre-fire

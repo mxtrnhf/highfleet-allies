@@ -214,3 +214,9 @@ The three fields are optional additions to an ammo record:
 ## Limitations
 
 The custom shop grid is **not implemented for 1.151** yet. Added finite ammo variations in that version still cannot be purchased through the vanilla shop display.
+
+## Allies build history
+
+### 3.0.1-allies.5
+
+- Harden the rocket firing sound hook: consume `CURRENT_AMMO` via `swap(0)` so a shot can never reuse a stale `Ammo*` across calls or `CVec` regrowth, check alignment and page readability (`VirtualQuery`) of the `Ammo` span and string backing bytes (and NUL termination) before borrowing, read the sound string without `get_string()`'s UTF-8 unwrap, and contain Rust panics in `catch_unwind` with a single vanilla rocket sound fallback outside the guard.

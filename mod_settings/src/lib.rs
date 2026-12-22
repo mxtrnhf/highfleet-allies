@@ -71,10 +71,15 @@ unsafe fn install() -> Result<(), String> {
 }
 
 unsafe extern "C" fn tick() {
-    page::tick();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(page::tick)).is_err() {
+        log::error!("MOD SETTINGS: panic caught in GUI tick callback");
+    }
 }
 
 unsafe extern "C" fn click(_: usize, element: usize, button: usize, _: usize) -> bool {
-    let name = gui::cstr(element + gui::GUI_NAME);
-    page::on_click(&name, button)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let name = gui::cstr(element + gui::GUI_NAME);
+        page::on_click(&name, button)
+    }))
+    .unwrap_or(false)
 }

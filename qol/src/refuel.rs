@@ -43,15 +43,15 @@ fn rate(slot: &AtomicU32) -> f32 {
 }
 
 unsafe extern "C" fn player_station_hook(dt: f32) -> f32 {
-    dt * rate(&PLAYER_STATION_RATE)
+    std::panic::catch_unwind(|| dt * rate(&PLAYER_STATION_RATE)).unwrap_or(dt)
 }
 
 unsafe extern "C" fn player_other_hook(dt: f32) -> f32 {
-    dt * rate(&PLAYER_OTHER_RATE)
+    std::panic::catch_unwind(|| dt * rate(&PLAYER_OTHER_RATE)).unwrap_or(dt)
 }
 
 unsafe extern "C" fn ai_hook(dt: f32) -> f32 {
-    dt * rate(&AI_RATE)
+    std::panic::catch_unwind(|| dt * rate(&AI_RATE)).unwrap_or(dt)
 }
 
 const SITES: [RateSite; 3] = [

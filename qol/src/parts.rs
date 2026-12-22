@@ -6,7 +6,12 @@
 //! Each part has a configurable probability of appearing and a random count in
 //! `[min_parts, max_parts]`, rolled when a city's shop is first generated.
 
-use std::{collections::HashMap, ffi::CString};
+use std::{
+    collections::HashMap,
+    ffi::CString,
+    panic::{catch_unwind, AssertUnwindSafe},
+    sync::OnceLock,
+};
 
 use patchy::{PatchSession, Result, ReturnType};
 
@@ -28,7 +33,8 @@ struct CustomPart {
 }
 
 /// The list of custom parts (with config) to inject into weapon shops.
-static mut CUSTOM_PARTS: Vec<CustomPart> = Vec::new();
+/// Set once during init before the patch is committed, then read-only from hooks.
+static CUSTOM_PARTS: OnceLock<Vec<CustomPart>> = OnceLock::new();
 
 // DefinePart function address
 // Body * __fastcall DefinePart(Body * allPartLibrary, char * moid, Node * categoryLibrary, int count)
@@ -155,8 +161,10 @@ pub unsafe fn patch_custom_parts(
     // Seed the RNG once at init time.
     rng::seed();
 
-    // SAFETY: We only write to CUSTOM_PARTS once during init, before any reads occur.
-    CUSTOM_PARTS = custom_parts;
+    if CUSTOM_PARTS.set(custom_parts).is_err() {
+        log::warn!("Custom parts were already configured; keeping the first list.");
+        return Ok(());
+    }
 
     // Replay the complete overwritten instruction before injecting the additional parts.
     session.patch_call(
@@ -211,6 +219,12 @@ unsafe fn get_category_node() -> *const u8 {
 /// passes the first four integer/pointer arguments in RCX, RDX, R8, R9,
 /// which is exactly what `extern "C"` produces on this target.
 unsafe extern "C" fn inject_custom_parts() {
+    if let Err(error) = catch_unwind(AssertUnwindSafe(|| unsafe { inject_custom_parts_inner() })) {
+        log::error!("Custom parts: panic in shop injection hook contained: {error:?}");
+    }
+}
+
+unsafe fn inject_custom_parts_inner() {
     // Function pointer type matching DefinePart's signature on x64 Windows.
     // extern "C" on x86_64-pc-windows-msvc uses the Microsoft x64 ABI (RCX, RDX, R8, R9).
     type DefinePartFn = unsafe extern "C" fn(
@@ -219,6 +233,10 @@ unsafe extern "C" fn inject_custom_parts() {
         category_library: *const u8,
         count: i32,
     ) -> *const u8;
+
+    let Some(parts) = CUSTOM_PARTS.get() else {
+        return;
+    };
 
     let define_part: DefinePartFn = std::mem::transmute(DEFINE_PART_FN as *const ());
 
@@ -235,10 +253,7 @@ unsafe extern "C" fn inject_custom_parts() {
     // Read the current city type (re-read every call since the pointer may change).
     let city_type = read_city_type();
 
-    // SAFETY: CUSTOM_PARTS is only written to once during init before this callback
-    // can ever fire. After that it is effectively read-only.
-    let parts_ptr = std::ptr::addr_of!(CUSTOM_PARTS);
-    for part in (*parts_ptr).iter() {
+    for part in parts {
         // If the part has a city_types filter, skip it when the current city doesn't match.
         if !part.city_types.is_empty() {
             match city_type {
