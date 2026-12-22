@@ -12,6 +12,10 @@ use std::{
     },
 };
 
+use hf_mod_support::shelling::{
+    ShellingApi as Api, ShellingPreview as Preview, SHELLING_ABI_VERSION,
+};
+
 use crate::{
     memory::{self, vector_span},
     native::read,
@@ -71,45 +75,15 @@ const PANEL_CONTROLS: [&CStr; 9] = [
 static PANEL_GUIS: [AtomicUsize; PANEL_CONTROLS.len()] =
     [const { AtomicUsize::new(0) }; PANEL_CONTROLS.len()];
 
-#[repr(C)]
-struct Preview {
-    status: u8,
-    reserved: [u8; 3],
-    distance_km: f32,
-    range_km: f32,
-    first_impact_minutes: f32,
-    expected_hits: f64,
-    any_hit_percent: f64,
-}
+// `Api`/`Preview` are the shared `hf_ccu_shelling_v2` types from `hf_mod_support::shelling`.
 
-impl Preview {
-    const EMPTY: Self = Self {
-        status: 0,
-        reserved: [0; 3],
-        distance_km: 0.0,
-        range_km: 0.0,
-        first_impact_minutes: 0.0,
-        expected_hits: 0.0,
-        any_hit_percent: 0.0,
-    };
-}
-
-type PreviewFn = unsafe extern "C" fn(f32, u32, *mut Preview) -> u8;
-type StartFn = unsafe extern "C" fn(*const usize, usize, u32, f32, u64, f32, f32) -> u8;
-
-#[repr(C)]
-struct Api {
-    preview: PreviewFn,
-    start: StartFn,
-}
-
-static API: Mutex<Option<&'static Api>> = Mutex::new(None);
+static API: Mutex<Option<Api>> = Mutex::new(None);
 static PROBED: AtomicBool = AtomicBool::new(false);
 static LAST_PROBE_MS: AtomicU64 = AtomicU64::new(0);
 
 /// Resolve CCU's versioned API lazily. A failed first probe is retried until the
 /// export appears, then the result (including a disabled CCU) is cached.
-fn api() -> Option<&'static Api> {
+fn api() -> Option<Api> {
     if let Ok(slot) = API.try_lock() {
         if let Some(api) = *slot {
             return Some(api);
@@ -123,11 +97,39 @@ fn api() -> Option<&'static Api> {
         return None;
     }
     LAST_PROBE_MS.store(now, Ordering::Relaxed);
-    let address = unsafe { standalone::find_export(c"hf_ccu_shelling_v1") }?;
+    // SAFETY: called on the game thread during Shipworks input/tick, after Modloader init.
+    let address = unsafe { standalone::find_export(c"hf_ccu_shelling_v2") }?;
     PROBED.store(true, Ordering::Relaxed);
     // SAFETY: only CCU exports this name, and Modloader keeps participant DLLs loaded.
     let get: extern "C" fn() -> *const Api = unsafe { std::mem::transmute(address) };
-    let api = unsafe { get().as_ref() }?;
+    let pointer = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| get())) {
+        Ok(pointer) if !pointer.is_null() => pointer,
+        _ => {
+            log::warn!("ACES: CCU hf_ccu_shelling_v2 returned null or panicked");
+            return None;
+        }
+    };
+    let base = pointer as usize;
+    // Validate the 8-byte header via raw scalar reads before forming any reference or reading
+    // function pointers, so an incompatible CCU table is never called.
+    if !unsafe { memory::readable_span(base, 2 * std::mem::size_of::<u32>()) } {
+        log::warn!("ACES: CCU shelling API header at {base:#x} is unreadable");
+        return None;
+    }
+    let abi_version = unsafe { (base as *const u32).read_unaligned() };
+    let struct_size = unsafe { ((base + 4) as *const u32).read_unaligned() };
+    if abi_version != SHELLING_ABI_VERSION
+        || struct_size < std::mem::size_of::<Api>() as u32
+        || !unsafe { memory::readable_span(base, std::mem::size_of::<Api>()) }
+    {
+        log::warn!(
+            "ACES: incompatible CCU shelling API at {base:#x} (abi_version={abi_version}, struct_size={struct_size})"
+        );
+        return None;
+    }
+    // SAFETY: full table span verified readable and layout-compatible; copy the plain Copy
+    // function-pointer table by value rather than borrowing it for 'static.
+    let api = unsafe { *pointer };
     if let Ok(mut slot) = API.lock() {
         *slot = Some(api);
     }

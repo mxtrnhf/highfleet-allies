@@ -674,7 +674,7 @@ pub(crate) unsafe fn tick() {
         &ACE_GUI,
         &scan.elements,
         template,
-        c"A.C.E.",
+        c"CUSTOM",
         button([ace_x, y]),
         BUTTON_STYLE,
     );

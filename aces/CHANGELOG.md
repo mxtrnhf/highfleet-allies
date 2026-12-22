@@ -1,3 +1,12 @@
+# 0.6.3
+
+- Rename the visible Shipworks toolbar mode button label from `A.C.E.` to `CUSTOM` (the menu opened by the `SW_ACE` toggle). Only user-facing button text changes: internal control names (`SW_ACE`), click handling, behavior, config keys, logs, exports and docs referring to the ACES mod are unchanged. The button keeps its existing width and position (`CUSTOM` is the same 6-character length as `A.C.E.`).
+
+# 0.6.2
+
+- Consume CCU's shared headered `hf_ccu_shelling_v2` table from `hf_mod_support::shelling` (`ShellingApi`/`ShellingPreview` with `abi_version`/`struct_size` and layout assertions): validate header readability, `abi_version`, `struct_size` and full table readability via raw scalar reads before reading any function pointer, copy the table by value, and initialize `ShellingPreview` header fields so CCU validates them before writing. Requires CCU v0.5.62+ for Shipworks shelling (older CCU is cleanly refused rather than misread).
+- Wrap ACES GUI dispatcher callbacks (`tick`/`click`) in `catch_unwind` with safe `()`/`false` fallbacks; `shared/gui_hooks.rs` now also guards `on_input_frame`/`on_click`/`swap_mask` (including null `previous` check) so a panicking participant callback cannot unwind into ClickFunc or SomethingInputTask.
+
 # 0.6.1
 
 - Reuse the generated `SETTINGS_CONFIG_PATH`; rebuild against the hardened

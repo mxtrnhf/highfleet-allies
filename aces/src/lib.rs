@@ -79,10 +79,15 @@ unsafe fn install() -> Result<(), String> {
 }
 
 unsafe extern "C" fn tick() {
-    shipworks::tick();
+    if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| shipworks::tick())).is_err() {
+        log::error!("ACES: panic caught in GUI tick callback");
+    }
 }
 
 unsafe extern "C" fn click(_: usize, element: usize, button: usize, _: usize) -> bool {
-    let name = gui::cstr(element + gui::GUI_NAME);
-    shipworks::on_click(&name, button)
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let name = gui::cstr(element + gui::GUI_NAME);
+        shipworks::on_click(&name, button)
+    }))
+    .unwrap_or(false)
 }
