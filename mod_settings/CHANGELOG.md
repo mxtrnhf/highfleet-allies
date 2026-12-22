@@ -1,3 +1,7 @@
+# 0.8.2
+
+- Word-wrap item-button text onto multiple lines (18-character budget per line) so long labels and enum choices stay inside the button instead of overflowing.
+
 # 0.8.1
 
 - Fix `CONTROL_ENUM` runtime parsing in `parse_entry_value` and keep enum

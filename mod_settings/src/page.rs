@@ -102,6 +102,8 @@ const PAGE_COLUMN_X: f32 = 100.0;
 const PAGE_TOP_Y: f32 = 64.0;
 const PAGE_ROW_PITCH: f32 = 60.0;
 const ITEM_FONT_SCALE: f32 = 0.92;
+/// Approximate character budget for one item-button line at `ITEM_FONT_SCALE`.
+const ITEM_TEXT_WRAP_CHARS: usize = 18;
 const PANEL_SCALE_Y: f32 = 1.06;
 /// `title_empty_menue` atlas hotspot Y; scaling vertically around it lets us keep
 /// the panel's top edge anchored to the stock `TITLE_BACK` X button.
@@ -574,9 +576,31 @@ unsafe fn update_control_label(name: &[u8], label: &[u8]) {
     copy(gui + offset_of!(Gui, text), label.as_ptr(), label.len());
 }
 
+fn wrap_item_text(text: &str) -> String {
+    let mut lines = Vec::new();
+    let mut line = String::new();
+    for word in text.split_whitespace() {
+        let extra = if line.is_empty() { 0 } else { 1 };
+        if !line.is_empty()
+            && line.chars().count() + extra + word.chars().count() > ITEM_TEXT_WRAP_CHARS
+        {
+            lines.push(std::mem::take(&mut line));
+        }
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    if !line.is_empty() {
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 unsafe fn update_item_label(index: usize, label: &[u8]) {
     let name = item_name(index);
-    update_control_label(&name, label);
+    let wrapped = wrap_item_text(&String::from_utf8_lossy(label));
+    update_control_label(&name, wrapped.as_bytes());
 }
 
 unsafe fn update_control_item_label(control_index: usize, label: &[u8]) {
@@ -596,7 +620,7 @@ unsafe fn create_item_button(index: usize, text: &str) -> bool {
     };
     style.font_scale = ITEM_FONT_SCALE;
     let name = item_name(index);
-    let Ok(text) = CString::new(text) else {
+    let Ok(text) = CString::new(wrap_item_text(text)) else {
         return false;
     };
     let column = index % 2;
