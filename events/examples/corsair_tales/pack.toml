@@ -1,0 +1,6 @@
+id = "corsair_tales"
+name = "Corsair Tales"
+version = "0.1.0"
+description = "Example Highfleet-Events pack: two city-arrival encounters written in .hfd."
+authors = ["Highfleet-Events"]
+languages = ["en", "ru"]

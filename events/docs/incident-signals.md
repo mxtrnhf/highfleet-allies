@@ -1,0 +1,20 @@
+# Incident hooks and custom signals
+
+Status: **design, not a shipped API**. This extends [the event-trigger chapter](authoring.md#8-event-triggers) without making authors depend on game addresses or raw native memory.
+
+## Steam 1.163: what the ramming example proves
+
+- The English table has `TUTORIAL_RAM_1`, `TUTORIAL_RAM_YES`, and `TUTORIAL_RAM_NO_1` through `_3`. Neither response nor any follow-up contains a `MORAL` effect. `TUTORIAL_RAM_NO_3` ends with `<PETR=-1><SCR=STOP>`.
+- Static inspection of `0x1402b9324`–`0x1402b93f4` shows a lookup of `TUTORIAL_RAM` in the profile trigger map (`+0x3f0`), a nonzero check of the 32-bit counter at `Profile+0x2f4` and a zero check of byte `0x147fc6fca`, a call to `0x1400a1c70` passing `TUTORIAL_RAM_1`, then a write to the flag. This is an anchor for the **confrontation**, not for issuing an order or for contact.
+- The neighboring block `0x1402b93f9`–`0x1402b94c0` repeats the counter and byte checks, **without looking at `TUTORIAL_RAM`**. It resolves `RAM_1` / `RAM_2` (“ORDER” / “RAMMING”), calls the notification routine at `0x1400a31f0`, computes `-3 * counter` at `0x1402b94a5`, passes that amount to `ramConsequences_` (`0x1401b2f30`) at `0x1402b94b6`, and writes back to the counter. `ramConsequences_` calls `Gui_UpdateRamMoral` for eligible ships and has unrelated callers, including dialogue. A ramming-specific override must scope to this path, not intercept every morale change.
+- Still unknown: where the counter is incremented, what qualifies as a counted ram, and the meaning of the shared byte guard. No in-game validation yet. An order-issued/impact signal needs a separate verified anchor; the penalty block only proves when a nonzero accumulated count is handled.
+- A patch targeting the dialogue key should keep native eligibility and effects unless the author explicitly requests otherwise. Observing a dialogue entry is not permission to change game policy.
+
+## Proposed author contract
+
+1. **Publish named signals from known sources.** Built-in game adapters publish names owned by `highfleet`; content packs and code mods use their own namespace. Document the occurrence precisely, e.g. `highfleet.pyotr_ramming_confrontation` means the native confrontation was selected, not that two ships collided. A content-only pack should be able to emit from a dialogue action; a code mod can supply a source that the framework does not know about. Do not turn arbitrary executable addresses into author-facing triggers.
+2. **Subscribe without taking over the source.** Subscribers declare the signal, any field filters, and the named scene to open. For a cross-pack signal, the publisher declares a small, versioned schema of owned values such as `city_id` or outcome. A missing optional publisher leaves the listener inactive with a diagnostic, rather than failing unrelated content. A subscriber should not need to know the publisher’s compiled root keys.
+3. **Queue rather than interrupt.** Deliver on the game thread when dialogue is safe; follow-ups to Pyotr should not interrupt him. Give multiple listeners a stable order, bound the queue and chain depth, and prevent a subscriber from re-entering the same signal chain. A listener should not consume the signal on behalf of other listeners. Keep runtime subscriptions separate from New Campaign-only injection of persistent event/Tarkhan pools.
+4. **Keep state and policy separate.** A signal is transient; a saved flag represents remembered state. Guards such as “once per campaign” should be explicit. A morale override is a separate capability, with conflict rules, not an incidental effect of subscribing. Avoid silently double-charging morale when a listener adds its own consequence.
+
+First milestone: prove an additive follow-up to Pyotr that preserves the vanilla scene and effects. Then prove a pair of content packs can publish and subscribe independently, and remove either one without breaking the other. Validate the ramming-specific penalty path in game before offering an override.

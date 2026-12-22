@@ -11,14 +11,47 @@ optional [`qol/`](../qol) companion.
 cargo xwin build --release --locked --no-default-features --target x86_64-pc-windows-msvc
 ```
 
+For [`events/`](../events) (`hf_events`), **do not pass `--no-default-features`**:
+its default `modloader` feature builds the Modloader entry points (`version`,
+`init`, `hf_events_v*` exports) and runtime hooks. Build `events/` with default
+features and an explicit target (its `.cargo/config.toml` also defaults to
+`x86_64-pc-windows-msvc`, like the sibling crates):
+
+```sh
+cargo xwin build --release --locked --target x86_64-pc-windows-msvc
+```
+
 The command uses `cargo-xwin` to build Windows DLLs from Linux. On Windows, use
 `cargo build` with the same options instead. A successful build doesn't validate
 hooks or gameplay; verify those in Steam 1.163 before claiming in-game support.
 
 The split builds output `ally.dll`, `hf_ai.dll`, `aces.dll`, `ccu.dll`,
-`mod_settings.dll`, and `ammo_extended.dll`. Use the matching `hf_<mod>_v<version>.dll` filename when
+`mod_settings.dll`, `ammo_extended.dll`, and `hf_events.dll`. Use the matching
+`hf_<mod>_v<version>.dll` filename (`hf_events_v<version>.dll` for `events`) when
 installing a tester build. They use Modloader v4.2.0-preview.1's shared Patchy API;
 the vendored Ammo Extended pins the client revision its upstream release ships.
+
+On Linux, `events/.cargo/config.toml` selects `x86_64-pc-windows-msvc` as the
+default target, which needs `cargo xwin` to link (plain `cargo test` cannot find
+`link.exe` on Linux). Run Windows tests through `cargo xwin` under Wine, or pass
+an explicit host target `--target x86_64-unknown-linux-gnu` for host library
+tests and the host `hf-events` CLI (put `--` before CLI arguments to `cargo run`):
+
+```sh
+cd events
+cargo xwin test --locked --target x86_64-pc-windows-msvc
+cargo test --locked --target x86_64-unknown-linux-gnu
+
+cargo build --release --locked --target x86_64-unknown-linux-gnu
+./target/x86_64-unknown-linux-gnu/release/hf-events check \
+  "$HOME/.local/share/Steam/steamapps/common/HighFleet/Modloader/events/cruiser_artillery" \
+  --vanilla "$HOME/.local/share/Steam/steamapps/common/HighFleet/Data/Dialogs/english.seria_enc"
+```
+
+Authoring and crate docs live in [`events/README.md`](../events/README.md) and
+[`events/docs/authoring.md`](../events/docs/authoring.md). The bundled release
+pack also ships `release/Modloader/events/cruiser_artillery/` (source pack
+compiled by the DLL at launch — no `build/` step needed in game).
 
 The experimental `hf_perf` and `hf_native` DLLs and their research notes live
 on the `perf/native` branch. They are not built or shipped with the player pack.
@@ -26,13 +59,17 @@ on the `perf/native` branch. They are not built or shipped with the player pack.
 ## Package and publish
 
 Run [Build and publish release](../.github/workflows/release.yml) in GitHub Actions
-with the three-part pack version, without the `v` prefix. The workflow builds the
-four split DLLs and optional QoL on Windows, packages their presets, fills version placeholders
+with the three-part pack version, without the `v` prefix. The workflow builds
+`ally`, `ai`, `aces`, `ccu`, `qol`, and `ammo_extended` with
+`--no-default-features` and `events` with its default `modloader` feature on
+Windows, packages their presets, fills version placeholders
 in `release/README.txt` and `release/NOTES.md`, and publishes the ZIP to GitHub
 Releases. Review the release notes and the workflow's gameplay validation text
 for the chosen build before publishing.
 
-For local packaging, build those six DLLs and use a clean tracked working tree.
+For local packaging, build the seven DLLs staged by `package_release.py` (`ally`,
+`ai`, `aces`, `ccu`, `qol`, `ammo_extended`, and `events` — with default features
+for `events`) and use a clean tracked working tree.
 From the repository root, run the following with your chosen pack version:
 
 ```sh

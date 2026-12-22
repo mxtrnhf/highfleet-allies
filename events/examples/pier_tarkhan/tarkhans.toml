@@ -1,0 +1,5 @@
+[tarkhan.kazimir]
+name = "kazimir.name"
+description = "kazimir.description"
+flagship = "Nomad"
+greeting = "meet_kazimir"

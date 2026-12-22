@@ -1,0 +1,144 @@
+// Corsair Tales — reference pack for the .hfd narrative language.
+//
+// `namespace` prefixes every generated dialogue key, so this file produces keys such as
+// `HFE_CORSAIR_THE_SALT_WIDOW_1`. Change the namespace if you fork the pack.
+//
+// A dialogue node renders at most three `<ANS=...>` buttons, so a node carries at most three
+// `choice` items; use a follow-up `@label` node for more options.
+
+namespace corsair
+
+// ---------------------------------------------------------------------------------------------
+// A city-arrival encounter: one speaker, a trait gate, a coin-flip, and a failure path.
+// ---------------------------------------------------------------------------------------------
+// `max_fires` and `cooldown_days` are not enforced by the runtime yet, so this example omits them.
+// Without an incoming jump limit, `city_arrival` can draw on any landing; `weight: 0` disables auto-roll.
+event the_salt_widow {
+    on: city_arrival
+    weight: 12
+
+    say HIRE left [shadow, approve] {
+        $the_salt_widow.opening
+    }
+
+    say HIRE right {
+        $the_salt_widow.greeting
+    }
+
+    // `when` hides the button unless the admiral's wealth is at least 1 (>= semantics).
+    choice $the_salt_widow.opt_hire {
+        when trait.wealth >= 1
+        do: {
+            gold -= 800
+            crew += 3
+        }
+        -> @hired
+    }
+
+    // `if` always shows the button; failing the check routes to `<target>_FAIL`.
+    // Choice `do:` placed BEFORE `if` is unconditional on click and never runs "only on success".
+    choice $the_salt_widow.opt_brag {
+        do: { trait.force += 1 }
+        if trait.force >= 2 -> @impressed else -> @brag_failed
+    }
+
+    choice $the_salt_widow.opt_refuse {
+        -> @refused
+    }
+
+    @hired {
+        say HIRE left [salute] {
+            $the_salt_widow.hired
+        }
+        do: { flag.SALT_WIDOW_HIRED = 1 }
+        -> stop
+    }
+
+    // A second decision point reached from `@impressed`.
+    @impressed {
+        say HIRE right [approve] {
+            $the_salt_widow.impressed
+        }
+
+        // `roll` lowers to `DICE=pct` and the compiler emits `<target>_FAIL` automatically.
+        choice $the_salt_widow.opt_gamble {
+            roll 55% -> @gamble_won else -> @gamble_lost
+        }
+
+        choice $the_salt_widow.opt_leave {
+            -> @refused
+        }
+    }
+
+    @gamble_won {
+        narrate {
+            $the_salt_widow.gamble_won
+        }
+        do: { gold += 2400 }
+        -> stop
+    }
+
+    @gamble_lost {
+        narrate {
+            $the_salt_widow.gamble_lost
+        }
+        do: { moral -= 1 }
+        -> stop
+    }
+
+    @brag_failed {
+        say HIRE left {
+            $the_salt_widow.brag_failed
+        }
+        do: { moral -= 1 }
+        -> stop
+    }
+
+    @refused {
+        say HIRE right {
+            $the_salt_widow.refused
+        }
+        -> stop
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// A card event: full-screen illustration, then a two-way choice with a reputation gate.
+// ---------------------------------------------------------------------------------------------
+event the_drowned_convoy {
+    on: city_arrival
+    weight: 6
+
+    card title=$the_drowned_convoy.title image=event_noimage music=Duduk_4_ever {
+        $the_drowned_convoy.body
+    }
+
+    choice $the_drowned_convoy.opt_salvage {
+        do: {
+            fuel += 6000
+            no_rest
+        }
+        -> @salvaged
+    }
+
+    choice $the_drowned_convoy.opt_report {
+        when trait.right >= 1
+        do: { trait.right += 1 }
+        -> @reported
+    }
+
+    @salvaged {
+        narrate {
+            $the_drowned_convoy.salvaged
+        }
+        -> stop
+    }
+
+    @reported {
+        narrate {
+            $the_drowned_convoy.reported
+        }
+        do: { gold += 3000 }
+        -> stop
+    }
+}

@@ -1,0 +1,5 @@
+event review_order {
+    on: scripted_only
+    say PETR right { $ramming.review }
+    -> stop
+}

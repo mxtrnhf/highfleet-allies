@@ -1,0 +1,41 @@
+[artillery]
+ask = "Pyotr, remind me how to use cruiser artillery."
+reply = "Of course, my Duke."
+
+[bombardment]
+hold = "We cannot send the fleet into a city under bombardment."
+reply = "Understood, we will wait until the artillery finishes."
+
+[fuel_fire]
+title = "FUEL DEPOT FIRE"
+body = "On arrival you see flames bursting from the ground and devouring the houses nearby. The artillery set the underground methane storage alight, and the gas flare will tower over the city for a long time to come."
+opt_rescue = "Send a rescue team to put out the fire."
+rescue_ok = "Through the crew's coordinated efforts, the fire is extinguished."
+rescue_fail = "A mistake by the rescuers turns the pillar of flame straight onto your people. In the end they manage to overcome the inferno."
+opt_confiscate = "Order the fuel confiscated from the ground stocks."
+confiscate_ok = "The landing troops easily take the city's last remaining fuel."
+confiscate_fail = "The ground storage tanks were empty."
+opt_leave = "We have no time to help."
+no_fuel = "NO REFUEL"
+
+[ruined_docks]
+title = "RUINED DOCKS"
+body = "You are forced to land on the outskirts of the city. From a distance it is clear that only ruins remain of the docks, with thick smoke rising from them."
+opt_restore = "Help restore at least the basic part of the shipyard."
+restore_ok = "You manage to restore a small part, enough to land at least a couple of corvettes."
+restore_fail = "During the work a concrete slab tears loose from the ship's mountings and falls. Several engineering officers are killed."
+opt_scavenge = "Send the engineering troops to clear the rubble and look for valuables."
+scavenge_ok = "From under the rubble you manage to extract several parts still fit for repairs."
+scavenge_fail = "Your people return empty-handed."
+opt_leave = "We will land on the outskirts. The docks cannot be restored."
+
+[ammo_depot]
+title = "AMMUNITION DEPOT EXPLOSION"
+body = "A black crater yawns where the market stood. Your artillery hit the ammunition depot dead on."
+opt_rescue = "Send rescuers into the city and organize first aid."
+rescue_ok = "Your people give first aid to the wounded and put out fires. Several people are pulled from the rubble. Some of the ammunition survived."
+rescue_fail = "Right during the rescue operation a secondary detonation begins. Several people are killed."
+opt_scavenge = "Send troops to search for shells. Perhaps something survived in private stocks."
+scavenge_ok = "Your people confiscate several crates of ammunition."
+scavenge_fail = "Your troops return empty-handed."
+opt_leave = "We cannot help here."

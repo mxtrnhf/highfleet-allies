@@ -1,0 +1,224 @@
+// Cruiser Artillery pack events.
+
+namespace cruiser_artillery
+
+event artillery_briefing {
+    on: scripted_only
+
+    say PETR center [shadow] {
+        $artillery.reply
+    }
+
+    -> stop
+}
+
+// Shown by CCU when another escadra tries to enter a city under someone else's barrage.
+event city_under_bombardment {
+    on: scripted_only
+
+    say PETR left [shadow] {
+        $bombardment.hold
+    }
+
+    choice $bombardment.reply -> exit
+}
+
+// Random retaliation events scheduled by CCU at 1000 launched shells. One is picked with equal
+// weight and replaces the city event selected for that landing.
+event fuel_depot_fire {
+    on: shelling_retaliation
+    weight: 1
+
+    card title=$fuel_fire.title image=event_hfe_fuel_fire {
+        $fuel_fire.body
+    }
+
+    choice $fuel_fire.opt_rescue {
+        roll 80% -> @rescue_ok else -> @rescue_fail
+    }
+
+    choice $fuel_fire.opt_confiscate {
+        roll 80% -> @confiscate_ok else -> @confiscate_fail
+    }
+
+    choice $fuel_fire.opt_leave {
+        do: {
+            city_fuel = 0
+            banner($fuel_fire.no_fuel)
+        }
+        -> stop
+    }
+
+    @rescue_ok {
+        narrate {
+            $fuel_fire.rescue_ok
+        }
+        do: { city_fuel = 10000 }
+        -> stop
+    }
+
+    @rescue_fail {
+        narrate {
+            $fuel_fire.rescue_fail
+        }
+        do: {
+            city_fuel = 5000
+            moral -= 2
+        }
+        -> stop
+    }
+
+    @confiscate_ok {
+        narrate {
+            $fuel_fire.confiscate_ok
+        }
+        do: {
+            trait.kindness -= 1
+            trait.fear += 1
+            fuel += 1000
+        }
+        -> stop
+    }
+
+    @confiscate_fail {
+        narrate {
+            $fuel_fire.confiscate_fail
+        }
+        do: {
+            trait.kindness -= 1
+            trait.fear += 1
+            city_fuel = 0
+        }
+        -> stop
+    }
+}
+
+event ruined_docks {
+    on: shelling_retaliation
+    weight: 1
+
+    card title=$ruined_docks.title image=event_hfe_ruined_docks {
+        $ruined_docks.body
+    }
+
+    choice $ruined_docks.opt_restore {
+        roll 80% -> @restore_ok else -> @restore_fail
+    }
+
+    choice $ruined_docks.opt_scavenge {
+        roll 80% -> @scavenge_ok else -> @scavenge_fail
+    }
+
+    choice $ruined_docks.opt_leave {
+        do: { no_repair }
+        -> stop
+    }
+
+    @restore_ok {
+        narrate {
+            $ruined_docks.restore_ok
+        }
+        do: { city_repair_scale(50) }
+        -> stop
+    }
+
+    @restore_fail {
+        narrate {
+            $ruined_docks.restore_fail
+        }
+        do: {
+            moral -= 2
+            no_repair
+        }
+        -> stop
+    }
+
+    @scavenge_ok {
+        narrate {
+            $ruined_docks.scavenge_ok
+        }
+        do: {
+            trait.kindness -= 1
+            trait.fear += 1
+            fleet_parts += 150
+        }
+        -> stop
+    }
+
+    @scavenge_fail {
+        narrate {
+            $ruined_docks.scavenge_fail
+        }
+        do: {
+            trait.kindness -= 1
+            trait.fear += 1
+            no_repair
+        }
+        -> stop
+    }
+}
+
+event ammo_depot_explosion {
+    on: shelling_retaliation
+    weight: 1
+
+    card title=$ammo_depot.title image=event_hfe_ammo_depot {
+        $ammo_depot.body
+    }
+
+    choice $ammo_depot.opt_rescue {
+        roll 80% -> @rescue_ok else -> @rescue_fail
+    }
+
+    choice $ammo_depot.opt_scavenge {
+        roll 80% -> @scavenge_ok else -> @scavenge_fail
+    }
+
+    choice $ammo_depot.opt_leave {
+        do: { city_ammo = 0 }
+        -> stop
+    }
+
+    @rescue_ok {
+        narrate {
+            $ammo_depot.rescue_ok
+        }
+        do: { city_ammo /= 10 }
+        -> stop
+    }
+
+    @rescue_fail {
+        narrate {
+            $ammo_depot.rescue_fail
+        }
+        do: { city_ammo = 0 }
+        -> stop
+    }
+
+    @scavenge_ok {
+        narrate {
+            $ammo_depot.scavenge_ok
+        }
+        do: {
+            trait.kindness -= 1
+            trait.fear += 1
+            ammo_gift("130mm", 50)
+            ammo_gift("180mm", 5)
+            ammo_gift("100mm", 100)
+        }
+        -> stop
+    }
+
+    @scavenge_fail {
+        narrate {
+            $ammo_depot.scavenge_fail
+        }
+        do: {
+            trait.kindness -= 1
+            trait.fear += 1
+            city_ammo = 0
+        }
+        -> stop
+    }
+}
+

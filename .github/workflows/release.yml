@@ -23,22 +23,31 @@ jobs:
         include:
           - crate: ally
             library: ally.dll
+            args: --no-default-features
           - crate: ai
             library: hf_ai.dll
+            args: --no-default-features
           - crate: aces
             library: aces.dll
+            args: --no-default-features
           - crate: ccu
             library: ccu.dll
+            args: --no-default-features
           - crate: qol
             library: highfleet_qol.dll
+            args: --no-default-features
           - crate: ammo_extended
             library: ammo_extended.dll
+            args: --no-default-features
+          - crate: events
+            library: hf_events.dll
+            args: ""
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Build native Windows release without forced megalog feature
+      - name: Build native Windows release (default modloader feature kept for events)
         working-directory: ${{ matrix.crate }}
-        run: cargo build --release --locked --no-default-features --target x86_64-pc-windows-msvc
+        run: cargo build --release --locked ${{ matrix.args }} --target x86_64-pc-windows-msvc
       - uses: actions/upload-artifact@v4
         with:
           name: windows-${{ matrix.crate }}
@@ -79,6 +88,10 @@ jobs:
         with:
           name: windows-ammo_extended
           path: ammo_extended/target/x86_64-pc-windows-msvc/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-events
+          path: events/target/x86_64-pc-windows-msvc/release
       - name: Package only the GitHub-built DLLs with tracked player presets
         env:
           PACK_VERSION: ${{ inputs.version }}

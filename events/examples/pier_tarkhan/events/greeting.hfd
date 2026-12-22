@@ -1,0 +1,9 @@
+event meet_kazimir {
+    on: scripted_only
+
+    say HFE_PIER_TARKHAN_KAZIMIR left {
+        $kazimir.greeting
+    }
+
+    -> stop
+}

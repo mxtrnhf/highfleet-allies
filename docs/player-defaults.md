@@ -16,6 +16,15 @@ The tracked player presets live in:
 - [ally/config/ally.json](../ally/config/ally.json)
 - [ai/config/hf_ai.json](../ai/config/hf_ai.json)
 
+`hf_events` uses a TOML preset rather than JSON. The release pack ships
+[`release/Modloader/config/hf_events.toml`](../release/Modloader/config/hf_events.toml)
+with `enabled = true` so the bundled `Modloader/events/cruiser_artillery/` pack and
+CCU's shelling event calls run by default; set `enabled = false` to opt out.
+[`events/config/hf_events.toml`](../events/config/hf_events.toml) remains the crate's
+`enabled = false` dev template with commented `test_event`/`test_hotkey_vk` keys.
+Unlike JSON configs, `hf_events.toml` is read only during `init()`: restart
+HighFleet after changing `enabled`, `test_event`, or `test_hotkey_vk`.
+
 The v1.0.0 preset supersedes the v0.14.15-era values: `ally.json` drops
 `auto_retreat`, `enemy_all_at_once`, `spawn_ally`, `ally_toggle`,
 `ally_reticles` and `max_enemy_ships`, and adds `ally_honor_share: 0.5`;

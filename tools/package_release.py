@@ -30,7 +30,7 @@ def digest(path):
 def component_versions():
     return {
         crate: tomllib.loads((REPO / crate / "Cargo.toml").read_text())["package"]["version"]
-        for crate in ("ally", "ai", "aces", "ccu", "qol", "ammo_extended")
+        for crate in ("ally", "ai", "aces", "ccu", "qol", "ammo_extended", "events")
     }
 
 
@@ -53,6 +53,7 @@ def populate(stage, version, versions, commit, validation):
         "CCU_VERSION": versions["ccu"],
         "QOL_VERSION": versions["qol"],
         "AMMO_EXTENDED_VERSION": versions["ammo_extended"],
+        "EVENTS_VERSION": versions["events"],
     }
     for name in ("README.txt", "NOTES.md"):
         destination = stage / name
@@ -76,6 +77,7 @@ def populate(stage, version, versions, commit, validation):
         ("ccu", "ccu.dll", f'hf_ccu_v{versions["ccu"]}.dll'),
         ("qol", "highfleet_qol.dll", f'hf_qol_v{versions["qol"]}.dll'),
         ("ammo_extended", "ammo_extended.dll", f'hf_ammo_extended_v{versions["ammo_extended"]}.dll'),
+        ("events", "hf_events.dll", f'hf_events_v{versions["events"]}.dll'),
     ):
         source = REPO / crate / "target" / TARGET / "release" / library
         if source.read_bytes()[:2] != b"MZ":
@@ -91,6 +93,14 @@ def populate(stage, version, versions, commit, validation):
         destination = configs / name
         shutil.copy2(preset, destination)
         assert destination.read_bytes() == preset.read_bytes()
+    events_toml = tomllib.loads((configs / "hf_events.toml").read_text(encoding="utf-8"))
+    if not isinstance(events_toml.get("enabled"), bool):
+        raise RuntimeError("The hf_events release preset must set boolean `enabled`")
+    artillery_pack = tomllib.loads(
+        (stage / "Modloader/events/cruiser_artillery/pack.toml").read_text(encoding="utf-8")
+    )
+    if artillery_pack.get("id") != "cruiser_artillery":
+        raise RuntimeError("Bundled cruiser_artillery pack.toml has an unexpected id")
     manifest = {
         "pack_version": version, "source_commit": commit, "components": versions,
         "build_origin": {
@@ -101,7 +111,8 @@ def populate(stage, version, versions, commit, validation):
                 + os.environ["GITHUB_RUN_ID"]
             ) if os.environ.get("GITHUB_RUN_ID") else None,
         },
-        "target": TARGET, "cargo_features": {crate: [] for crate in versions},
+        "target": TARGET,
+        "cargo_features": {crate: (["modloader"] if crate == "events" else []) for crate in versions},
         "gameplay_validation": validation,
         "files": {
             str(path.relative_to(stage)): digest(path)

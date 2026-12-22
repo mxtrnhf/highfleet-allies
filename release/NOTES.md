@@ -4,11 +4,17 @@
 Back up your saves and configuration before trying it.
 
 Includes **Allies v@ALLY_VERSION@**, **Combat AI v@AI_VERSION@**, **ACES v@ACES_VERSION@**,
-**CCU v@CCU_VERSION@**, optional **QoL v@QOL_VERSION@**, and the **Allies Manual V2**.
+**CCU v@CCU_VERSION@**, **Events (hf_events) v@EVENTS_VERSION@**, optional
+**QoL v@QOL_VERSION@**, and the **Allies Manual V2**.
 
 Shipworks rosters and A.C.E. now live in ACES. Campaign shelling now lives in
 CCU. The four mods can be selected individually and use Modloader's shared
 Patchy service.
+
+Events (`hf_events`) compiles source packs in `Modloader/events/` at launch and
+ships the `cruiser_artillery` pack used by CCU's shelling retaliation events.
+Its preset `Modloader/config/hf_events.toml` sets `enabled = true` by default;
+restart HighFleet after changing it.
 
 ## What changed since v1.3.6
 

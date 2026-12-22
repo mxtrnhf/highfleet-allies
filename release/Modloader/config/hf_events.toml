@@ -1,0 +1,11 @@
+# Opt in to hf_events source-pack compilation and runtime hooks at HighFleet launch.
+# Release preset: enabled so the bundled cruiser_artillery pack and CCU's shelling
+# events run out of the box. Set enabled = false and restart HighFleet to disable.
+enabled = true
+
+# Optional dev authoring loop (takes effect on next HighFleet launch; config is read at init):
+# Press on the strategic campaign map with no dialogue open to recompile source packs from
+# Modloader/events/ and open `test_event` without restarting the game.
+# test_event = "cruiser_artillery.fuel_depot_fire"
+# Win32 virtual-key code for the dev hotkey (default 120 = F9; 0 disables the hotkey).
+# test_hotkey_vk = 120

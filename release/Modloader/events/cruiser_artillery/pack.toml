@@ -1,0 +1,6 @@
+id = "cruiser_artillery"
+name = "Cruiser Artillery Briefing"
+version = "0.4.2"
+description = "Adds a Pyotr intercom answer about cruiser artillery, three random 1000-shell city retaliation events with custom cards, and the city-under-bombardment hold notice."
+authors = ["Maksim"]
+languages = ["en", "ru"]

@@ -1,9 +1,9 @@
 # HighFleet Allies
 
-Six independently loadable mods: campaign wingmen and ship switching, tactical
-combat AI for both sides, Shipworks custom encounters, campaign shelling, a native
-MOD SETTINGS handler, and the bundled Ammo Extended build that defines and sells
-the BASE BLEED shell.
+Independently loadable mods: campaign wingmen and ship switching, tactical
+combat AI for both sides, Shipworks custom encounters, campaign shelling,
+narrative/event packs through `hf_events`, a native MOD SETTINGS handler, and
+the bundled Ammo Extended build that defines and sells the BASE BLEED shell.
 
 **HighFleet Steam 1.163 only · Split builds require [Modloader v4.2.0-preview.1](https://github.com/logdot/Highfleet-Modloader/releases/tag/v4.2.0-preview.1)**
 
@@ -41,12 +41,15 @@ instead of copying the bundled ones. Combat AI works without QoL. Enable
 
 Edit settings in `Modloader/config/` while the game is closed. Set
 `"enabled": false` in `ally.json` or `hf_ai.json`, or `"enable": false` in
-`aces.json` or `ccu.json`, to turn off that mod.
+`aces.json` or `ccu.json`, to turn off that mod. For `hf_events`, set `enabled = false`
+in `Modloader/config/hf_events.toml` (TOML `enabled`, not `"enable"`) and restart
+HighFleet.
 
 - **Allies (`ally.dll`):** [Player manual V2 (PDF)](docs/Allies_Manual_V2.pdf) · [Settings reference](docs/ally-config.md) · [Ship switching](docs/ship-switching.md) · [Support Carrier role](docs/support-carrier.md)
 - **Combat AI:** [Tuning guide](docs/hf-ai-tuning-guide.md) · [Settings reference](docs/hf-ai-config-reference.md)
 - **ACES (`aces.dll`):** [Shipworks rosters and A.C.E.](docs/shipworks-test-allies.md)
 - **CCU (`ccu.dll`):** [Campaign shelling](docs/strategic-shelling.md)
+- **Events (`hf_events.dll`):** [Crate README](events/README.md) · [Authoring guide](events/docs/authoring.md) — compiles `Modloader/events/` packs at launch, supplies CCU's shelling retaliation and bombardment notice events, and ships the bundled `Modloader/events/cruiser_artillery/` pack.
 - **QoL:** [Crash fixes, refueling, map speed, and editor settings](docs/qol-guide.md)
 
 These guides track `main` and may cover changes that aren't in the latest ZIP.
@@ -67,7 +70,7 @@ campaign data.
 
 [Build and release guide](docs/development.md) · [MOD SETTINGS manifest authoring](docs/mod-settings-authoring.md) · [Split-mod test matrix](docs/split-mod-test-matrix.md) ·
 [Allies](ally/CHANGELOG.md) · [AI](ai/CHANGELOG.md) · [ACES](aces/CHANGELOG.md) ·
-[CCU](ccu/CHANGELOG.md) · [QoL](qol/CHANGELOG.md)
+[CCU](ccu/CHANGELOG.md) · [QoL](qol/CHANGELOG.md) · [Events](events/CHANGELOG.md)
 
 ## Credits and license
 

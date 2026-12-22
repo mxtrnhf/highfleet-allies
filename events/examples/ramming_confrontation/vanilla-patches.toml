@@ -1,0 +1,5 @@
+[[patch]]
+op = "append_answer"
+key = "TUTORIAL_RAM_1"
+text = "ramming.inquiry"
+event = "review_order"

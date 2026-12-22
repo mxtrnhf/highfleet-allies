@@ -1,0 +1,33 @@
+# English prose for the Corsair Tales example pack.
+#
+# Keys are flat or dotted; the compiler flattens tables, so `[the_salt_widow]` with a
+# `greeting = "..."` line is the same key as `the_salt_widow.greeting = "..."`.
+#
+# Rules enforced by `hf-events check`:
+#   * no `#` anywhere (the game splits its tables on `#`)
+#   * no raw `<` or `>` (the renderer reads them as tags)
+#   * `{color=#RRGGBB}` is rewritten to HighFleet's decimal ARGB form
+#   * every character must exist in windows-1252
+
+[the_salt_widow]
+opening = "A woman in a salt-stained coat waits on the pier. She does not look like a mercenary, and that is precisely what worries you."
+greeting = "She names a price before you have said a word. It is not a small one."
+opt_hire = "Pay her retainer."
+opt_brag = "Remind her who you are."
+opt_gamble = "Let her pick the terms."
+opt_refuse = "Walk away."
+opt_leave = "Let it go."
+hired = "She counts the coin twice, then falls in behind your guard without a word."
+impressed = "Something behind her eyes changes. {color=#C8A165}She believes you.{color=#FFFFFF}"
+gamble_won = "Her tip pays out five times over. You never learn where she heard it."
+gamble_lost = "The convoy was already gone. You paid for a rumor."
+brag_failed = "She has heard the name before, and it did not impress her the first time."
+refused = "She watches you go, and does not look disappointed."
+
+[the_drowned_convoy]
+title = "THE DROWNED CONVOY"
+body = "Half a squadron of Imperial transports lies on the reef, picked clean by the shallows. The cargo holds are still sealed. Someone will notice, eventually."
+opt_salvage = "Take what the sea will give."
+opt_report = "Log the wreck and move on."
+salvaged = "Your crews work through the night. The fuel is good, but nobody sleeps."
+reported = "The Admiralty pays for the report and pays again for the discretion."

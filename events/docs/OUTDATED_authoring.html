@@ -1,0 +1,1226 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Authoring Events with Highfleet-Events</title>
+
+  <!-- Highlight.js -->
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github.min.css" media="(prefers-color-scheme: light)" id="hljs-light" />
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/styles/github-dark.min.css" media="(prefers-color-scheme: dark)" id="hljs-dark" />
+  <script defer src="https://cdn.jsdelivr.net/npm/highlight.js@11.10.0/lib/highlight.min.js"></script>
+
+  <style>
+    :root {
+      --bg: #ffffff;
+      --surface: #f6f8fa;
+      --surface-2: #eef2f6;
+      --text: #1c2128;
+      --muted: #57606a;
+      --border: #d0d7de;
+      --accent: #0969da;
+      --accent-soft: rgba(9, 105, 218, 0.1);
+      --warn: #b08800;
+      --warn-soft: rgba(176, 136, 0, 0.12);
+      --ok: #1a7f37;
+      --ok-soft: rgba(26, 127, 55, 0.1);
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      --measure: 68ch;
+      --wide: 1040px;
+    }
+
+    [data-theme="dark"] {
+      --bg: #0d1117;
+      --surface: #161b22;
+      --surface-2: #21262d;
+      --text: #e6edf3;
+      --muted: #8b949e;
+      --border: #30363d;
+      --accent: #58a6ff;
+      --accent-soft: rgba(88, 166, 255, 0.14);
+      --warn: #d29922;
+      --warn-soft: rgba(210, 153, 34, 0.14);
+      --ok: #3fb950;
+      --ok-soft: rgba(63, 185, 80, 0.14);
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root:not([data-theme="light"]) {
+        --bg: #0d1117;
+        --surface: #161b22;
+        --surface-2: #21262d;
+        --text: #e6edf3;
+        --muted: #8b949e;
+        --border: #30363d;
+        --accent: #58a6ff;
+        --accent-soft: rgba(88, 166, 255, 0.14);
+        --warn: #d29922;
+        --warn-soft: rgba(210, 153, 34, 0.14);
+        --ok: #3fb950;
+        --ok-soft: rgba(63, 185, 80, 0.14);
+      }
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 16.5px/1.68 var(--font-sans);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Centered prose track with wide breakout capability */
+    main {
+      display: grid;
+      grid-template-columns:
+        minmax(1.25rem, 1fr)
+        minmax(0, calc((var(--wide) - var(--measure)) / 2))
+        minmax(0, var(--measure))
+        minmax(0, calc((var(--wide) - var(--measure)) / 2))
+        minmax(1.25rem, 1fr);
+      padding: 3rem 0 5rem;
+    }
+    main > * { grid-column: 3; }
+    main > .wide { grid-column: 2 / 5; }
+
+    header.doc-header {
+      border-bottom: 1px solid var(--border);
+      padding-bottom: 1.5rem;
+      margin-bottom: 2rem;
+    }
+    .meta {
+      font-size: 0.85rem;
+      color: var(--muted);
+      display: flex;
+      gap: 1rem;
+      flex-wrap: wrap;
+      align-items: center;
+    }
+
+    h1 { font-size: clamp(1.75rem, 3vw, 2.25rem); line-height: 1.2; margin: 0 0 0.5rem; letter-spacing: -0.02em; }
+    h2 { font-size: 1.4rem; line-height: 1.3; margin: 2.5rem 0 0.75rem; padding-bottom: 0.3rem; border-bottom: 1px solid var(--border); }
+    h3 { font-size: 1.12rem; line-height: 1.35; margin: 1.75rem 0 0.5rem; }
+    h4 { font-size: 0.95rem; line-height: 1.35; margin: 0 0 0.4rem; color: var(--muted); font-weight: 600; }
+    p { margin: 0 0 1.1rem; }
+    a { color: var(--accent); text-underline-offset: 2px; }
+    ul, ol { margin: 0 0 1.1rem; padding-left: 1.4rem; }
+    li { margin-bottom: 0.35rem; }
+    hr { border: 0; border-top: 1px solid var(--border); margin: 2.25rem 0; }
+
+    /* Callouts */
+    .callout {
+      background: var(--surface);
+      border-left: 3px solid var(--accent);
+      border-radius: 0 6px 6px 0;
+      padding: 0.9rem 1.15rem;
+      margin: 1.25rem 0;
+    }
+    .callout.warn { border-left-color: var(--warn); background: var(--warn-soft); }
+    .callout.ok { border-left-color: var(--ok); background: var(--ok-soft); }
+    .callout > :last-child { margin-bottom: 0; }
+    .callout-title { font-weight: 650; font-size: 0.9rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--accent); margin-bottom: 0.35rem; }
+    .callout.warn .callout-title { color: var(--warn); }
+    .callout.ok .callout-title { color: var(--ok); }
+
+    /* Figures & SVGs */
+    figure {
+      margin: 1.75rem 0;
+      padding: 1rem;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      break-inside: avoid;
+    }
+    figure svg { display: block; margin: 0 auto; max-width: 100%; height: auto; }
+    figcaption { font-size: 0.88rem; color: var(--muted); text-align: center; margin-top: 0.75rem; }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; margin: 1.5rem 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.92rem; }
+    th, td { text-align: left; padding: 0.55rem 0.75rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { background: var(--surface); font-weight: 600; }
+    tbody tr:last-child td { border-bottom: 0; }
+    td code, th code { white-space: nowrap; }
+
+    /* Code */
+    code { font-family: var(--font-mono); font-size: 0.87em; background: var(--surface); padding: 0.15em 0.35em; border-radius: 4px; }
+    pre {
+      position: relative;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 1rem 1.1rem;
+      overflow-x: auto;
+      margin: 1.25rem 0;
+      line-height: 1.5;
+    }
+    pre code { background: none; padding: 0; font-size: 0.85rem; }
+    .copy-btn {
+      position: absolute; top: 0.5rem; right: 0.5rem;
+      font: 500 0.75rem var(--font-sans);
+      color: var(--muted); background: var(--bg);
+      border: 1px solid var(--border); border-radius: 5px;
+      padding: 0.25rem 0.55rem; cursor: pointer;
+      opacity: 0;
+      transition: opacity 0.12s ease-in-out;
+    }
+    pre:hover .copy-btn,
+    .copy-btn:focus-visible { opacity: 1; }
+    .copy-btn:hover { color: var(--text); border-color: var(--accent); }
+
+    /* Collapsible deep dives */
+    details {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 0.65rem 1rem;
+      margin: 1.15rem 0;
+    }
+    summary { cursor: pointer; font-weight: 600; }
+    details[open] summary { margin-bottom: 0.65rem; }
+
+    /* Side-by-side code columns */
+    .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; align-items: start; }
+    @media (max-width: 820px) { .cols { grid-template-columns: 1fr; } }
+    .cols pre { margin-top: 0; }
+
+    /* Status pills */
+    .pill {
+      display: inline-block;
+      font: 600 0.72rem var(--font-sans);
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      padding: 0.15rem 0.45rem;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .pill.ok { background: var(--ok-soft); color: var(--ok); }
+    .pill.warn { background: var(--warn-soft); color: var(--warn); }
+    .pill.no { background: var(--surface-2); color: var(--muted); }
+
+    /* Definition lists for field references */
+    dl.fields { margin: 0 0 1.1rem; }
+    dl.fields dt { font-family: var(--font-mono); font-size: 0.87em; font-weight: 600; margin-top: 0.6rem; }
+    dl.fields dd { margin: 0.15rem 0 0 1.2rem; color: var(--text); }
+
+    /* Table of contents */
+    nav.toc { margin: 0 0 2rem; }
+    nav.toc details { margin: 0; }
+    nav.toc ol { margin: 0; padding-left: 1.2rem; font-size: 0.88rem; }
+    nav.toc li { margin-bottom: 0.2rem; }
+    nav.toc a { text-decoration: none; color: var(--muted); }
+    nav.toc a:hover { color: var(--accent); text-decoration: underline; }
+    @media (min-width: 1400px) {
+      nav.toc {
+        position: fixed;
+        top: 4.5rem;
+        left: max(1rem, calc(50% - 700px));
+        width: 230px;
+        margin: 0;
+        z-index: 10;
+      }
+      nav.toc details { background: none; border: 0; padding: 0; }
+      nav.toc summary { font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); cursor: default; }
+      main { padding-left: 260px; }
+    }
+
+    /* Theme toggle */
+    .theme-toggle {
+      position: fixed; top: 1rem; right: 1rem; z-index: 50;
+      font: 500 0.8rem var(--font-sans);
+      background: var(--surface); color: var(--text);
+      border: 1px solid var(--border); border-radius: 6px;
+      padding: 0.35rem 0.65rem; cursor: pointer;
+    }
+
+    @media print {
+      .theme-toggle, .copy-btn, nav.toc { display: none !important; }
+      body { font-size: 11pt; color: #000; background: #fff; }
+      main { display: block; max-width: 100%; padding: 0; }
+      pre, figure, table, details { break-inside: avoid; }
+      details { border: 0; padding: 0; }
+    }
+  </style>
+</head>
+<body>
+  <button class="theme-toggle" id="theme-toggle" type="button" aria-label="Toggle color theme">Theme</button>
+
+  <main>
+    <header class="doc-header">
+      <h1>Authoring Events with Highfleet-Events</h1>
+      <div class="meta">
+        <span>Source: <a href="authoring.md">docs/authoring.md</a></span>
+        <span>hf-events v0.6.0</span>
+        <span>Target: Steam 1.163</span>
+        <span>Rendered: 2026-12-06</span>
+      </div>
+    </header>
+
+    <div class="callout">
+      <div class="callout-title">Key Takeaways</div>
+      <ul>
+        <li><strong>Structure lives in <code>events/*.hfd</code>, words live in <code>loc/*.toml</code>.</strong> One logic graph builds every language, so a branch or price fix cannot land in English and be forgotten in Russian.</li>
+        <li><strong>The compiler is real, the runtime is not.</strong> <code>check</code>, <code>build</code>, <code>inspect</code>, <code>preview</code>, <code>decode</code> and <code>keys</code> all work today; nothing you author appears in HighFleet until the Phase-2 Modloader DLL exists.</li>
+        <li><strong>Three authoring paths:</strong> a standalone event, a patch to a vanilla scene, or a custom Tarkhan. Only the first two are fully described by the CLI; the Tarkhan path stops at preflight.</li>
+        <li><strong>Hard limits come from the engine:</strong> at most 3 choices per node, every block must end in choices or an explicit <code>-&gt;</code>, and a node cannot carry both a node-level <code>do</code> and choice buttons.</li>
+        <li><strong>Never drop PNGs into <code>Media/Tex/</code>.</strong> The stock loader indexes them by their last filename character and breaks on anything that is not a digit.</li>
+      </ul>
+    </div>
+
+    <nav class="toc" aria-label="Table of contents">
+      <details id="toc-details">
+        <summary>Contents</summary>
+        <ol>
+          <li><a href="#quick-start">Quick start</a></li>
+          <li><a href="#1-why-logic-and-language-are-split">Why logic and language are split</a></li>
+          <li><a href="#2-pack-layout">Pack layout</a></li>
+          <li><a href="#3-writing-an-event-hfd">Writing an event</a></li>
+          <li><a href="#4-hfd-reference">.hfd reference</a></li>
+          <li><a href="#5-adding-custom-art-audio-res-rules">Custom art &amp; audio</a></li>
+          <li><a href="#6-cli-cheat-sheet">CLI cheat sheet</a></li>
+          <li><a href="#7-diagnostic-codes">Diagnostic codes</a></li>
+          <li><a href="#8-event-triggers">Event triggers</a></li>
+          <li><a href="#9-edit-a-vanilla-event">Edit a vanilla event</a></li>
+          <li><a href="#10-author-a-custom-tarkhan">Author a custom Tarkhan</a></li>
+        </ol>
+      </details>
+    </nav>
+
+    <h2 id="quick-start">Quick start: build a working pack</h2>
+
+    <p>From <code>hf_events/</code>, with Rust and Cargo installed:</p>
+
+    <pre><code class="language-bash">cargo run --release -- build examples/corsair_tales
+cargo run --release -- inspect examples/corsair_tales/build</code></pre>
+
+    <p>Expect two events, 13 dialogue nodes, and matching English and Russian record counts. Open <code>examples/corsair_tales/build/dialogs/en.tsv</code> to read the generated buttons and branches. Edit a line in <code>examples/corsair_tales/loc/en.toml</code>, rebuild, and look for the changed words in the TSV.</p>
+
+    <p>The build is an overlay: <strong>do not copy it over vanilla dialogue files</strong>. Event and Tarkhan pool registration is planned for New Campaign only, so rebuilding a pack never changes an existing save.</p>
+
+    <div class="table-wrap wide">
+      <table>
+        <thead>
+          <tr><th>Capability</th><th>Status</th><th>What it means for you</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>check</code> / <code>build</code> / <code>inspect</code> / <code>preview</code> / <code>decode</code> / <code>keys</code></td><td><span class="pill ok">Shipped</span></td><td>Validate, compile, and inspect packs from the command line.</td></tr>
+          <tr><td><code>.hfd</code> → namespaced <code>#KEY</code> entries for EN and RU</td><td><span class="pill ok">Shipped</span></td><td>Both <code>seria_enc</code> tables come out of one graph.</td></tr>
+          <tr><td><code>seria_enc</code> encode / decode</td><td><span class="pill ok">Shipped</span></td><td>Build output is the game's real encrypted format, not a stand-in.</td></tr>
+          <tr><td>Standalone event appearing in game</td><td><span class="pill no">Phase 2</span></td><td>Compiles and inspects, but no automatic dispatch yet.</td></tr>
+          <tr><td>Vanilla answer patches applied in game</td><td><span class="pill no">Phase 2</span></td><td><code>preview</code> composes them; nothing writes to a running game.</td></tr>
+          <tr><td>Custom Tarkhan spawned at a pier</td><td><span class="pill warn">Preflight only</span></td><td>Profile and greeting compile; no NPC is registered.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <div class="callout warn">
+      <div class="callout-title">Current status</div>
+      <p>The <code>.hfd</code> compiler, the localization checker, and the <code>seria_enc</code> encoder/decoder are built. The Modloader DLL that mounts packs at runtime is Phase 2. Until it exists, <code>hf-events build</code> gives you inspectable <code>dialogs/*.tsv</code>, ready-to-ship <code>dialogs/*.seria_enc</code>, and <code>events.json</code> metadata for the future loader.</p>
+    </div>
+
+    <h2 id="1-why-logic-and-language-are-split">1. Why Logic and Language Are Split</h2>
+
+    <p>In vanilla HighFleet, dialogue text and event logic live in the same string:</p>
+
+    <pre><code class="language-plaintext">#EVENT_ASSAULT_1	...Send troops?&lt;ANS=Send troops.|EVENT_ASSAULT_YES|DICE=50|FORCE=1&gt;</code></pre>
+
+    <p><code>english.seria_enc</code> and <code>russian.seria_enc</code> are two separate files, so every <code>&lt;ANS=...&gt;</code> label, <code>DICE=50</code>, <code>GOLD=-800</code> and target key is duplicated across both. Change <code>DICE=50</code> to <code>DICE=65</code> in English, forget the identical edit in Russian, and the two languages now play differently. That is exactly the failure mode documented in <em>Flight to Hara Vera</em>: 892 English keys versus 885 Russian.</p>
+
+    <figure class="wide">
+      <svg viewBox="0 0 900 320" style="width:100%; height:auto; max-width:900px;" role="img" aria-label="Comparison of duplicated per-language logic in vanilla HighFleet versus a single graph compiled per language by hf_events">
+        <defs>
+          <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)" />
+          </marker>
+        </defs>
+
+        <!-- Panel A: vanilla -->
+        <rect x="4" y="4" width="432" height="312" rx="8" fill="none" stroke="var(--border)" />
+        <text x="24" y="30" fill="var(--text)" font-family="var(--font-sans)" font-size="14" font-weight="600">Vanilla: logic copied per language</text>
+
+        <rect x="24" y="52" width="186" height="66" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="117" y="78" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">english.seria_enc</text>
+        <text x="117" y="100" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">prose + &lt;ANS=…|DICE=50&gt;</text>
+
+        <rect x="230" y="52" width="186" height="66" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="323" y="78" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">russian.seria_enc</text>
+        <text x="323" y="100" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">same tags, copy-pasted</text>
+
+        <rect x="24" y="146" width="392" height="60" rx="6" fill="var(--warn-soft)" stroke="var(--warn)" />
+        <text x="220" y="171" text-anchor="middle" fill="var(--text)" font-family="var(--font-sans)" font-size="13">Change DICE=50 to DICE=65 in one file only,</text>
+        <text x="220" y="191" text-anchor="middle" fill="var(--text)" font-family="var(--font-sans)" font-size="13">and the two languages play differently.</text>
+
+        <text x="24" y="238" fill="var(--warn)" font-family="var(--font-sans)" font-size="13" font-weight="600">Hara Vera drift: 892 EN keys vs 885 RU</text>
+        <text x="24" y="260" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">Nothing checks parity at load time.</text>
+
+        <!-- Panel B: hf_events -->
+        <rect x="464" y="4" width="432" height="312" rx="8" fill="none" stroke="var(--border)" />
+        <text x="484" y="30" fill="var(--text)" font-family="var(--font-sans)" font-size="14" font-weight="600">hf_events: one graph, many languages</text>
+
+        <rect x="484" y="52" width="170" height="66" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="569" y="78" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">events/*.hfd</text>
+        <text x="569" y="100" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">structure, written once</text>
+
+        <rect x="684" y="46" width="192" height="36" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="780" y="69" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">loc/en.toml</text>
+        <rect x="684" y="90" width="192" height="36" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="780" y="113" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">loc/ru.toml</text>
+
+        <path d="M 654 78 L 682 64" fill="none" stroke="var(--muted)" marker-end="url(#arrow)" />
+        <path d="M 654 94 L 682 108" fill="none" stroke="var(--muted)" marker-end="url(#arrow)" />
+
+        <rect x="484" y="152" width="392" height="40" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="680" y="177" text-anchor="middle" fill="var(--text)" font-family="var(--font-sans)" font-size="13">hf-events build · walk the graph once per language</text>
+
+        <path d="M 569 118 L 569 150" fill="none" stroke="var(--muted)" marker-end="url(#arrow)" />
+        <path d="M 780 126 L 780 150" fill="none" stroke="var(--muted)" marker-end="url(#arrow)" />
+
+        <rect x="484" y="224" width="186" height="42" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="577" y="250" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="12">en.seria_enc (cp1252)</text>
+        <rect x="690" y="224" width="186" height="42" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="783" y="250" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="12">ru.seria_enc (cp1251)</text>
+
+        <path d="M 577 192 L 577 222" fill="none" stroke="var(--muted)" marker-end="url(#arrow)" />
+        <path d="M 783 192 L 783 222" fill="none" stroke="var(--muted)" marker-end="url(#arrow)" />
+
+        <text x="484" y="294" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">A missing translation key is a build error, not a silent gap.</text>
+      </svg>
+      <figcaption>Vanilla duplicates structure inside each language file. hf_events keeps structure in one <code>.hfd</code> graph and substitutes prose per language at build time.</figcaption>
+    </figure>
+
+    <ul>
+      <li><strong><code>events/*.hfd</code></strong> holds the structure: speakers, branches, trait gates, dice rolls, rewards, flags. Written once.</li>
+      <li><strong><code>loc/en.toml</code>, <code>loc/ru.toml</code></strong> hold only the words, in UTF-8.</li>
+    </ul>
+
+    <p><code>hf-events build</code> walks the <code>.hfd</code> graph once per language, plugs in that language's strings, encodes <code>en</code> as <code>windows-1252</code> and <code>ru</code> as <code>windows-1251</code>, and writes both tables from the same graph. Fixing a branch, price or dice roll in <code>.hfd</code> fixes every language on the next build.</p>
+
+    <h2 id="2-pack-layout">2. Pack Layout</h2>
+
+    <pre><code class="language-plaintext">my_pack/
+  pack.toml
+  events/
+    anything.hfd        # one or more .hfd files (subfolders are fine)
+  loc/
+    en.toml             # one file per language listed in pack.toml
+    ru.toml</code></pre>
+
+    <h3><code>pack.toml</code></h3>
+
+    <pre><code class="language-toml">id = "my_pack"
+name = "My Pack"
+version = "0.1.0"
+description = "Short summary."
+authors = ["Your Name"]
+languages = ["en", "ru"]</code></pre>
+
+    <dl class="fields">
+      <dt>id</dt>
+      <dd>Used for <code>events.json</code> and as the default key namespace when an <code>.hfd</code> file omits <code>namespace</code>.</dd>
+      <dt>languages</dt>
+      <dd>Defaults to <code>["en"]</code>. Only <code>en</code> (<code>windows-1252</code>) and <code>ru</code> (<code>windows-1251</code>) have code-page encoders today; another language is accepted by the parser but cannot be encoded yet.</dd>
+    </dl>
+
+    <h2 id="3-writing-an-event-hfd">3. Writing an Event (<code>.hfd</code>)</h2>
+
+    <p>Create <code>my_pack/events/harbor.hfd</code>:</p>
+
+    <pre><code class="language-plaintext">namespace my_pack
+
+event harbor_informant {
+    on: city_arrival
+    weight: 10
+    max_fires: 1
+
+    say HIRE left [shadow] {
+        $harbor.opening
+    }
+
+    choice $harbor.pay {
+        do: {
+            gold -= 500
+            intel += 3
+        }
+        -&gt; @paid
+    }
+
+    choice $harbor.threaten {
+        test: trait.force = 2 on_fail -&gt; @laughed_off
+        do: {
+            trait.force += 1
+            intel += 3
+        }
+        -&gt; @paid
+    }
+
+    choice $harbor.leave -&gt; stop
+
+    @paid {
+        say HIRE left [approve] {
+            $harbor.paid
+        }
+        -&gt; stop
+    }
+
+    @laughed_off {
+        say HIRE right {
+            $harbor.laughed_off
+        }
+        do: { moral -= 1 }
+        -&gt; stop
+    }
+}</code></pre>
+
+    <p>And the two prose tables, saved as plain UTF-8:</p>
+
+    <div class="wide cols">
+      <div>
+        <h4>my_pack/loc/en.toml</h4>
+        <pre><code class="language-toml">[harbor]
+opening = "A dock clerk offers you a grease-stained dispatch log."
+pay = "Give him five hundred."
+threaten = "Take the log from his hand."
+leave = "Not interested."
+paid = "{color=#C8A165}Three callsigns, fresh from this morning.{color=#FFFFFF}"
+laughed_off = "His cousins step out from behind a fuel drum. You leave empty-handed."</code></pre>
+      </div>
+      <div>
+        <h4>my_pack/loc/ru.toml</h4>
+        <pre><code class="language-toml">[harbor]
+opening = "Портовый писарь протягивает засаленный вахтенный журнал."
+pay = "Дать ему пятьсот."
+threaten = "Забрать журнал из рук."
+leave = "Не интересует."
+paid = "{color=#C8A165}Три позывных, сегодняшние.{color=#FFFFFF}"
+laughed_off = "Из-за топливных бочек выходят его родичи. Вы уходите ни с чем."</code></pre>
+      </div>
+    </div>
+
+    <p>Check and build from the <code>hf_events/</code> directory:</p>
+
+    <pre><code class="language-bash">cargo run --release -- check my_pack
+
+cargo run --release -- build my_pack
+cargo run --release -- inspect my_pack/build</code></pre>
+
+    <figure class="wide">
+      <svg viewBox="0 0 900 320" style="width:100%; height:auto; max-width:900px;" role="img" aria-label="Flow graph of the harbor_informant event: opening line, three choices, two labelled outcomes and a terminal stop">
+        <defs>
+          <marker id="arrow2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)" />
+          </marker>
+        </defs>
+
+        <!-- opening -->
+        <rect x="300" y="16" width="300" height="56" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="450" y="40" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">say HIRE left [shadow]</text>
+        <text x="450" y="60" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="12">$harbor.opening</text>
+
+        <!-- fan out -->
+        <path d="M 450 72 V 92 H 155 V 110" fill="none" stroke="var(--muted)" marker-end="url(#arrow2)" />
+        <path d="M 450 72 V 110" fill="none" stroke="var(--muted)" marker-end="url(#arrow2)" />
+        <path d="M 450 72 V 92 H 745 V 110" fill="none" stroke="var(--muted)" marker-end="url(#arrow2)" />
+
+        <!-- choices -->
+        <rect x="20" y="112" width="270" height="76" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="155" y="134" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">choice $harbor.pay</text>
+        <text x="155" y="154" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">do: gold −500, intel +3</text>
+        <text x="155" y="172" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="12">-&gt; @paid</text>
+
+        <rect x="315" y="112" width="270" height="76" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="450" y="134" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">choice $harbor.threaten</text>
+        <text x="450" y="154" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">test: trait.force = 2</text>
+        <text x="450" y="172" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">do: force += 1, intel +3</text>
+
+        <rect x="610" y="112" width="270" height="76" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="745" y="134" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">choice $harbor.leave</text>
+        <text x="745" y="154" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="12">-&gt; stop</text>
+
+        <!-- choice edges -->
+        <path d="M 155 188 V 248" fill="none" stroke="var(--muted)" marker-end="url(#arrow2)" />
+        <path d="M 425 188 V 218 H 215 V 248" fill="none" stroke="var(--muted)" marker-end="url(#arrow2)" />
+        <path d="M 475 188 V 248" fill="none" stroke="var(--muted)" marker-end="url(#arrow2)" />
+        <path d="M 745 188 V 248" fill="none" stroke="var(--muted)" marker-end="url(#arrow2)" />
+        <text x="300" y="212" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">pass</text>
+        <text x="492" y="222" fill="var(--warn)" font-family="var(--font-sans)" font-size="12">fail</text>
+
+        <!-- outcomes -->
+        <rect x="20" y="250" width="270" height="56" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="155" y="272" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">@paid</text>
+        <text x="155" y="292" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">say HIRE left [approve] → stop</text>
+
+        <rect x="315" y="250" width="270" height="56" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="450" y="272" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">@laughed_off</text>
+        <text x="450" y="292" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">say HIRE right · moral −1 → stop</text>
+
+        <rect x="610" y="250" width="270" height="56" rx="6" fill="none" stroke="var(--muted)" stroke-dasharray="5 4" />
+        <text x="745" y="272" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">stop</text>
+        <text x="745" y="292" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">event ends</text>
+      </svg>
+      <figcaption>The compiled shape of <code>harbor_informant</code>: one opening screen, three answers, and two labelled outcomes. The <code>test:</code> gate routes a failed check to <code>@laughed_off</code> through a generated <code>_FAIL</code> relay.</figcaption>
+    </figure>
+
+    <p><code>my_pack/build/</code> then contains:</p>
+
+    <ul>
+      <li><strong><code>dialogs/en.tsv</code>, <code>dialogs/ru.tsv</code></strong> — plain-text <code>#KEY&lt;TAB&gt;value</code> tables, so you can read and diff exactly what was generated.</li>
+      <li><strong><code>dialogs/en.seria_enc</code>, <code>dialogs/ru.seria_enc</code></strong> — the same entries in HighFleet's XOR stream cipher and the per-language Windows code page.</li>
+      <li><strong><code>events.json</code></strong> — pack id plus, for each event: <code>name</code>, <code>namespace</code>, <code>root_key</code>, <code>trigger</code>, <code>weight</code>, <code>max_fires</code>, <code>cooldown_days</code>, <code>node_count</code>.</li>
+      <li><strong><code>README.txt</code></strong> — a short note restating that these are overlays, not replacements for <code>Data/Dialogs/*.seria_enc</code>.</li>
+    </ul>
+
+    <div class="callout">
+      <div class="callout-title">When does the harbor informant appear?</div>
+      <p>The intended encounter is a random draw on city arrival. See <a href="#8-event-triggers">Event triggers</a> for what you can verify now and what requires the runtime.</p>
+    </div>
+
+    <h2 id="4-hfd-reference">4. <code>.hfd</code> Reference</h2>
+
+    <p>Comments are <code>// ...</code> or <code># ...</code> to end of line. Inside <code>{ ... }</code> blocks, <code>;</code> and <code>,</code> between items are optional.</p>
+
+    <h3>File header</h3>
+
+    <pre><code class="language-plaintext">namespace corsair</code></pre>
+
+    <p>Optional; defaults to <code>pack.toml</code>'s <code>id</code>. Every generated dialogue key has the shape <code>HFE_&lt;NAMESPACE&gt;_&lt;EVENT&gt;_&lt;N&gt;</code>, so packs with different namespaces cannot collide with each other or with vanilla.</p>
+
+    <h3>Event header</h3>
+
+    <pre><code class="language-plaintext">event some_name {
+    on: city_arrival      // city_arrival | campaign_start | intercom | scripted_only
+    weight: 10            // relative draw weight, default 10
+    max_fires: 1          // omit for repeatable events
+    cooldown_days: 10     // minimum days between fires
+    ...
+}</code></pre>
+
+    <p>An unknown <code>on:</code> value is a warning (<code>event-trigger-unknown</code>), not an error, because the trigger list is expected to grow with the Phase-2 runtime.</p>
+
+    <h3>Nodes</h3>
+
+    <p>Every screen the player sees is one of three statements:</p>
+
+    <pre><code class="language-plaintext">// Spoken line with a portrait
+say PETR left [salute, shadow] { $some.line }
+
+// Narration without a speaker (&lt;EVENT&gt;)
+narrate [music=Duduk_4_ever] { $some.narration }
+
+// Full-screen event card (&lt;EVENT_CARD&gt;)
+card title=$some.title image=event_daavat music=Bois {
+    $some.card_body
+}</code></pre>
+
+    <dl class="fields">
+      <dt>say &lt;NPC&gt;</dt>
+      <dd>The vanilla speakers are <code>PETR</code>, <code>DAUD</code>, <code>FASIL</code>, <code>BOY</code>, <code>GIRL</code>, <code>OMAR</code>, <code>GOVERNOR</code>, <code>AIRBORNE</code>, <code>HISSID</code>, <code>HARISHID</code>, <code>SCOUT</code>, <code>VETERAN</code>, <code>KNIGHT</code>, <code>PROPHET</code>, <code>HIRE</code>, <code>LOCAL</code>. Any other name is accepted with an <code>npc-custom</code> warning, because a custom Tarkhan needs the Phase-2 runtime to exist first.</dd>
+      <dt>left | center | right</dt>
+      <dd>Portrait side: <code>left</code> is <code>&lt;SIDE=1&gt;</code>, <code>center</code> is <code>&lt;SIDE=0&gt;</code>, <code>right</code> is <code>&lt;SIDE=-1&gt;</code>. Omit it to leave the current side unchanged.</dd>
+      <dt>[flags]</dt>
+      <dd>Bare flags: <code>salute</code>, <code>approve</code>, <code>nospeak</code>, <code>nobottom</code>, <code>background_off</code>. Flags with an optional integer: <code>shadow</code> / <code>shadow=1</code>, <code>fadeaway</code> / <code>fadeaway=1</code>.</dd>
+      <dt>[key=value]</dt>
+      <dd><code>bg=&lt;anim&gt;</code> (alias <code>background=</code>), <code>illustration=&lt;value&gt;</code>, <code>music=&lt;name&gt;</code>, <code>sound=&lt;name&gt;</code>, <code>ambient=&lt;name&gt;</code>, <code>sprite=&lt;suffix&gt;</code> (alias <code>sprite_add=</code>).</dd>
+      <dt>card attributes</dt>
+      <dd><code>title=&lt;text&gt;</code> is required; <code>image=&lt;animation&gt;</code> defaults to <code>event_noimage</code>; <code>music=</code> and <code>sound=</code> are optional.</dd>
+    </dl>
+
+    <h3>Text and inline markup</h3>
+
+    <p>Wherever <code>&lt;text&gt;</code> appears you can write either:</p>
+
+    <ul>
+      <li><strong><code>$section.key</code></strong> — looked up in <code>loc/&lt;lang&gt;.toml</code>. The recommended form, and the only warning-free one in a multi-language pack.</li>
+      <li><strong><code>"inline string"</code></strong> — convenient while prototyping a single-language pack.</li>
+    </ul>
+
+    <p>Inside strings:</p>
+
+    <ul>
+      <li><code>{color=#RRGGBB}</code> and <code>{color=#AARRGGBB}</code> are converted to HighFleet's decimal ARGB integers: <code>{color=#C8A165}</code> becomes <code>{color=4291338597}</code>.</li>
+      <li>Native curly tags such as <code>{glossary=Gerat,GLOSS_GERAT}</code> and <code>{animation=LMB}</code> pass straight through.</li>
+      <li>Multi-line strings are collapsed onto one line with single spaces, because <code>LoadDialogue</code> strips raw newlines without inserting a space.</li>
+      <li><code>#</code>, <code>&lt;</code> and <code>&gt;</code> in prose are rejected at check time: <code>#</code> splits the dialogue table, and <code>&lt;...&gt;</code> is parsed as a command tag.</li>
+      <li>Every character must be encodable in the language's code page (the <code>text</code> check reports <code>codepage-unmappable</code>).</li>
+    </ul>
+
+    <h3>Flow, labels, and choices</h3>
+
+    <p>Consecutive <code>say</code> / <code>narrate</code> / <code>card</code> nodes advance automatically through an explicit <code>&lt;SCR=CONTINUE|NEXT_KEY&gt;</code>. Every event must end in either <code>choice</code> buttons or an explicit <code>-&gt;</code> jump:</p>
+
+    <ul>
+      <li><code>-&gt; @label</code> — continue at <code>@label { ... }</code> in the same event.</li>
+      <li><code>-&gt; stop</code> — end the event (<code>&lt;SCR=STOP&gt;</code>).</li>
+      <li><code>-&gt; exit</code> — close the dialogue (<code>&lt;SCR=EXIT&gt;</code>).</li>
+      <li><code>-&gt; external("SOME_KEY")</code> — jump to a raw dialogue key outside this event.</li>
+    </ul>
+
+    <p>Choices attach to the node immediately above them. <strong>At most 3 choices per node</strong> — the dialogue panel draws three answer rows and the vanilla tables never exceed three:</p>
+
+    <pre><code class="language-plaintext">choice $text {
+    require: trait.wealth = 2
+    test: trait.force = 2 on_fail -&gt; @failed
+    do: { gold -= 500; moral += 1 }
+    -&gt; @next
+}
+
+// Short form when there are no clauses:
+choice $leave -&gt; stop</code></pre>
+
+    <figure class="wide">
+      <svg viewBox="0 0 900 240" style="width:100%; height:auto; max-width:900px;" role="img" aria-label="How require, test and dice clauses lower to native tags and what the player sees">
+        <defs>
+          <marker id="arrow3" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)" />
+          </marker>
+        </defs>
+
+        <!-- column 1: require -->
+        <rect x="20" y="16" width="270" height="44" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="155" y="43" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">require: trait.wealth = 2</text>
+        <path d="M 155 60 V 92" fill="none" stroke="var(--muted)" marker-end="url(#arrow3)" />
+        <rect x="20" y="96" width="270" height="40" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="155" y="121" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">PRECHECK_WEALTH=2</text>
+        <path d="M 155 136 V 168" fill="none" stroke="var(--muted)" marker-end="url(#arrow3)" />
+        <rect x="20" y="172" width="270" height="56" rx="6" fill="none" stroke="var(--border)" />
+        <text x="155" y="195" text-anchor="middle" fill="var(--text)" font-family="var(--font-sans)" font-size="12">Button hidden when unmet.</text>
+        <text x="155" y="213" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">No _FAIL entry involved.</text>
+
+        <!-- column 2: test -->
+        <rect x="315" y="16" width="270" height="44" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="450" y="43" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">test: trait.force = 2</text>
+        <path d="M 450 60 V 92" fill="none" stroke="var(--muted)" marker-end="url(#arrow3)" />
+        <rect x="315" y="96" width="270" height="40" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="450" y="121" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">CHECK_FORCE=2</text>
+        <path d="M 450 136 V 168" fill="none" stroke="var(--muted)" marker-end="url(#arrow3)" />
+        <rect x="315" y="172" width="270" height="56" rx="6" fill="none" stroke="var(--border)" />
+        <text x="450" y="195" text-anchor="middle" fill="var(--text)" font-family="var(--font-sans)" font-size="12">Button always offered. On failure</text>
+        <text x="450" y="213" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">the engine reads &lt;target&gt;_FAIL.</text>
+
+        <!-- column 3: dice -->
+        <rect x="610" y="16" width="270" height="44" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="745" y="43" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">dice: 75 on_fail -&gt; @label</text>
+        <path d="M 745 60 V 92" fill="none" stroke="var(--muted)" marker-end="url(#arrow3)" />
+        <rect x="610" y="96" width="270" height="40" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="745" y="121" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">DICE=75</text>
+        <path d="M 745 136 V 168" fill="none" stroke="var(--muted)" marker-end="url(#arrow3)" />
+        <rect x="610" y="172" width="270" height="56" rx="6" fill="none" stroke="var(--border)" />
+        <text x="745" y="195" text-anchor="middle" fill="var(--text)" font-family="var(--font-sans)" font-size="12">Button always offered. On failure</text>
+        <text x="745" y="213" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">the engine reads &lt;target&gt;_FAIL.</text>
+      </svg>
+      <figcaption><code>require:</code> hides the button; <code>test:</code> and <code>dice:</code> show it and rely on a generated <code>&lt;target&gt;_FAIL</code> relay that jumps to your <code>on_fail</code> label.</figcaption>
+    </figure>
+
+    <ul>
+      <li><strong><code>require: trait.&lt;t&gt; = &lt;n&gt;</code></strong> compiles to <code>PRECHECK_&lt;TRAIT&gt;=n</code>. Vanilla semantics: the button is <strong>hidden</strong> when the condition is not met, and no <code>_FAIL</code> entry is involved.</li>
+      <li><strong><code>test: trait.&lt;t&gt; = &lt;n&gt; on_fail -&gt; @label</code></strong> compiles to <code>CHECK_&lt;TRAIT&gt;=n</code>. The button is always offered; when the check fails the engine looks up <code>&lt;target&gt;_FAIL</code>, so the compiler emits a relay entry <code>&lt;target&gt;_FAIL</code> that jumps to <code>@label</code>.</li>
+      <li><strong><code>dice: &lt;1..99&gt; on_fail -&gt; @label</code></strong> compiles to <code>DICE=&lt;pct&gt;</code>, with the same <code>_FAIL</code> relay behaviour as <code>test:</code>.</li>
+      <li>A single choice cannot use both <code>test:</code> and <code>dice:</code>, because both would need the same <code>&lt;target&gt;_FAIL</code> key. Split them across two nodes.</li>
+      <li><strong>Traits:</strong> <code>fear</code>, <code>romani</code>, <code>gerat</code>, <code>faith</code>, <code>right</code> (alias <code>order</code>), <code>force</code>, <code>wealth</code>, <code>kindness</code>.</li>
+    </ul>
+
+    <h3>Effects (<code>do { ... }</code>)</h3>
+
+    <p>Effects attach to a <code>choice</code> (<code>do: { ... }</code> before the <code>-&gt;</code>) or to a <code>say</code> / <code>narrate</code> / <code>card</code> node (<code>do: { ... }</code> right below it).</p>
+
+    <div class="callout warn">
+      <div class="callout-title">Node-level do cannot share a node with choices</div>
+      <p>The engine only reads <code>&lt;SCR&gt;</code> as a continuation or verb there, so the effects would be lost. Move them into each choice, or into a preceding narration node (diagnostic <code>effects-on-choice-node</code>).</p>
+    </div>
+
+    <p>Every token below except <code>TRG_ADD</code>, <code>NO_SHIPWORKS</code>, and <code>NO_SUPPLIES</code> was found in the vanilla 1.163 English table. <code>NO_SHIPWORKS</code> and <code>NO_SUPPLIES</code> are native action handlers in <code>mainDialogWithChoices</code> (<code>0x1400b02f6</code> / <code>0x1400b033c</code>), although no stock dialogue entry uses them. There is no native refuel-denial action in Steam 1.163 (neither the executable nor the English/Russian dialogue tables define one), so the language does not offer a <code>no_refuel</code> effect:</p>
+
+    <div class="table-wrap wide">
+      <table>
+        <thead>
+          <tr><th><code>.hfd</code></th><th>Compiled tag</th><th>Meaning</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>gold += 1000</code> / <code>gold -= 500</code></td><td><code>GOLD=1000</code> / <code>GOLD=-500</code></td><td>Add or subtract cash</td></tr>
+          <tr><td><code>moral += 2</code> / <code>moral -= 1</code></td><td><code>MORAL=2</code> / <code>MORAL=-1</code></td><td>Fleet morale (<code>morale</code> also accepted)</td></tr>
+          <tr><td><code>crew -= 10</code></td><td><code>CREW=-10</code></td><td>Crew casualties or additions</td></tr>
+          <tr><td><code>fuel += 5000</code> / <code>fuel all</code></td><td><code>FUEL=5000</code> / <code>FUEL=ALL</code></td><td>Add fuel / fill tanks</td></tr>
+          <tr><td><code>intel += 3</code></td><td><code>INTEL=3</code></td><td>Add intel points</td></tr>
+          <tr><td><code>nomove(48)</code> / <code>nomove=48</code></td><td><code>NOMOVE=48</code></td><td>Ground the fleet for N hours</td></tr>
+          <tr><td><code>wound(24)</code> / <code>wound</code></td><td><code>WOUND=24</code></td><td>Wound duration in hours (<code>wound</code> alone means 24)</td></tr>
+          <tr><td><code>no_repair</code>, <code>no_rest</code>, <code>treason_high</code></td><td><code>NO_REPAIR</code>, <code>NO_REST</code>, <code>TREASON_HIGH</code></td><td>City / status flags</td></tr>
+          <tr><td><code>no_shipworks</code>, <code>no_supplies</code></td><td><code>NO_SHIPWORKS</code>, <code>NO_SUPPLIES</code></td><td>Native city denial actions: hide the shipworks or supplies button and clear that city service for later visits</td></tr>
+          <tr><td><code>trait.faith += 1</code></td><td><code>FAITH=1</code></td><td>Personality points</td></tr>
+          <tr><td><code>medal.gerat -= 1</code></td><td><code>LEVEL_GERAT=-1</code></td><td>Personality level</td></tr>
+          <tr><td><code>loyalty(FASIL) += 1</code></td><td><code>FASIL=1</code></td><td>Tarkhan loyalty (<code>3</code> = one star); vanilla only accepts the 14 loyalty NPCs</td></tr>
+          <tr><td><code>join(Intrepid)</code> / <code>join(Nomad, DAUD)</code></td><td><code>JOIN=Intrepid</code> / <code>JOIN=Nomad,DAUD</code></td><td>Add a vanilla ship design (and optional NPC) to the fleet</td></tr>
+          <tr><td><code>leave(DAUD)</code></td><td><code>LEAVE=DAUD</code></td><td>Dismiss an NPC</td></tr>
+          <tr><td><code>flag.MY_FLAG = 1</code></td><td><code>&lt;TRG=MY_FLAG|1&gt;</code> (node header) / <code>TRG=MY_FLAG|1</code> (choice)</td><td>Set a named profile trigger</td></tr>
+          <tr><td><code>flag.MY_COUNTER += 1</code></td><td><code>TRG_ADD=MY_COUNTER|1</code></td><td>Increment a named trigger. <strong>Unverified:</strong> <code>TRG_ADD</code> appears only in a <code>Dialog_ExecuteChoiceActions</code> docstring, never in vanilla data, so the compiler warns (<code>trigger-add-unverified</code>)</td></tr>
+          <tr><td><code>raw("END_BRIEFING|0")</code></td><td><code>END_BRIEFING|0</code></td><td>Escape hatch for any native token the compiler does not model</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>Node-level <code>flag.</code> writes become a <code>&lt;TRG=...&gt;</code> header tag, which is where vanilla puts it; choice-level writes become <code>TRG=...</code> inside the <code>&lt;ANS=...&gt;</code> token list.</p>
+
+    <h2 id="5-adding-custom-art-audio-res-rules">5. Adding Custom Art &amp; Audio (<code>.res</code> Rules)</h2>
+
+    <p>HighFleet loads stock HGE resource scripts (<code>Media/media.res</code>). Even before the runtime <code>.res</code> mounter exists, follow these rules so your assets drop straight into Phase 2.</p>
+
+    <figure class="wide">
+      <svg viewBox="0 0 900 170" style="width:100%; height:auto; max-width:900px;" role="img" aria-label="Comparison of the Media/Tex folder, which is unsafe for custom art, and a pack-local tex folder, which is safe">
+        <rect x="20" y="16" width="410" height="138" rx="8" fill="var(--warn-soft)" stroke="var(--warn)" />
+        <text x="40" y="44" fill="var(--warn)" font-family="var(--font-mono)" font-size="13" font-weight="600">Media/Tex/*.png — avoid</text>
+        <text x="40" y="72" fill="var(--text)" font-family="var(--font-sans)" font-size="12">Texture_LoadAllFromFolder scans this folder,</text>
+        <text x="40" y="92" fill="var(--text)" font-family="var(--font-sans)" font-size="12">strips the last character of the name, and indexes</text>
+        <text x="40" y="112" fill="var(--text)" font-family="var(--font-sans)" font-size="12">by atoi(last_char) − 1. A non-digit ending gives −1.</text>
+        <text x="40" y="136" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">Keep atlases in your pack or a subfolder instead.</text>
+
+        <rect x="470" y="16" width="410" height="138" rx="8" fill="var(--ok-soft)" stroke="var(--ok)" />
+        <text x="490" y="44" fill="var(--ok)" font-family="var(--font-mono)" font-size="13" font-weight="600">Modloader/events/&lt;pack&gt;/tex/ — use this</text>
+        <text x="490" y="72" fill="var(--text)" font-family="var(--font-sans)" font-size="12">Pack-local atlases are mounted through the pack's</text>
+        <text x="490" y="92" fill="var(--text)" font-family="var(--font-sans)" font-size="12">media.res, so stock textures and other mods stay</text>
+        <text x="490" y="112" fill="var(--text)" font-family="var(--font-sans)" font-size="12">untouched, and Steam verification cannot wipe them.</text>
+        <text x="490" y="136" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">A subfolder such as Media/Tex/MyMod/ also works.</text>
+      </svg>
+      <figcaption>The single most destructive asset mistake is dropping a PNG into the stock <code>Media/Tex/</code> root.</figcaption>
+    </figure>
+
+    <ol>
+      <li><strong>Never put custom <code>.png</code> files directly in <code>Media/Tex/</code>.</strong> At startup <code>Texture_LoadAllFromFolder</code> (<code>0x140170e30</code>) scans <code>Media/Tex/*.png</code> non-recursively, strips <code>.png</code> and the <strong>last character</strong>, then indexes by <code>atoi(last_char) - 1</code>. A non-digit ending yields index <code>-1</code>. Keep atlases in your pack (<code>tex/atlas.png</code>) or a subfolder (<code>Media/Tex/MyMod/atlas.png</code>).</li>
+      <li><strong>Naming the game expects:</strong>
+        <ul>
+          <li><strong>Event card image:</strong> <code>Animation event_&lt;name&gt;</code>, used as <code>card title=... image=event_&lt;name&gt;</code>. Vanilla examples: <code>event_daavat</code>, <code>event_execution</code>.</li>
+          <li><strong>Full-screen background:</strong> <code>Animation &lt;bg_name&gt;</code> (<code>1920x1080</code>), used as <code>[bg=&lt;bg_name&gt;]</code>.</li>
+          <li><strong>New Tarkhan <code>&lt;ID&gt;</code></strong> (Phase 2): <code>Animation &lt;ID&gt;_C</code> and <code>Animation &lt;ID&gt;_S</code> (portraits, <code>resgroup = 0</code>, <code>frames = 1</code>), plus <code>Animation icon_&lt;id_lowercase&gt;</code> for the top-left support bar.</li>
+        </ul>
+      </li>
+      <li><strong>Minimal <code>media.res</code> inside a pack:</strong> use unique names for both the atlas and the animation. For a new Tarkhan, portraits alone do not create a character: the runtime must also create the NPC record when a new campaign begins.</li>
+      <li><strong>Sounds:</strong> <code>.wav</code> files can be played by relative path (<code>sound="Media\\Snd\\custom\\bell.wav"</code>) without editing <code>Media/Snd/sound.res</code>, or declared as <code>Sound &lt;name&gt; { filename = ... resgroup = 3 }</code> in the pack's <code>media.res</code>.</li>
+    </ol>
+
+    <pre><code class="language-plaintext">Texture corsair_atlas
+{
+ filename = Modloader/events/corsair_tales/tex/corsair_atlas.png
+ resgroup = 0
+}
+
+Animation event_drowned_convoy
+{
+ texture = corsair_atlas
+ rect = 0,0,640,320
+ hotspot = 320,160
+ zorder = 0.000000
+ resgroup = 0
+ frames = 1
+}</code></pre>
+
+    <h2 id="6-cli-cheat-sheet">6. CLI Cheat Sheet</h2>
+
+    <pre><code class="language-bash"># Validate syntax, labels, choice counts, EN/RU key parity, code pages, and vanilla collisions:
+cargo run --release -- check path/to/pack \
+    --vanilla ~/.local/share/Steam/steamapps/common/HighFleet/Data/Dialogs/english.seria_enc
+
+# Build dialogs/{en,ru}.seria_enc + dialogs/{en,ru}.tsv + events.json:
+cargo run --release -- build path/to/pack [--out &lt;dir&gt;]
+
+# Inspect any vanilla or modded .seria_enc table as plain UTF-8 TSV:
+cargo run --release -- decode path/to/english.seria_enc en --out /tmp/opencode/english.tsv
+cargo run --release -- decode path/to/russian.seria_enc ru --out /tmp/opencode/russian.tsv
+
+# List all dialogue keys in a .seria_enc table:
+cargo run --release -- keys path/to/english.seria_enc en</code></pre>
+
+    <figure class="wide">
+      <svg viewBox="0 0 900 200" style="width:100%; height:auto; max-width:900px;" role="img" aria-label="Build pipeline from pack sources through check and build to the generated overlay files, with the runtime step marked as not yet available">
+        <defs>
+          <marker id="arrow4" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="var(--muted)" />
+          </marker>
+        </defs>
+
+        <rect x="20" y="24" width="180" height="70" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="110" y="48" text-anchor="middle" fill="var(--text)" font-family="var(--font-sans)" font-size="13" font-weight="600">pack sources</text>
+        <text x="110" y="68" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="12">pack.toml · events/*.hfd</text>
+        <text x="110" y="84" text-anchor="middle" fill="var(--muted)" font-family="var(--font-mono)" font-size="12">loc/*.toml</text>
+
+        <path d="M 200 59 H 246" fill="none" stroke="var(--muted)" marker-end="url(#arrow4)" />
+
+        <rect x="250" y="24" width="150" height="70" rx="6" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="325" y="52" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">check</text>
+        <text x="325" y="72" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">errors block the build</text>
+
+        <path d="M 400 59 H 446" fill="none" stroke="var(--muted)" marker-end="url(#arrow4)" />
+
+        <rect x="450" y="24" width="150" height="70" rx="6" fill="var(--accent-soft)" stroke="var(--accent)" />
+        <text x="525" y="52" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="13">build</text>
+        <text x="525" y="72" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="12">one walk per language</text>
+
+        <path d="M 600 59 H 636" fill="none" stroke="var(--muted)" marker-end="url(#arrow4)" />
+
+        <rect x="640" y="12" width="250" height="26" rx="5" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="765" y="30" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="12">dialogs/en.tsv · ru.tsv</text>
+        <rect x="640" y="46" width="250" height="26" rx="5" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="765" y="64" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="12">dialogs/*.seria_enc</text>
+        <rect x="640" y="80" width="250" height="26" rx="5" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="765" y="98" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="12">events.json</text>
+        <rect x="640" y="114" width="250" height="26" rx="5" fill="var(--surface-2)" stroke="var(--border)" />
+        <text x="765" y="132" text-anchor="middle" fill="var(--text)" font-family="var(--font-mono)" font-size="12">README.txt</text>
+
+        <rect x="20" y="146" width="580" height="40" rx="6" fill="none" stroke="var(--muted)" stroke-dasharray="5 4" />
+        <text x="310" y="171" text-anchor="middle" fill="var(--muted)" font-family="var(--font-sans)" font-size="13">Not yet: the Modloader DLL that mounts packs in game (Phase 2)</text>
+      </svg>
+      <figcaption>Everything up to the overlay files is available today; the step that puts them in front of a player is not.</figcaption>
+    </figure>
+
+    <ul>
+      <li><code>check</code> exits non-zero when any diagnostic has error severity; warnings alone still exit zero.</li>
+      <li>Use <code>hf-events inspect &lt;build-dir&gt;</code> to validate the <strong>built</strong> overlay before sharing it. It reads the languages in <code>events.json</code>, checks each encrypted fragment for duplicate keys and missing event roots, and compares the key sets. Rebuild pre-0.2 packs first.</li>
+      <li><code>inspect</code> does not launch HighFleet and does not verify that artwork renders.</li>
+    </ul>
+
+    <h2 id="7-diagnostic-codes">7. Diagnostic Codes</h2>
+
+    <h3>Errors — these block the build</h3>
+
+    <div class="table-wrap wide">
+      <table>
+        <thead>
+          <tr><th>Code</th><th>Cause</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>parse-*</code>, <code>lex-*</code></td><td>Syntax error in <code>.hfd</code></td></tr>
+          <tr><td><code>choice-too-many</code></td><td>More than 3 <code>choice</code> items on one node</td></tr>
+          <tr><td><code>choice-without-speaker</code></td><td><code>choice</code> with no preceding <code>say</code> / <code>narrate</code> / <code>card</code> in the block</td></tr>
+          <tr><td><code>choice-after-jump</code></td><td><code>choice</code> after an explicit <code>-&gt;</code> on the same node</td></tr>
+          <tr><td><code>choice-illegal-char</code></td><td><code>|</code> or <code>&gt;</code> inside choice text (reserved by <code>&lt;ANS=...&gt;</code>)</td></tr>
+          <tr><td><code>gate-conflict</code></td><td>Two different <code>on_fail</code> targets resolving to the same <code>&lt;target&gt;_FAIL</code> key</td></tr>
+          <tr><td><code>effects-on-choice-node</code></td><td>Node-level <code>do { ... }</code> on a node with <code>choice</code> buttons</td></tr>
+          <tr><td><code>flow-dangling-end</code></td><td>A block ends with no <code>choice</code> and no <code>-&gt;</code></td></tr>
+          <tr><td><code>flow-unreachable</code></td><td>A statement after a node that already ended</td></tr>
+          <tr><td><code>target-unknown-label</code></td><td><code>-&gt; @label</code> with no matching label</td></tr>
+          <tr><td><code>label-duplicate</code></td><td>Two <code>@label</code> blocks with the same name</td></tr>
+          <tr><td><code>label-empty</code></td><td><code>@label</code> block with no <code>card</code> / <code>say</code> / <code>narrate</code></td></tr>
+          <tr><td><code>event-duplicate</code></td><td>Two events with the same name and namespace</td></tr>
+          <tr><td><code>text-hash</code></td><td><code>#</code> in dialogue prose</td></tr>
+          <tr><td><code>text-angle</code></td><td>Raw <code>&lt;</code> or <code>&gt;</code> in dialogue prose</td></tr>
+          <tr><td><code>markup-color</code></td><td><code>{color=#...}</code> with a bad hex value or no closing <code>}</code></td></tr>
+          <tr><td><code>codepage-unmappable</code></td><td>Character outside the language code page</td></tr>
+          <tr><td><code>loc-unresolved</code></td><td><code>$key</code> missing from a declared language</td></tr>
+          <tr><td><code>loc-missing</code></td><td><code>pack.toml</code> lists a language with no <code>loc/&lt;lang&gt;.toml</code></td></tr>
+          <tr><td><code>key-collision</code></td><td>Generated key already exists in the <code>--vanilla</code> table</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Warnings — the build succeeds, but read them</h3>
+
+    <div class="table-wrap wide">
+      <table>
+        <thead>
+          <tr><th>Code</th><th>Cause</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>loc-unused</code></td><td><code>loc</code> key that no <code>.hfd</code> references</td></tr>
+          <tr><td><code>inline-text-multilang</code></td><td>Inline string in a pack with more than one language</td></tr>
+          <tr><td><code>npc-custom</code></td><td>Speaker outside the 16 vanilla NPCs</td></tr>
+          <tr><td><code>loyalty-custom-npc</code></td><td><code>loyalty(...)</code> for a non-vanilla NPC</td></tr>
+          <tr><td><code>trigger-add-unverified</code></td><td><code>flag.X += n</code> emits <code>TRG_ADD</code>, which no vanilla entry uses</td></tr>
+          <tr><td><code>event-trigger-unknown</code></td><td><code>on:</code> value outside the Phase-1 trigger list</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h2 id="8-event-triggers">8. Event triggers</h2>
+
+    <div class="callout warn">
+      <div class="callout-title">Can I make the harbor informant appear in game today? No.</div>
+      <p><code>on: city_arrival</code> tells the compiler <em>when you want the encounter to be considered</em>. <code>build</code> writes that request to <code>events.json</code>; vanilla HighFleet does not read it. There is no “fire event” CLI command.</p>
+    </div>
+
+    <h3>Choose what starts the first screen</h3>
+
+    <p>Set <code>on:</code> inside the <code>.hfd</code> event, alongside <code>weight:</code>. Choose it once for both languages. These are the four names the compiler recognizes; the in-game behaviour below is the <strong>runtime design</strong>.</p>
+
+    <div class="table-wrap wide">
+      <table>
+        <thead>
+          <tr><th><code>on:</code></th><th>When to use it</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>city_arrival</code></td><td>A dockside encounter. The player arrives at a city; the event can be drawn from eligible encounters. Docking is an opportunity, not a guarantee.</td></tr>
+          <tr><td><code>campaign_start</code></td><td>An introduction tied to starting a <strong>new</strong> campaign. Loading an existing save is not a campaign start.</td></tr>
+          <tr><td><code>intercom</code></td><td>Officer or bridge chatter offered through the fleet intercom. No intercom dispatcher for packs is implemented yet.</td></tr>
+          <tr><td><code>scripted_only</code></td><td>A scene another dialogue explicitly opens. It has no automatic draw. Also the default if you omit <code>on:</code>.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p>For the chapter 3 example, the intended player path is: <strong>start a new campaign with the pack active → dock at a city → if the encounter is drawn, the clerk offers the dispatch log</strong>. Pool registration is designed for New Campaign only; adding a pack halfway through a save will not seed the event there.</p>
+
+    <p><code>weight: 10</code> is a relative draw weight, <strong>not a 10% chance</strong>. <code>max_fires: 1</code> requests at most one appearance per campaign; it does not guarantee one. For a repeatable encounter, omit that cap and use <code>cooldown_days:</code> to request a minimum interval between appearances. These settings are recorded today, not enforced by the CLI.</p>
+
+    <h3>What about greetings, battle results, and story milestones?</h3>
+
+    <p>The four rows above are the <strong>complete recognized <code>on:</code> list</strong>. Three more launch points appear in the framework design. The names below are design labels, <strong>not</strong> values you can enable by typing them into an <code>.hfd</code> file.</p>
+
+    <div class="table-wrap wide">
+      <table>
+        <thead>
+          <tr><th>Planned hook</th><th>What would start the scene</th></tr>
+        </thead>
+        <tbody>
+          <tr><td><code>on_tarkhan_greet</code></td><td>The player clicks a Tarkhan's ship on the city pier. Vanilla opens <code>HELLO_&lt;ID&gt;_1</code>; the proposed hook would attach a scene to that greeting. Simply arriving in the city is not the same action.</td></tr>
+          <tr><td><code>on_post_combat</code></td><td>A tactical battle ends. Victory, retreat, and flagship loss are proposed outcomes to distinguish, not three separate trigger names.</td></tr>
+          <tr><td><code>on_nuclear_escalation</code></td><td>A campaign escalation milestone, such as first nuclear use or the Khiva endgame transition. The design identifies candidate sites; it does not yet expose a working subscription to either milestone.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <details>
+      <summary>Why other vanilla events can appear</summary>
+      <p>The city dispatcher waits at least one campaign day since the last event, then checks its scheduled story queue before the random pool. If nothing scheduled fires and the endwar phase is inactive, it checks discontent before drawing an eligible random event. Individual vanilla events also have conditions such as a particular NPC being alive.</p>
+      <p>A scheduled story beat, a discontent check, and an NPC condition are native selection rules, not additional <code>on:</code> names. Likewise, <code>require:</code>, <code>test:</code> and <code>dice:</code> affect choices <strong>after</strong> a scene opens; they do not start it.</p>
+    </details>
+
+    <h3>Verify the harbor trigger now</h3>
+
+    <ol>
+      <li>From <code>hf_events/</code>, run <code>cargo run --release -- build my_pack</code>, then <code>cargo run --release -- inspect my_pack/build</code>.</li>
+      <li>Open <code>my_pack/build/events.json</code>. Find <code>name: "harbor_informant"</code> and check that <code>trigger</code> is <code>city_arrival</code>, <code>weight</code> is <code>10</code>, and <code>max_fires</code> is <code>1</code>. If <code>trigger</code> is <code>scripted_only</code>, check that you included <code>on:</code>. A misspelled trigger produces <code>event-trigger-unknown</code>; correct it even if the build succeeds.</li>
+      <li>Copy the <code>root_key</code> (<code>HFE_MY_PACK_HARBOR_INFORMANT_1</code> in this example). Search for it in <code>build/dialogs/en.tsv</code> and <code>build/dialogs/ru.tsv</code> inside your pack. Both entries should open with the clerk's line in the corresponding language. This verifies the first screen the dispatcher would open, without starting a campaign.</li>
+    </ol>
+
+    <h3><code>scripted_only</code>: let another scene decide when to enter</h3>
+
+    <p>Suppose the clerk hands over the log. You want the player to read its contents <strong>only if they choose “Open the log”</strong>, not because they dock again. Keep the harbor encounter on <code>city_arrival</code>. Make the log a second event with <code>on: scripted_only</code>: it has a first screen like any other event, but no automatic opportunity to start. Without an incoming jump, that screen can compile successfully and still be unreachable.</p>
+
+    <p><strong>1. Write the destination.</strong> Add this event after the closing brace of <code>harbor_informant</code> in <code>events/harbor.hfd</code>, under the same <code>namespace my_pack</code>:</p>
+
+    <pre><code class="language-plaintext">event dispatch_log {
+    on: scripted_only
+    narrate { $harbor.log_page }
+    -&gt; stop
+}</code></pre>
+
+    <p>Under the existing <code>[harbor]</code> heading in <code>loc/en.toml</code>, add <code>open_log = "Open the log."</code> and <code>log_page = "The last entry lists three callsigns."</code> on separate lines. In <code>loc/ru.toml</code>, add the same keys with <code>open_log = "Открыть журнал."</code> and <code>log_page = "В последней записи указаны три позывных."</code>.</p>
+
+    <p><strong>2. Wire the choice.</strong> Build the pack and copy the <code>root_key</code> for <code>dispatch_log</code> from <code>events.json</code>. In the existing <code>@paid</code> block, replace its <code>-&gt; stop</code> with these two lines, immediately after the clerk's <code>say</code> block:</p>
+
+    <pre><code class="language-plaintext">choice $harbor.open_log -&gt; external("HFE_MY_PACK_DISPATCH_LOG_1")
+choice $harbor.leave -&gt; stop</code></pre>
+
+    <p>The intended sequence is <strong>get the log → choose “Open the log” → read the last entry → end the encounter</strong>. Choosing “Not interested” ends it without opening the log.</p>
+
+    <div class="callout">
+      <div class="callout-title">external is a jump, not a call</div>
+      <p><code>external</code> means <em>outside the current event</em>, not necessarily outside the pack. The destination's <code>-&gt; stop</code> ends the dialogue; it does not return to <code>@paid</code>.</p>
+    </div>
+
+    <p><strong>3. Check both ends.</strong> Rebuild and run <code>hf-events inspect my_pack/build</code>. Search for <code>HFE_MY_PACK_DISPATCH_LOG_1</code> in each language's TSV: find it once <strong>inside the answer button</strong> on the clerk's screen and once <strong>as the key</strong> starting the log screen. <code>inspect</code> checks declared roots but does not resolve every <code>external(...)</code> string, so a typo in the button target can pass inspection. Both records must ultimately be loaded in game; the CLI does not play the scene.</p>
+
+    <p><strong>When is a separate event worthwhile?</strong> If only the clerk can show the log, <code>-&gt; @log_page</code> and a local <code>@log_page { ... }</code> block are simpler, and the compiler checks that the label exists. Use a <code>scripted_only</code> event when several encounters should lead to the same scene, or when you want a separately named entry point. Raising its <code>weight</code> will not schedule it, and setting <code>flag.LOG_FOUND = 1</code> will not open it. Put the jump at the choice or continuation that should actually show the page.</p>
+
+    <h3>Modding a vanilla incident: Pyotr and the ramming order</h3>
+
+    <p>The ramming confrontation is neither a city draw nor an intercom subscription. Steam 1.163 hardcodes when to open <code>TUTORIAL_RAM_1</code> and applies the morale penalty separately. Pyotr's scene is stored in the dialogue table, but the executable checks <code>TUTORIAL_RAM</code> and other conditions to decide whether to open it. The adjacent ramming-order handler applies <strong>−3 morale per count in the native ramming counter</strong>, whether or not the tutorial flag allows the confrontation. One dialogue response leads to a final <code>PETR=-1</code>, a separate character effect.</p>
+
+    <p>Decide what you actually want to mod:</p>
+
+    <div class="table-wrap wide">
+      <table>
+        <thead>
+          <tr><th>I want to…</th><th>Feature needed</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>Change an answer's wording or add a choice to Pyotr's existing confrontation</td><td>Compile a dialogue patch at <code>TUTORIAL_RAM_1</code>; see <a href="#9-edit-a-vanilla-event">chapter 9</a>.</td></tr>
+          <tr><td>Show a different scene after the same occurrence</td><td>Subscribe to a named notification from a verified game hook and open your own <code>scripted_only</code> scene when dialogue is safe.</td></tr>
+          <tr><td>Change the original fleet morale cost</td><td>Expose a ramming-specific override for the native penalty. Adding <code>moral -= 1</code> in your scene adds a new effect; it does not replace the original.</td></tr>
+          <tr><td>React to every actual ram, even when Pyotr says nothing</td><td>Verify a separate combat-side source. The confrontation entry is not proof that it fires for every collision, every order, or every confirmed ram.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3>Custom triggers across mods: emit a signal, subscribe to it</h3>
+
+    <p>A <strong>flag</strong> remembers something (<code>flag.MY_PACK_LOG_FOUND = 1</code>). An <strong>event signal</strong> announces that something just happened. The proposed registry lets a mod publish its own named signal, such as <code>my_pack.dispatch_log_opened</code>, and another pack opt in to react. Setting a flag would not automatically publish a signal.</p>
+
+    <p>For example, the harbor pack could publish <code>my_pack.dispatch_log_opened</code> after the player opens the log, with a documented field such as <code>city_id</code>. A second pack could subscribe and queue its own <code>scripted_only</code> scene. It would not need to replace the harbor pack's dialogue or search for its internal <code>HFE_*</code> keys. If only one pack needs the follow-up, use a plain dialogue jump instead.</p>
+
+    <p><strong>Status:</strong> vanilla answer composition works in <code>preview</code>; applying it in game, native incident subscriptions, and custom signal emission remain runtime work. See <a href="incident-signals.md">Incident and signal design</a> for the proposed modder contract.</p>
+
+    <h2 id="9-edit-a-vanilla-event">9. Edit a vanilla event</h2>
+
+    <p><strong>Use this path when vanilla already starts the scene you want.</strong> Unlike a standalone event, a vanilla edit inherits the game's trigger. Unlike a custom Tarkhan, it does not create an NPC or add anyone to the campaign's pool.</p>
+
+    <h3>Add a third answer to Pyotr's confrontation</h3>
+
+    <p>Open <code>examples/ramming_confrontation/vanilla-patches.toml</code>:</p>
+
+    <pre><code class="language-toml">[[patch]]
+op = "append_answer"
+key = "TUTORIAL_RAM_1"
+text = "ramming.inquiry"
+event = "review_order"</code></pre>
+
+    <p><code>text</code> is a key in <strong>both</strong> locale files; write plain, single-line button text with no markup. <code>event</code> is the name of a <code>scripted_only</code> event in the same pack. The compiler resolves its first dialogue key, so you do not need to copy any <code>HFE_*</code> key by hand.</p>
+
+    <p>From <code>hf_events/</code>, set <code>DIALOGS</code> to your Steam 1.163 <code>Data/Dialogs</code> directory and run:</p>
+
+    <pre><code class="language-bash">DIALOGS="$HOME/.local/share/Steam/steamapps/common/HighFleet/Data/Dialogs"
+cargo run --release -- preview "$DIALOGS" en examples/ramming_confrontation
+cargo run --release -- preview "$DIALOGS" ru examples/ramming_confrontation
+cargo run --release -- build examples/ramming_confrontation</code></pre>
+
+    <p>Each preview prints one edited row, with the two original answers still first and the new answer third. <code>build</code> writes the new scene under <code>build/dialogs/</code> and the localized edit instructions under <code>vanilla_patches</code> in <code>build/events.json</code>. Neither command changes vanilla files or plays the scene.</p>
+
+    <p>When the runtime is available, exercise the case by provoking the vanilla “ORDER / RAMMING” incident and checking that Pyotr's confrontation offers the extra answer. The patch does not make his scene eligible or change the native morale penalty.</p>
+
+    <h3>Reword an existing answer</h3>
+
+    <p>Add an edit like this beneath the previous one and define <code>ramming.deny</code> in both locales:</p>
+
+    <pre><code class="language-toml">[[patch]]
+op = "replace_answer"
+key = "TUTORIAL_RAM_1"
+slot = 1
+expect_target = "TUTORIAL_RAM_YES"
+text = "ramming.deny"</code></pre>
+
+    <ul>
+      <li>Slots are numbered from <strong>1</strong>.</li>
+      <li>The target guard makes the edit fail if slot 1 no longer leads to <code>TUTORIAL_RAM_YES</code>.</li>
+      <li>Only the label changes; the original destination and any effects stay intact.</li>
+    </ul>
+
+    <p>Pass several pack directories to one <code>preview</code> command to check them together. It reads both Steam tables even if you print only one language. It rejects edits to the same original answer, mismatched vanilla branches or effects across languages, and any result that would exceed three answers. Distinct additions are ordered by pack ID, then by their order in that pack. The CLI supports editing existing answers, not replacing whole entries, splicing scenes, or rewriting game rules.</p>
+
+    <h2 id="10-author-a-custom-tarkhan">10. Author a custom Tarkhan</h2>
+
+    <p><strong>Use this path when you want the player to meet a new character on a city pier.</strong> A standalone event is a scene; a Tarkhan also needs a persistent NPC record, a ship, a city assignment, and portrait art. Version 0.5.0 compiles the profile and greeting and checks their deployment layout. It does not spawn Kazimir in HighFleet yet.</p>
+
+    <h3>Start from Kazimir's pack</h3>
+
+    <p>Copy <code>examples/pier_tarkhan/</code> and open <code>tarkhans.toml</code>:</p>
+
+    <pre><code class="language-toml">[tarkhan.kazimir]
+name = "kazimir.name"
+description = "kazimir.description"
+flagship = "Nomad"
+greeting = "meet_kazimir"</code></pre>
+
+    <dl class="fields">
+      <dt>kazimir</dt>
+      <dd>A short local ID: lowercase ASCII letters, digits, or underscores. The compiler combines it with the pack ID to make <code>HFE_PIER_TARKHAN_KAZIMIR</code>. If you fork the example, choose a new pack ID and update the <code>say</code> speaker and art names to match before building.</dd>
+      <dt>name, description</dt>
+      <dd>Keys in <strong>both</strong> <code>loc/en.toml</code> and <code>loc/ru.toml</code>. Keep these fields plain and single-line.</dd>
+      <dt>flagship</dt>
+      <dd>The exact name of a stock design. <code>Nomad</code> is a Steam 1.163 example. Write the design name, not a path or <code>.seria</code> filename. The compiler checks the spelling format, not whether the design exists in your install.</dd>
+      <dt>greeting</dt>
+      <dd>Names a unique <code>scripted_only</code> event in the same pack. It does not enter the random encounter pool. Kazimir can speak as <code>say HFE_PIER_TARKHAN_KAZIMIR left</code> in that event.</dd>
+    </dl>
+
+    <p>To write your own Tarkhan, start by changing the name, description, and greeting in both locales. Keep the speaker ID the same unless you also change the pack ID or local Tarkhan ID. To change ships, choose a stock design such as <code>Intrepid</code> and use just its design name. Leave recruitment out of the first greeting: a successful click-through and a successful enlistment exercise different game paths.</p>
+
+    <h3>Build and check the pier greeting</h3>
+
+    <pre><code class="language-bash">cargo run --release -- build examples/pier_tarkhan
+cargo run --release -- inspect examples/pier_tarkhan/build</code></pre>
+
+    <p>Expect one narrative node and two dialogue records per language. <code>build/events.json</code> lists the NPC ID, localized profile, flagship, asset names, and greeting keys. In both TSVs, <code>HELLO_HFE_PIER_TARKHAN_KAZIMIR_1</code> relays to the compiled <code>meet_kazimir</code> scene. This is the key pattern stock HighFleet uses on a pier click — not a trigger you add to <code>on:</code> by hand. The example greets the player and stops; it does not implement recruitment.</p>
+
+    <h3>Rehearse deployment without installing anything</h3>
+
+    <p>The Modloader adapter looks for built packs under <code>Modloader/events/&lt;pack&gt;/build</code> next to the game executable. You can reproduce that layout in a scratch directory. From <code>hf_events/</code>, point <code>STEAM_HF</code> at your Steam 1.163 game directory:</p>
+
+    <pre><code class="language-bash">STEAM_HF="$HOME/.local/share/Steam/steamapps/common/HighFleet"
+STAGE="$(mktemp -d)"
+mkdir -p "$STAGE/Data" "$STAGE/Objects"
+ln -s "$STEAM_HF/Data/Dialogs" "$STAGE/Data/Dialogs"
+ln -s "$STEAM_HF/Objects/Designs" "$STAGE/Objects/Designs"
+cargo run --release -- build examples/pier_tarkhan \
+    --out "$STAGE/Modloader/events/pier_tarkhan/build"
+cargo run --release -- preflight "$STAGE"</code></pre>
+
+    <p>Expect one candidate, <code>HFE_PIER_TARKHAN_KAZIMIR</code>, with <code>Nomad</code> and its <code>HELLO_…_1</code> key. The stock folders are read-only inputs to this command; the build only writes to the scratch tree. <code>preflight</code> checks the flagship file exists and that no Tarkhan pack row collides with the two stock tables or another Tarkhan pack. It does <strong>not</strong> spawn the ship or prove its design can be loaded by the engine.</p>
+
+    <div class="callout warn">
+      <div class="callout-title">The installed adapter is separate, and off by default</div>
+      <p>It stays off unless <code>Modloader/config/hf_events.toml</code> contains <code>enabled = true</code> at game launch. Turn it back off with <code>enabled = false</code> and restart. In v0.6.0, opting in only runs preflight; no NPCs or hooks are registered.</p>
+    </div>
+
+    <details>
+      <summary>Preflight troubleshooting</summary>
+      <ul>
+        <li><strong>Missing design file:</strong> check the exact case and name under <code>Objects/Designs</code>.</li>
+        <li><strong>Collision between two packs:</strong> give the fork its own pack ID and regenerate the speaker and portrait IDs.</li>
+        <li><strong>Zero candidates:</strong> check that <code>events.json</code> is directly under the <code>build/</code> directory shown above, not one level deeper.</li>
+      </ul>
+    </details>
+
+    <h3>Prepare new portrait art</h3>
+
+    <p>Define <code>Animation HFE_PIER_TARKHAN_KAZIMIR_C</code> and <code>Animation HFE_PIER_TARKHAN_KAZIMIR_S</code> in your pack's <code>.res</code> script, following the atlas layout in <a href="#5-adding-custom-art-audio-res-rules">chapter 5</a>. Reserve <code>Animation icon_hfe_pier_tarkhan_kazimir</code> for a future support-bar action. Put the source atlas under the pack's <code>tex/</code> directory, not directly in <code>Media/Tex/</code>. The example has no custom atlas; the CLI lists expected names but does not mount or validate art.</p>
+
+    <div class="callout ok">
+      <div class="callout-title">When the runtime exists</div>
+      <p>Enable the pack before <strong>New Campaign</strong>, find the city assigned to the Tarkhan, and click their ship at the pier to open the greeting. Loading an existing campaign must not create the character. City placement, asset loading, recruitment, loyalty actions, and custom ship designs are not included in this release.</p>
+    </div>
+
+    <hr />
+
+    <h2>Related documents</h2>
+
+    <ul>
+      <li><a href="authoring.md">docs/authoring.md</a> — the Markdown source this page was rendered from.</li>
+      <li><a href="hfd-language.md">docs/hfd-language.md</a> — the <code>.hfd</code> language reference: grammar, tag lowering, generated keys and invariants.</li>
+      <li><a href="incident-signals.md">docs/incident-signals.md</a> — the proposed incident and signal contract for cross-mod reactions.</li>
+      <li><a href="../README.md">README.md</a> — project status, architecture summary, and the rest of the dossier.</li>
+      <li><a href="authoring.pdf">docs/authoring.pdf</a> — the paginated edition of this guide.</li>
+    </ul>
+  </main>
+
+  <script>
+    document.addEventListener("DOMContentLoaded", () => {
+      // 1. Theme toggle
+      const root = document.documentElement;
+      const btn = document.getElementById("theme-toggle");
+      const syncHljs = (dark) => {
+        const l = document.getElementById("hljs-light");
+        const d = document.getElementById("hljs-dark");
+        if (l && d) { l.media = dark ? "not all" : "all"; d.media = dark ? "all" : "not all"; }
+      };
+      const isDark = () => root.dataset.theme
+        ? root.dataset.theme === "dark"
+        : window.matchMedia("(prefers-color-scheme: dark)").matches;
+      btn?.addEventListener("click", () => {
+        const next = isDark() ? "light" : "dark";
+        root.dataset.theme = next;
+        syncHljs(next === "dark");
+      });
+
+      // 2. Table of contents: always open when the sidebar layout applies
+      const toc = document.getElementById("toc-details");
+      const wide = window.matchMedia("(min-width: 1400px)");
+      const syncToc = () => { if (toc) toc.open = wide.matches; };
+      wide.addEventListener("change", syncToc);
+      syncToc();
+
+      // 3. Copy buttons on code blocks
+      document.querySelectorAll("pre").forEach((pre) => {
+        const b = document.createElement("button");
+        b.className = "copy-btn";
+        b.type = "button";
+        b.textContent = "Copy";
+        b.addEventListener("click", async () => {
+          await navigator.clipboard.writeText(pre.querySelector("code")?.innerText || pre.innerText);
+          b.textContent = "Copied";
+          setTimeout(() => (b.textContent = "Copy"), 1400);
+        });
+        pre.appendChild(b);
+      });
+
+      // 4. Syntax highlighting
+      if (window.hljs) hljs.highlightAll();
+    });
+  </script>
+</body>
+</html>

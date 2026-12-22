@@ -1,6 +1,6 @@
 HIGHFLEET ALLIES — PACK v@PACK_VERSION@
 Allies @ALLY_VERSION@ + Combat AI @AI_VERSION@ + ACES @ACES_VERSION@ + CCU @CCU_VERSION@
-Optional bundled QoL @QOL_VERSION@
+Optional bundled QoL @QOL_VERSION@ + Events @EVENTS_VERSION@
 HighFleet Steam 1.163 only
 Source: https://github.com/mxtrnhf/highfleet-allies
 
@@ -18,14 +18,19 @@ INSTALL
 
 CONTENTS
 - Modloader/mods/: hf_ally_v@ALLY_VERSION@.dll, hf_ai_v@AI_VERSION@.dll,
-  hf_aces_v@ACES_VERSION@.dll, hf_ccu_v@CCU_VERSION@.dll, hf_qol_v@QOL_VERSION@.dll
-- Modloader/config/: ally.json, hf_ai.json, aces.json, ccu.json, qol.json, logging.json.
+  hf_aces_v@ACES_VERSION@.dll, hf_ccu_v@CCU_VERSION@.dll, hf_qol_v@QOL_VERSION@.dll,
+  hf_events_v@EVENTS_VERSION@.dll
+- Modloader/config/: ally.json, hf_ai.json, aces.json, ccu.json, qol.json,
+  hf_events.toml, logging.json.
+- Modloader/events/cruiser_artillery/: bundled event pack (pack.toml, .hfd,
+  EN/RU loc, vanilla-patches.toml, media.res, tex/).
 - Allies_Manual_V2.pdf: updated player manual. Co-op is optional and separate.
 - NOTES.md and docs/: release notes and settings references.
 - Media/Snd/RADIO/radio_stall_01.wav: custom Russian voice line.
 - Media/Snd/ARTILLERY/incoming_whistle_1..4.ogg: CCU incoming-whistle variants.
 - manifest.json: source commit, component versions, validation and file hashes.
-- Built without optional Cargo features.
+- Built with --no-default-features except hf_events (built with its default
+  modloader feature so its Modloader exports and runtime hooks are present).
 
 CREDITS
 Built on logdot's Highfleet-Modloader, patchy-rs, highfleet-rs and highfleet-qol.

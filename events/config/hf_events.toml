@@ -1,0 +1,9 @@
+# Opt in to compile Modloader/events/* source packs and install runtime hooks at launch.
+enabled = false
+
+# Dev authoring loop (optional; takes effect on next HighFleet launch):
+# Press the hotkey on the strategic map with no dialogue open to recompile source packs from
+# Modloader/events/ and open `test_event` without restarting the game.
+# test_event = "my_pack.briefing"
+# Win32 virtual-key code for the dev hotkey (default 120 = F9; 0 disables the hotkey).
+# test_hotkey_vk = 120
